@@ -79,6 +79,7 @@ describe("a régua do Olavo (01/10/2026)", () => {
         "activity_due_soon",
         "activity_partner_notice",
         "certidao_batch_complete",
+        "certidao_parceiro_confirmada",
         "certidao_problem",
         "contract_sent",
         "contract_signed",
@@ -92,6 +93,7 @@ describe("a régua do Olavo (01/10/2026)", () => {
         "envelope_email_failed",
         "envelope_refused",
         "envelope_signed",
+        "external_partner_notice",
         "form_completed",
         "form_completed_parte",
         "form_reminder",
@@ -698,6 +700,8 @@ describe("famílias de avisos da equipe (fora_da_regua, 25/10/2026)", () => {
         "portal_comment",
         "deal_portal_comment",
         "activity_partner_notice",
+        "external_partner_notice",
+        "certidao_parceiro_confirmada",
       ],
       template: "max_negocio_andamento",
       botao: "Abrir negócio",
@@ -742,6 +746,23 @@ describe("famílias de avisos da equipe (fora_da_regua, 25/10/2026)", () => {
     expect(botoesDaLinha(def!, "r1")).toEqual([{ tipo: "url", param: "r1" }]);
     expect(parametrosDoCorpo(def!, c.linha)).toEqual(c.params);
   });
+
+  it.each(["external_partner_notice", "certidao_parceiro_confirmada"])(
+    "%s (aviso do parceiro à equipe) reusa max_negocio_andamento, sem template novo",
+    (kind) => {
+      const def = templateDoKind(kind)!;
+      expect(def).toBe(templateDoKind("stage_change"));
+      expect(templatesDoKind(kind).map((d) => d.name)).toEqual(["max_negocio_andamento"]);
+      const linha = {
+        ...base,
+        title: "Costa e Cancilleri avisou: RG pendente",
+        params: { quem: "Dra. Paula", escritorio: "Costa e Cancilleri", negocio: "Venda Apto 302", aviso: "RG pendente" },
+      };
+      expect(templateUsavel(def, linha)).toBe(true);
+      expect(parametrosDoCorpo(def, linha)).toEqual(["Ana", "RE/MAX Trio", "Costa e Cancilleri avisou: RG pendente", "Venda Apto 302"]);
+      expect(botoesEmOrdem(def.botao)).toEqual([{ tipo: "url", texto: "Abrir negócio" }]);
+    },
+  );
 
   it("activity_partner_notice (aviso do escritório parceiro) reusa max_negocio_andamento: título em {{3}}, negócio em {{4}}, botão no linkUrl", () => {
     const def = templateDoKind("activity_partner_notice")!;
