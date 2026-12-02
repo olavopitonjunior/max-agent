@@ -93,6 +93,7 @@ describe("a régua do Olavo (01/10/2026)", () => {
         "envelope_email_failed",
         "envelope_refused",
         "envelope_signed",
+        "external_collaboration_action",
         "external_partner_notice",
         "form_completed",
         "form_completed_parte",
@@ -702,6 +703,7 @@ describe("famílias de avisos da equipe (fora_da_regua, 25/10/2026)", () => {
         "activity_partner_notice",
         "external_partner_notice",
         "certidao_parceiro_confirmada",
+        "external_collaboration_action",
       ],
       template: "max_negocio_andamento",
       botao: "Abrir negócio",
@@ -762,7 +764,7 @@ describe("famílias de avisos da equipe (fora_da_regua, 25/10/2026)", () => {
     expect(semParams[3]).not.toContain("Venda Apto 302");
   });
 
-  it.each(["external_partner_notice", "certidao_parceiro_confirmada"])(
+  it.each(["external_partner_notice", "certidao_parceiro_confirmada", "external_collaboration_action"])(
     "%s (aviso do parceiro à equipe) reusa max_negocio_andamento, sem template novo",
     (kind) => {
       const def = templateDoKind(kind)!;
