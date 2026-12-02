@@ -2,11 +2,19 @@
   "crons": [
     {
       "path": "/api/cron/outbox",
-      "schedule": "* * * * *"
+      "schedule": "* 0-1,10-23 * * *"
+    },
+    {
+      "path": "/api/cron/outbox",
+      "schedule": "*/30 2-9 * * *"
     },
     {
       "path": "/api/cron/inbound",
-      "schedule": "* * * * *"
+      "schedule": "* 0-1,10-23 * * *"
+    },
+    {
+      "path": "/api/cron/inbound",
+      "schedule": "*/30 2-9 * * *"
     }
   ]
 }

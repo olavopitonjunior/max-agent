@@ -14,8 +14,8 @@
  * Este módulo só fala com as `DepsDaPausa` (injetadas: o outbox importa o grafo, então
  * o import estático seria um ciclo). Falha da fila nunca derruba o turno.
  *
- * Limite conhecido: o outbox roda por cron a cada minuto, então a ficha agendada sai
- * com precisão de ~1 min. A linha vai sem `dealId` e sem `aviso`, logo não é segurada para o
+ * Limite conhecido: o outbox roda por cron a cada minuto (a cada 30 min das 23h às 7h de
+ * São Paulo), então a ficha agendada sai com precisão de ~1 min (até 30 min de madrugada). A linha vai sem `dealId` e sem `aviso`, logo não é segurada para o
  * resumo da manhã (M8 não se aplica a ela). O caminho rápido é o turno seguinte.
  *
  * Passar o horário NÃO prova que o corretor viu a ficha: o "sim" só vale se `entregue`
