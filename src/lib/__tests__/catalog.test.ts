@@ -747,6 +747,21 @@ describe("famílias de avisos da equipe (fora_da_regua, 25/10/2026)", () => {
     expect(parametrosDoCorpo(def!, c.linha)).toEqual(c.params);
   });
 
+  it("certidao_parceiro_confirmada: título só com o escritório; sem params cai no fallback do negócio e quem/aviso ficam fora do corpo", () => {
+    const def = templateDoKind("certidao_parceiro_confirmada")!;
+    const completa = {
+      ...base,
+      title: "Costa e Cancilleri confirmou uma certidão",
+      params: { quem: "Dra. Paula", escritorio: "Costa e Cancilleri", negocio: "Venda Apto 302", aviso: "Certidão trabalhista confirmada" },
+    };
+    const corpo = parametrosDoCorpo(def, completa);
+    expect(corpo).toEqual(["Ana", "RE/MAX Trio", "Costa e Cancilleri confirmou uma certidão", "Venda Apto 302"]);
+    expect(corpo.join(" ")).not.toContain("Dra. Paula");
+    const semParams = parametrosDoCorpo(def, { ...completa, params: undefined });
+    expect(semParams).toHaveLength(4);
+    expect(semParams[3]).not.toContain("Venda Apto 302");
+  });
+
   it.each(["external_partner_notice", "certidao_parceiro_confirmada"])(
     "%s (aviso do parceiro à equipe) reusa max_negocio_andamento, sem template novo",
     (kind) => {
