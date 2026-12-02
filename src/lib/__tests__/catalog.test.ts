@@ -757,7 +757,7 @@ describe("famílias de avisos da equipe (fora_da_regua, 25/10/2026)", () => {
     const corpo = parametrosDoCorpo(def, completa);
     expect(corpo).toEqual(["Ana", "RE/MAX Trio", "Costa e Cancilleri confirmou uma certidão", "Venda Apto 302"]);
     expect(corpo.join(" ")).not.toContain("Dra. Paula");
-    const semParams = parametrosDoCorpo(def, { ...completa, params: undefined });
+    const semParams = parametrosDoCorpo(def, { ...completa, params: null });
     expect(semParams).toHaveLength(4);
     expect(semParams[3]).not.toContain("Venda Apto 302");
   });
