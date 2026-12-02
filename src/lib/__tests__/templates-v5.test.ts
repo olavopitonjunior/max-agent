@@ -96,6 +96,8 @@ const KINDS_V5 = [
   "stage_change",
   "deal_stage_change",
   "activity_partner_notice",
+  "external_partner_notice",
+  "certidao_parceiro_confirmada",
   "form_reminder",
   "deal_form_reminder",
   "proposal_created_status",
@@ -135,7 +137,7 @@ describe("família V5 — catálogo", () => {
 
   it("o mapa dos kinds: etapa, formulário, proposta, atividade e marco", () => {
     const nome = (k: string) => templateDoKind(k)!.name;
-    for (const k of ["stage_change", "deal_stage_change", "activity_partner_notice"])
+    for (const k of ["stage_change", "deal_stage_change", "activity_partner_notice", "external_partner_notice", "certidao_parceiro_confirmada"])
       expect(nome(k)).toBe("max_negocio_andamento_v5");
     for (const k of ["form_reminder", "deal_form_reminder"]) expect(nome(k)).toBe("max_formulario_pendente_v5");
     for (const k of ["proposal_created_status", "proposal_sent", "proposal_delivered"])
