@@ -321,7 +321,7 @@ const FAMILIAS = {
     ["Ana", "RE/MAX Trio", "Envio da proposta cancelado"],
     { tipo: "url", texto: "Abrir proposta" }
   ),
-  /** stage_change / contract_sent / portal_comment (+ gêmeos `deal_*`) / activity_partner_notice. Título: "Status do negócio atualizado"… */
+  /** stage_change / contract_sent / portal_comment (+ gêmeos `deal_*`) / activity_partner_notice / external_partner_notice / certidao_parceiro_confirmada. Título: "Status do negócio atualizado"… */
   negocio: t(
     "max_negocio_andamento",
     "Olá, {{1}}! Andamento de negócio na {{2}}: {{3}}. Negócio: {{4}}. Os detalhes estão no botão abaixo.",
@@ -559,6 +559,14 @@ for (const kind of [
   // "Abrir negócio" abre o `linkUrl` (a atividade do negócio). O WhatsApp dele
   // está atrás de feature OFF no contractmaker.
   "activity_partner_notice",
+  // Avisos do parceiro externo à equipe da org (02/12/2026): MESMO template, sem
+  // nada novo na Meta. `external_partner_notice` ("Avisar alguém": título
+  // "<escritório> avisou: <aviso>") e `certidao_parceiro_confirmada` (título
+  // "<escritório> confirmou uma certidão"; nome de pessoa nunca entra no template).
+  // O botão "Abrir negócio" leva ao `linkUrl` do negócio (aba Parceiros/Certidões).
+  // Atrás da feature `*.parceiro_aviso_whatsapp` (OFF) no contractmaker.
+  "external_partner_notice",
+  "certidao_parceiro_confirmada",
 ])
   CATALOGO[kind] = FAMILIAS.negocio;
 CATALOGO.participant_completed = FAMILIAS.formulario;
@@ -855,6 +863,9 @@ V5.deal_stage_change = ANDAMENTO_V5;
 // Aviso do escritório parceiro (26/11/2026): mesma definição do andamento, sem
 // template novo. Só sai pelo V5 com `aviso` v1 + ação `abrir`; sem isso, v1.
 V5.activity_partner_notice = ANDAMENTO_V5;
+// Avisos do parceiro à equipe da org (02/12/2026): idem.
+V5.external_partner_notice = ANDAMENTO_V5;
+V5.certidao_parceiro_confirmada = ANDAMENTO_V5;
 
 /** Nível B — formulário com respostas pendentes (`form_reminder` e o gêmeo do sino). */
 const FORMULARIO_V5 = v5(
