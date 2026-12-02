@@ -14,9 +14,17 @@ export const maxDuration = 60;
 /**
  * Cron do outbox — o único lugar que de fato manda notificação proativa.
  *
- * Roda a cada minuto (ver `vercel.json`). A maioria das execuções não acha
+ * Roda a cada minuto das 7h às 22h59 de São Paulo e a cada 30 min das 23h às
+ * 6h59 (ver `vercel.json`; horários em UTC lá). A maioria das execuções não acha
  * nada e custa uma query indexada; o que importa é que uma mensagem que chegou
  * às 3h saia às 7h em minutos, não na hora seguinte.
+ *
+ * Por que a madrugada é espaçada (02/12/2026): com passada a cada minuto o
+ * Postgres (Neon) nunca suspende, e o piso de compute 24h era a maior linha da
+ * fatura. Nos 30 dias medidos, 0 notificações saíram e 5 de 273 turnos foram
+ * entre 23h e 7h. Custo aceito: à noite, a ficha da pausa e a conferência de
+ * envio saem com até 30 min de atraso, e o alerta de "canal cego" (15 passadas)
+ * só fecha a conta já de manhã.
  *
  * Auth: `CRON_SECRET`. A Vercel manda `Authorization: Bearer $CRON_SECRET` nos
  * crons dela; sem essa checagem qualquer um dispararia o envio da fila.

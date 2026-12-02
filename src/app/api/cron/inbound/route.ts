@@ -21,8 +21,10 @@ export const maxDuration = 60;
  * retomá-la. Sem esta varredura, "o Max não respondeu" seria um estado
  * permanente e invisível.
  *
- * Roda a cada minuto (ver `vercel.json`). A maioria das execuções não acha
- * nada — o custo é uma query no índice parcial.
+ * Roda a cada minuto das 7h às 22h59 de São Paulo e a cada 30 min na madrugada
+ * (ver `vercel.json` e o porquê no cron do outbox). A maioria das execuções não
+ * acha nada — o custo é uma query no índice parcial. As podas de hora em hora
+ * continuam rodando de madrugada: `*\/30` também cai no minuto 0.
  *
  * Auth: `CRON_SECRET`, igual ao do outbox. Sem ela, qualquer um forçaria o
  * reprocessamento da fila.
