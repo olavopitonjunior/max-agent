@@ -321,7 +321,7 @@ const FAMILIAS = {
     ["Ana", "RE/MAX Trio", "Envio da proposta cancelado"],
     { tipo: "url", texto: "Abrir proposta" }
   ),
-  /** stage_change / contract_sent / portal_comment (+ gêmeos `deal_*`) / activity_partner_notice. Título: "Status do negócio atualizado"… */
+  /** stage_change / contract_sent / portal_comment (+ gêmeos `deal_*`) / activity_partner_notice / external_partner_notice / certidao_parceiro_confirmada. Título: "Status do negócio atualizado"… */
   negocio: t(
     "max_negocio_andamento",
     "Olá, {{1}}! Andamento de negócio na {{2}}: {{3}}. Negócio: {{4}}. Os detalhes estão no botão abaixo.",
