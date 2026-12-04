@@ -139,6 +139,34 @@ describe("persistência do link assinado (runTurn)", () => {
     expect(JSON.stringify(log)).not.toContain(TOKEN);
   });
 
+  it("certidoes_link: a pessoa recebe o link de compartilhamento, mas a cópia gravada e a auditoria o trazem como [link enviado]", async () => {
+    vi.stubEnv("AGENT_TRANSPORT", "log");
+    const COMPARTILHA = "TokenDeCompartilhamentoDasCertidoes9";
+    const LINK_CERT = `https://staging.imobpro.ia.br/s/certidoes/${COMPARTILHA}`;
+    escopo.mockImplementation((async (p: { verb: string }) =>
+      p.verb === "document.send"
+        ? {
+            items: [{ tipo: "certidoes_link", nome: "Certidões do negócio", mime: "text/html", tamanho_bytes: 0, versao: null, link_assinado: LINK_CERT, expira_em: "2026-12-14T20:10:00.000Z" }],
+            truncated: false,
+          }
+        : { items: [{ id: "negocio-id-1", etapa: "Documentação", nome: "Venda da Rua A" }], truncated: false }) as never);
+    llm.mockReset();
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: {} }], usage: uso } as never);
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "certidoes_link" } }], usage: uso } as never);
+    llm.mockResolvedValue({ text: "Pronto, é o link das certidões.", toolCalls: [], usage: uso } as never);
+    const r = await turno("me manda o link das certidões do meu negócio");
+    await r.afterReply();
+
+    expect(r.reply).toContain(LINK_CERT);
+    expect(r.replyGravado).toBeDefined();
+    expect(r.replyGravado).not.toContain(COMPARTILHA);
+    expect(r.replyGravado).not.toMatch(/\/s\/certidoes\//);
+    expect(r.replyGravado).toContain("[link enviado]");
+    const log = vi.mocked(registrarTurn).mock.calls.at(-1)![0];
+    expect(JSON.stringify(log)).not.toContain(COMPARTILHA);
+    expect(log.replyText).toContain("[link enviado]");
+  });
+
   it("turno SEM link assinado: nada muda (sem replyGravado, texto igual)", async () => {
     vi.stubEnv("AGENT_TRANSPORT", "log");
     llm.mockReset();

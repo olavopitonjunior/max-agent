@@ -286,12 +286,13 @@ export function transportePodeAnexar(_telefone?: string, inboundEmMs?: number | 
 }
 
 /**
- * O link assinado de DOWNLOAD do CM (`/api/public/max-documento/<token>`, credencial de 10 minutos) nunca vai ao
- * banco nem à auditoria: a cópia que se grava traz este marcador no lugar. O link da página de certidões
- * (`/s/certidoes/<token>`) é outra coisa e fica como está.
+ * Os links do CM que são credencial nunca vão ao banco nem à auditoria: a cópia que se grava traz este marcador no
+ * lugar. São dois: o de DOWNLOAD (`/api/public/max-documento/<token>`, 10 minutos) e o de COMPARTILHAMENTO das
+ * certidões (`/s/certidoes/<token>`, bearer de longa duração que vai em `reply_text` e na auditoria se ficar no
+ * texto). A pessoa recebe o link inteiro na mensagem do WhatsApp; só a cópia salva é redigida.
  */
 export const MARCADOR_LINK_ENVIADO = "[link enviado]";
-const LINK_DE_DOWNLOAD_NO_TEXTO = /https?:\/\/[^\s]*\/api\/public\/max-documento\/[^\s]*/gi;
+const LINK_DE_DOWNLOAD_NO_TEXTO = /https?:\/\/[^\s]*\/(?:api\/public\/max-documento|s\/certidoes)\/[^\s]*/gi;
 export function temLinkAssinado(texto: string): boolean {
   return new RegExp(LINK_DE_DOWNLOAD_NO_TEXTO.source, "i").test(texto);
 }

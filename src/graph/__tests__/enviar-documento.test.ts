@@ -550,3 +550,31 @@ describe("listar_documentos — numeração dos documentos só com document.send
     expect(JSON.stringify(r.resultados)).not.toContain("att-1");
   });
 });
+
+describe("semLinkAssinado / temLinkAssinado — o que nunca vai ao banco nem à auditoria", () => {
+  const DOWNLOAD = "https://imobpro.ia.br/api/public/max-documento/abcdefgh12345678.k3J-9_xQmT7vB2nLw0aYpZ4cR8dFhS1uE6gXoKiN5Vs";
+  const CERTIDOES = "https://imobpro.ia.br/s/certidoes/Tok3n_Compartilhamento-Longo9";
+
+  it("troca o link de DOWNLOAD pelo marcador", () => {
+    expect(documentos.temLinkAssinado(`Aqui:\n${DOWNLOAD}\nO link vale por 10 minutos.`)).toBe(true);
+    expect(documentos.semLinkAssinado(`Aqui:\n${DOWNLOAD}\nO link vale por 10 minutos.`)).toBe(
+      "Aqui:\n[link enviado]\nO link vale por 10 minutos."
+    );
+  });
+
+  it("troca o link de COMPARTILHAMENTO das certidões (bearer de longa duração) pelo marcador; o resto do texto fica", () => {
+    const texto = `Link das certidões do negócio:\n${CERTIDOES}\nVálido até 14/12/2026.`;
+    expect(documentos.temLinkAssinado(texto)).toBe(true);
+    const gravado = documentos.semLinkAssinado(texto);
+    expect(gravado).toBe("Link das certidões do negócio:\n[link enviado]\nVálido até 14/12/2026.");
+    expect(gravado).not.toContain("Tok3n_Compartilhamento-Longo9");
+    expect(gravado).not.toMatch(/\/s\/certidoes\//);
+  });
+
+  it("as duas formas no mesmo texto, em qualquer origem, são trocadas; texto sem link passa intacto", () => {
+    const texto = `${DOWNLOAD} e http://staging.exemplo.test/s/certidoes/OutroToken1234 fim`;
+    expect(documentos.semLinkAssinado(texto)).toBe("[link enviado] e [link enviado] fim");
+    expect(documentos.temLinkAssinado("Sem link nenhum, mas fala em /s/ e certidões.")).toBe(false);
+    expect(documentos.semLinkAssinado("Sem link nenhum")).toBe("Sem link nenhum");
+  });
+});
