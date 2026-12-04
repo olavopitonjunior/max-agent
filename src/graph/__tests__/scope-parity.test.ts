@@ -122,7 +122,7 @@ describe("paridade do contrato de scope-query", () => {
  * (`contractmaker/apps/web/src/lib/max/`). Literal de propósito: derivar da
  * constante deste lado acompanharia uma divergência em silêncio. Verbo que o
  * ImobPro aceita e este lado não conhece nunca é chamado; o contrário volta 400.
- * `certidao.status` (PR-O4b, 16/11/2026) vem depois de `pending.summary`; `document.list` (PR-O4c) vem depois; `charge.status` (PR-O4d) é o último.
+ * `certidao.status` (PR-O4b, 16/11/2026) vem depois de `pending.summary`; `document.list` (PR-O4c) vem depois; `charge.status` (PR-O4d) vem depois; `document.send` (PR3 do envio de documentos) é o último.
  */
 const VERBOS_DE_LEITURA_DO_IMOBPRO = [
   "deal.list",
@@ -142,6 +142,8 @@ const VERBOS_DE_LEITURA_DO_IMOBPRO = [
   "certidao.status",
   "document.list",
   "charge.status",
+  // PR3 do envio de documentos (par do contractmaker `NOVOS_VERBOS_DE_LEITURA`): o último da lista.
+  "document.send",
 ];
 
 describe("paridade dos verbos de leitura", () => {

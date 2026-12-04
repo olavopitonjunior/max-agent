@@ -54,6 +54,13 @@ export const VERBOS_DE_LEITURA = [
   "document.list",
   /** Cobranças de comissão de UM negócio (PR-O4d, 16/11/2026). Só usuário e só leitura; corretor recebe `{items:[]}`. Nunca link, boleto nem PIX. */
   "charge.status",
+  /**
+   * Envio de UM documento ao WhatsApp de quem pede (4/12/2026, max.md §19.5.1). Só usuário; corretor
+   * recebe `{items:[]}` SEM `motivo`. Leitura do ponto de vista do servidor (nada grava no negócio), mas
+   * a resposta é um link assinado de 10 minutos para o ARQUIVO (nunca URL de armazenamento), ou
+   * `{items:[], motivo}`. Quem o oferece é o despachante, atrás da capability `document.send`.
+   */
+  "document.send",
 ] as const;
 
 export type ScopeQueryVerb = (typeof VERBOS_DE_LEITURA)[number];

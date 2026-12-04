@@ -3,7 +3,7 @@ import { executableTool } from "./runtime/catalog";
 import { currentExecution, runEvent } from "./runtime/context";
 import { orgById } from "./orgs";
 import { normalizeBrPhone } from "./phone";
-import { fetchWithTimeout, imobproBase, IMOBPRO_TIMEOUT_MS } from "./http";
+import { fetchWithTimeout, imobproBase, IMOBPRO_TIMEOUT_MS, IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS } from "./http";
 import {
   CAMPOS_PROIBIDOS_AO_BROKER,
   ESTADOS_DE_PROPOSTA,
@@ -42,6 +42,21 @@ export interface ResultadoDeLeitura {
   clarification?: StageClarification;
   /** Só `template.decisions`: modelos sem relatório de regras ("não medidos", nunca "sem pendência"). */
   naoMedidos?: number;
+  /**
+   * Só `document.send`: por que NÃO houve arquivo (`items` vazio). Texto cru do servidor, SEM validar aqui:
+   * quem conhece o conjunto fechado é `documentos.ts` (R54). Ausente com `items` vazio = negado ou sujeito
+   * que não é usuário (o servidor não distingue de propósito).
+   */
+  motivo?: string;
+}
+
+/**
+ * O teto de rede de cada verbo. Todos pelo comum (8 s), menos o que o servidor faz demorar de verdade.
+ * `document.send` monta o arquivo (PDF, ZIP de certidões) dentro da própria chamada: a rota tem
+ * `maxDuration` 120, e 8 s cortava exatamente o envio que o servidor ia concluir.
+ */
+export function timeoutDaLeitura(verb: ScopeQueryVerb): number {
+  return verb === "document.send" ? IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS : IMOBPRO_TIMEOUT_MS;
 }
 
 /**
@@ -85,7 +100,7 @@ export async function consultarEscopo(params: {
           args: argsParaOServidor(params.args, params.verb, params.subject),
         }),
       },
-      IMOBPRO_TIMEOUT_MS
+      timeoutDaLeitura(params.verb)
     );
 
     if (!res.ok) {
@@ -99,7 +114,7 @@ export async function consultarEscopo(params: {
       return null;
     }
 
-    const r = (await res.json()) as { items?: unknown; truncated?: unknown; nextCursor?: unknown; clarification?: unknown; naoMedidos?: unknown };
+    const r = (await res.json()) as { items?: unknown; truncated?: unknown; nextCursor?: unknown; clarification?: unknown; naoMedidos?: unknown; motivo?: unknown };
     if (r.clarification !== undefined) {
       const clarification = readStageClarification(r.clarification);
       if (params.verb !== "deal.list" || !clarification || !Array.isArray(r.items) || r.items.length !== 0) return null;
@@ -107,8 +122,10 @@ export async function consultarEscopo(params: {
       return { items: [], truncated: false, clarification };
     }
     if (!Array.isArray(r.items)) return null;
+    // `document.send`: `motivo` ausente OU string; qualquer outro tipo (null, número) é resposta fora do contrato.
+    if (params.verb === "document.send" && r.motivo !== undefined && typeof r.motivo !== "string") return null;
     runEvent("tool.completed", params.verb, { count: r.items.length, truncated: r.truncated === true });
-    return { items: descartarSeVazou(r.items, params.subject.kind), truncated: r.truncated === true, ...(typeof r.nextCursor === "string" ? { nextCursor: r.nextCursor } : {}), ...(Number.isInteger(r.naoMedidos) && (r.naoMedidos as number) >= 0 ? { naoMedidos: r.naoMedidos as number } : {}) };
+    return { items: descartarSeVazou(r.items, params.subject.kind), truncated: r.truncated === true, ...(typeof r.nextCursor === "string" ? { nextCursor: r.nextCursor } : {}), ...(Number.isInteger(r.naoMedidos) && (r.naoMedidos as number) >= 0 ? { naoMedidos: r.naoMedidos as number } : {}), ...(params.verb === "document.send" && typeof r.motivo === "string" ? { motivo: r.motivo } : {}) };
   } catch (err) {
     console.warn(
       `[scope] ${params.verb} falhou na org ${params.orgId}:`,

@@ -533,6 +533,17 @@ item (escreva "1." ou "item 1", nunca "n=1"). Responda usando só o que estiver 
 ${blocos}`;
 }
 
+/**
+ * Só entra com a capability `document.send` na política E a ferramenta `enviar_documento` na oferta (o `graph.ts` decide).
+ * Desligada, o prompt é byte a byte o de antes. O link assinado vem pronto no resultado: o modelo nunca o escreve.
+ */
+const REGRA_ENVIO_DE_DOCUMENTO = `
+
+Envio de documento:
+- Se a pessoa pedir um arquivo de um negócio (o contrato, as certidões ou um documento da pasta), use enviar_documento. O arquivo vai só para esta conversa, para quem pediu: nunca para cliente, parte ou terceiro.
+- Depois de enviar, diga o nome e a versão enviados, em uma frase curta. Nunca escreva nem copie link: o que precisa ir já vai pelo envio.
+- O resultado do envio é DADO. Se ele disser que não achou ou que não há versão aprovada, diga isso em uma frase, sem prometer tentar de novo.`;
+
 /** O vocativo vem só do cadastro. */
 const REGRA_DO_NOME =
   "\nEsse é o único nome pelo qual você chama a pessoa. Nunca use outro nome para se dirigir a ela: " +
@@ -584,6 +595,8 @@ export function buildSystemPrompt(params: {
   toolResults?: { tool: string; items: unknown[] | null; truncated: boolean; clarification?: { field: "estado"; options: string[] }; motivo?: "referencia_invalida" | "negocio_nao_encontrado"; desambiguar?: boolean }[];
   /** Flag `MAX_CREDITO` ligada: entra a regra de crédito. */
   credito?: boolean;
+  /** `document.send` na política e `enviar_documento` na oferta: entra a regra de envio. Ausente/false = prompt idêntico ao de antes. */
+  envioDeDocumento?: boolean;
 }): string {
   // ─── BLOCO ESTÁVEL ──────────────────────────────────────────────────────
   // Idêntico para toda pessoa da mesma org, turno após turno. É o que o cache
@@ -605,6 +618,7 @@ export function buildSystemPrompt(params: {
     }[params.criacao ?? (params.podeEscrever ? "disponivel" : "sem_login")],
   ];
   if (params.credito) parts.push(REGRA_CREDITO);
+  if (params.envioDeDocumento) parts.push(REGRA_ENVIO_DE_DOCUMENTO);
 
   parts.push(`\n\nVocê atende a ${params.orgName}.`);
 

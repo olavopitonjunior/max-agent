@@ -23,7 +23,7 @@ import {
   type EntradaDeTool,
   type PendingAction,
 } from "./tools";
-import { ITENS_POR_LISTA, REFERENCIA_TTL_MS, resolverReferencia, numerarLista, type MapaDeReferencias } from "./referencias";
+import { ITENS_POR_LISTA, REFERENCIA_TTL_MS, resolverReferencia, numerarLista, acrescentarReferencias, type MapaDeReferencias } from "./referencias";
 import type { StageClarification } from "./query-options";
 import { projetarParaOModelo } from "./preferencias";
 import { projetarNotificacao } from "./notificacao-projecao";
@@ -31,7 +31,20 @@ import { projetarResumoDePendencias } from "./avisos-projecao";
 import { atividadeEmHoraLocal } from "./atividade-hora-local";
 import { nomeDeNegocioCitado, resolverNegocioPorNome, type ResolucaoPorNome } from "./negocio-por-nome";
 import { lerCertidaoStatus, renderCertidoes, type CertidaoStatusItem } from "./certidao-status";
-import { lerDocumento, renderDocumentos, type DocumentoItem } from "./documentos";
+import {
+  lerDocumento,
+  lerDocumentoParaEnviar,
+  lerMotivoSemEnvio,
+  renderDocumentos,
+  renderEnvioDeDocumento,
+  TIPOS_DE_ENVIO,
+  transportePodeAnexar,
+  type AnexoDeSaida,
+  type DocumentoItem,
+  type DocumentoParaEnviar,
+  type MotivoSemEnvio,
+  type TipoDeEnvio,
+} from "./documentos";
 import { lerCobranca, renderCobrancas, type CobrancaItem } from "./cobranca";
 import { filtrarPorBusca, lerBusca } from "./busca";
 import { pedeEmAberto, propostaEncerrada } from "./estado-proposta";
@@ -67,7 +80,7 @@ export type Recusa =
   | "nao_oferecida"
   | "capability_negada"
   | "identidade_nao_escreve"
-  /** Leitura só de usuário da plataforma (`certidao.status`, `document.list`, `charge.status`): o corretor comissionado nunca a recebe. */
+  /** Leitura só de usuário da plataforma (`certidao.status`, `document.list`, `charge.status`, `document.send`): o corretor comissionado nunca a recebe. */
   | "identidade_nao_le"
   /** Nome histórico na trilha: argumento fora do enum da `propor_criacao`. */
   | "tipo_invalido";
@@ -93,7 +106,7 @@ export function autorizarChamada(params: {
     return { ok: false, motivo: "nao_oferecida", entrada };
   }
 
-  // Leitura restrita a usuário (`certidao.status`, `document.list`, `charge.status`): vale mesmo com a capability na política. Antes de
+  // Leitura restrita a usuário (`certidao.status`, `document.list`, `charge.status`, `document.send`): vale mesmo com a capability na política. Antes de
   // (c) pelo mesmo motivo de (d): é a recusa estável, não depende de política nem de argumento.
   if (entrada.tipo === "leitura" && entrada.soUsuario && params.identity.kind !== "user") {
     return { ok: false, motivo: "identidade_nao_le", entrada };
@@ -177,9 +190,15 @@ export async function despacharLeituras(params: {
   resultados: ResultadoDeTool[];
   trilha: ToolLogEntry[];
   referencias: MapaDeReferencias | null;
+  /**
+   * Arquivos a ANEXAR à resposta deste turno (`enviar_documento`). Canal separado dos `resultados` de propósito:
+   * o que vai ao modelo é só o resumo, e o `link_assinado` do servidor nunca entra no prompt como dado solto.
+   */
+  anexos: AnexoDeSaida[];
 }> {
   const subject = subjectDe(params.identity);
   const resultados: ResultadoDeTool[] = [];
+  const anexos: AnexoDeSaida[] = [];
   const trilha: ToolLogEntry[] = [];
   let referencias = params.referencias;
   const citado = params.texto ? nomeDeNegocioCitado(params.texto) : null;
@@ -341,6 +360,24 @@ export async function despacharLeituras(params: {
       }
       args = { negocio_id: selected.item.id };
     }
+    // Envio de documento: o modelo aponta o negócio (e, no `anexo`, o arquivo) pelo NÚMERO da lista; o servidor
+    // recebe EXATAMENTE `negocio_id` + `tipo` (+ `documento_id` no anexo) e mais nada do que o modelo mandou.
+    // `tipo` é do enum, caixa exata; o arquivo vem de uma lista de `listar_documentos` deste mesmo mapa (tipo
+    // `documento`), nunca de um id cru nem de um número de negócio.
+    let tipoDeEnvio: TipoDeEnvio | null = null;
+    if (entrada.verb === "document.send") {
+      const tipoPedido = TIPOS_DE_ENVIO.find((t) => t === args.tipo) ?? null;
+      const negocio = tipoPedido ? resolverReferencia(referencias, args.numero, { agora, tipo: "negocio" }) : null;
+      const arquivo =
+        tipoPedido === "anexo" && negocio?.ok ? resolverReferencia(referencias, args.documento_numero, { agora, tipo: "documento" }) : null;
+      if (!tipoPedido || !negocio?.ok || (tipoPedido === "anexo" && !arquivo?.ok)) {
+        resultados.push({ tool: chamada.name, items: null, truncated: false, motivo: "referencia_invalida" });
+        trilha.push({ name: chamada.name, args: chamada.args, outcome: "referencia_invalida" });
+        continue;
+      }
+      tipoDeEnvio = tipoPedido;
+      args = { negocio_id: negocio.item.id, tipo: tipoPedido, ...(arquivo?.ok ? { documento_id: arquivo.item.id } : {}) };
+    }
     if (entrada.verb === "activity.get") {
       // O modelo aponta pelo número da lista; o id interno nunca passa por ele.
       const selected = resolverReferencia(referencias, args.numero, { agora, tipo: "atividade" });
@@ -440,6 +477,36 @@ export async function despacharLeituras(params: {
       continue;
     }
 
+    // Envio de documento: parse ESTRITO (R54). `motivo` fora do conjunto fechado, `motivo` junto de item, mais de
+    // um item, item fora do contrato (inclusive link que não seja uma das duas formas do CM) ou de TIPO diferente
+    // do pedido derrubam a resposta inteira. O texto e os anexos saem do render; o link assinado só existe ali.
+    if (entrada.verb === "document.send" && tipoDeEnvio) {
+      const motivo = lerMotivoSemEnvio(r.motivo);
+      const lidos = r.items.map(lerDocumentoParaEnviar);
+      const validos = lidos.filter((it): it is DocumentoParaEnviar => it !== null);
+      const coerente =
+        motivo !== null &&
+        validos.length === lidos.length &&
+        validos.length <= 1 &&
+        !(validos.length > 0 && motivo !== undefined) &&
+        validos.every((it) => it.tipo === tipoDeEnvio);
+      if (!coerente) {
+        // Sem o conteúdo no log (nome de arquivo e link assinado são dado de terceiros / credencial de 10 minutos).
+        console.error(`[despachante] document.send fora do contrato na org ${params.identity.orgId} (${r.items.length} item(ns))`);
+        resultados.push({ tool: chamada.name, items: null, truncated: false });
+        trilha.push({ name: chamada.name, args: chamada.args, outcome: "falha_na_consulta" });
+        continue;
+      }
+      const envio = renderEnvioDeDocumento(
+        { items: validos, ...(motivo ? { motivo: motivo as MotivoSemEnvio } : {}) },
+        transportePodeAnexar(params.fromPhone)
+      );
+      anexos.push(...envio.anexos);
+      resultados.push({ tool: chamada.name, items: [{ resumo: envio.texto, _untrusted: true }], truncated: false });
+      trilha.push({ name: chamada.name, args: chamada.args, outcome: "ok" });
+      continue;
+    }
+
     // Certidões: parse ESTRITO (R54). Chave a mais, a menos ou de tipo errado em QUALQUER item derruba a
     // resposta inteira: nunca se repassa item que o contrato não descreve, nem se mostra parte dele. Vazio
     // (e negado, e sem módulo, que chegam iguais) vira a frase única, sem distinguir. O resultado é UM
@@ -471,7 +538,22 @@ export async function despacharLeituras(params: {
         trilha.push({ name: chamada.name, args: chamada.args, outcome: "falha_na_consulta" });
         continue;
       }
-      const resumo = renderDocumentos(lidos as DocumentoItem[], documentosDe, r.truncated);
+      // Com `document.send` na política, os ANEXOS da lista ganham número que CONTINUA o mapa vigente (sem
+      // reiniciá-lo: o "n" do negócio que a pessoa acabou de ler segue valendo) e o id fica só no mapa. Só o
+      // anexo é enviável por id: contrato e contrato assinado saem pelo `tipo`. Sem a capability, nada muda.
+      let numeros: Map<string, number> | undefined;
+      if (params.policy.includes("document.send") && documentosDe === "negocio") {
+        const acrescimo = acrescentarReferencias({
+          anterior: referencias,
+          itens: (lidos as DocumentoItem[]).filter((d) => d.origem === "anexo").map((d) => ({ id: d.id, rotulo: d.nome })),
+          tipo: "documento",
+          turno: params.turno,
+          agora,
+        });
+        referencias = acrescimo.mapa;
+        numeros = acrescimo.numeros;
+      }
+      const resumo = renderDocumentos(lidos as DocumentoItem[], documentosDe, r.truncated, numeros);
       resultados.push({ tool: chamada.name, items: [{ resumo, _untrusted: true }], truncated: r.truncated });
       trilha.push({ name: chamada.name, args: chamada.args, outcome: "ok" });
       continue;
@@ -610,7 +692,7 @@ export async function despacharLeituras(params: {
     trilha.push({ name: chamada.name, args: chamada.args, outcome: semPermissao ? "sem_permissao" : "ok" });
   }
 
-  return { resultados, trilha, referencias };
+  return { resultados, trilha, referencias, anexos };
 }
 
 /**
@@ -792,7 +874,7 @@ async function executarLeitura(params: {
   identity: Candidate;
   subject: ReturnType<typeof subjectDe>;
   fromPhone: string;
-}): Promise<{ items: unknown[]; truncated: boolean; nextCursor?: string; clarification?: StageClarification; naoMedidos?: number; descartados?: number } | null> {
+}): Promise<{ items: unknown[]; truncated: boolean; nextCursor?: string; clarification?: StageClarification; naoMedidos?: number; descartados?: number; motivo?: string } | null> {
   // Preferências de aviso (M3): rota própria, sempre da PRÓPRIA pessoa (telefone do turn). Só usuário
   // da plataforma tem preferência; qualquer outra identidade volta como "sem permissão", nunca como lista vazia.
   if (params.entrada.verb === "prefs.get") {
@@ -811,7 +893,7 @@ async function executarLeitura(params: {
   // Rede de segurança da regra 5 — a projeção que VALE é a do servidor.
   const seguros = descartarSeVazou(r.items, params.identity.kind);
   // `descartados`: quantos itens a rede removeu. Só o `deal.detail` lê (vazio por vazamento é FALHA, não "sem acesso").
-  return { items: seguros, descartados: r.items.length - seguros.length, truncated: r.truncated, nextCursor: r.nextCursor, ...(r.clarification ? { clarification: r.clarification } : {}), ...(r.naoMedidos !== undefined ? { naoMedidos: r.naoMedidos } : {}) };
+  return { items: seguros, descartados: r.items.length - seguros.length, truncated: r.truncated, nextCursor: r.nextCursor, ...(r.clarification ? { clarification: r.clarification } : {}), ...(r.naoMedidos !== undefined ? { naoMedidos: r.naoMedidos } : {}), ...(r.motivo !== undefined ? { motivo: r.motivo } : {}) };
 }
 
 // ─── Executor de ESCRITA (proposta, nunca execução) ───────────────────────

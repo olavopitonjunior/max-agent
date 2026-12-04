@@ -115,7 +115,7 @@ describe("status_cobranca — a oferta (negado primeiro)", () => {
   });
 
   it("a tool vem do verbo charge.status, no fim da lista de verbos de leitura, sem produzir lista", () => {
-    expect(VERBOS_DE_LEITURA[VERBOS_DE_LEITURA.length - 1]).toBe("charge.status");
+    expect(VERBOS_DE_LEITURA[VERBOS_DE_LEITURA.length - 2]).toBe("charge.status");
     const e = REGISTRO_DE_TOOLS.find((x) => x.nome === "status_cobranca");
     expect(e).toMatchObject({ tipo: "leitura", capability: "charge.status", verb: "charge.status", risco: "nenhum", confirmacao: false, soUsuario: true });
     // Não numera nada: o "n" da lista de negócios continua valendo no turno seguinte.

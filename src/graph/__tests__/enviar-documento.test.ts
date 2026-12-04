@@ -1,0 +1,530 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { VETOR_DOCUMENT_SEND_USER, ORIGEM_DO_VETOR } from "./documentos-envio-vectors";
+import { VETOR_DOCUMENT_LIST_USER } from "./documentos-vectors";
+
+/**
+ * PR3 do envio de documentos — `enviar_documento` (par do contractmaker, `docs/max.md` §19.5.1).
+ *
+ * Negado antes do permitido (regra 3): cada trava tem o seu caso de recusa isolado. O verbo só existe
+ * para quem a política concede E é usuário da plataforma (o corretor comissionado nunca chega a ele,
+ * nem a ferramenta lhe é oferecida).
+ *
+ * O Max nunca vê id (negócio e documento vão por NÚMERO da lista); o servidor recebe exatamente
+ * `{negocio_id, tipo}` (mais `documento_id` no `anexo`) e nada que o modelo inventou. O parse é
+ * ESTRITO (R54): item fora do contrato derruba a resposta inteira (`falha_na_consulta`).
+ *
+ * O arquivo só sai como ANEXO quando o transporte puder (Task 4 liga isso); até lá toda entrega é o
+ * link assinado, com o aviso de validade. O link NUNCA é repetido no texto quando há anexo.
+ */
+
+vi.mock("@/lib/scope", async (orig) => ({
+  ...(await orig<typeof import("@/lib/scope")>()),
+  consultarEscopo: vi.fn(),
+}));
+vi.mock("@/lib/cm", async (orig) => ({
+  ...(await orig<typeof import("@/lib/cm")>()),
+  fetchProfile: vi.fn(),
+  searchKnowledge: vi.fn().mockResolvedValue([]),
+  reportUsage: vi.fn().mockResolvedValue(undefined),
+  chaveDePolitica: vi.fn().mockResolvedValue("admin"),
+}));
+vi.mock("@/lib/llm", () => ({ complete: vi.fn(), DEFAULT_MODEL: "openai/gpt-5.4-nano" }));
+
+const { despacharLeituras, autorizarChamada } = await import("../despachante");
+const { ferramentasDoTurno, REGISTRO_DE_TOOLS } = await import("../tools");
+const documentos = await import("../documentos");
+const { lerDocumentoParaEnviar, renderEnvioDeDocumento, transportePodeAnexar, nomeDeArquivoSeguro, TIPOS_DE_ENVIO, CHAVES_DE_ENVIO } = documentos;
+const { VERBOS_DE_LEITURA } = await import("../scope-contract");
+const { consultarEscopo } = await import("@/lib/scope");
+const escopo = vi.mocked(consultarEscopo);
+
+const gerente = { orgId: "org1", orgName: "RE/MAX Trio", kind: "user" as const, userId: "u1", userName: "Marcia" };
+const corretor = { orgId: "org1", orgName: "RE/MAX Trio", kind: "broker" as const, splitRecipientId: "sr1", label: "Rui" };
+
+/** Lista vigente: dois negócios (1, 2) e um documento (3) listado antes. */
+const mapa = (tipoDoDocumento: "documento" | "negocio" = "documento") => ({
+  criadoEm: 1_000,
+  turno: "t0",
+  itens: [
+    { n: 1, tipo: "negocio" as const, id: "negocio-id-1", rotulo: "Um" },
+    { n: 2, tipo: "negocio" as const, id: "negocio-id-2", rotulo: "Dois" },
+    { n: 3, tipo: tipoDoDocumento as "documento", id: "att-id-3", rotulo: "RG do vendedor.pdf" },
+  ],
+});
+
+const base = { fromPhone: "+5511999990000", identity: gerente, turno: "t1", agora: 2_000 };
+const env = { ...base, oferecidas: ["enviar_documento"], policy: ["document.send"] as never, referencias: mapa() };
+
+const vetor = JSON.parse(VETOR_DOCUMENT_SEND_USER) as { items: Array<Record<string, unknown>> };
+const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+const itemDoVetor = (sobrescrever: Record<string, unknown> = {}) => ({ ...clone(vetor.items[0]), ...sobrescrever });
+
+function resumoDe(r: Awaited<ReturnType<typeof despacharLeituras>>): string {
+  const item = r.resultados[0].items?.[0] as { resumo?: string } | undefined;
+  return item?.resumo ?? "";
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.stubEnv("CONTRACTMAKER_API_URL", ORIGEM_DO_VETOR);
+});
+afterEach(() => vi.unstubAllEnvs());
+
+function ligar(): void {
+  vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ org1: ["queries"] }));
+  vi.stubEnv("MAX_EXTENDED_QUERIES", "true");
+}
+
+/** Um item já LIDO, como o despachante o entrega ao render. */
+function lido(sobrescrever: Record<string, unknown> = {}) {
+  const item = lerDocumentoParaEnviar({ ...itemDoVetor(), ...sobrescrever });
+  if (!item) throw new Error("item de teste fora do contrato");
+  return item;
+}
+
+describe("enviar_documento — a oferta (negado primeiro)", () => {
+  const TEXTO = "manda o contrato do negócio 2";
+  const oferta = (identity: typeof gerente | typeof corretor, policy: string[], texto = TEXTO): string[] =>
+    ferramentasDoTurno({ policy: policy as never, texto, identity }).entradas.map((e) => e.nome);
+
+  it("capacidade desligada: a ferramenta não aparece", () => {
+    ligar();
+    expect(oferta(gerente, [])).not.toContain("enviar_documento");
+    expect(oferta(gerente, ["deal.list", "deal.detail", "document.list", "contract.status"])).not.toContain("enviar_documento");
+  });
+
+  it("corretor (sujeito não usuário) não chega ao verbo: nem oferta, mesmo com a capability na política", () => {
+    ligar();
+    expect(oferta(corretor, ["document.send"])).not.toContain("enviar_documento");
+  });
+
+  it("NEGADO: sem MAX_EXTENDED_QUERIES (nasce desligada) não há oferta", () => {
+    expect(oferta(gerente, ["document.send"])).not.toContain("enviar_documento");
+  });
+
+  it("NEGADO: frase que não pede para enviar arquivo não a oferece", () => {
+    ligar();
+    expect(oferta(gerente, ["document.send"], "quais são meus negócios?")).not.toContain("enviar_documento");
+    expect(oferta(gerente, ["document.send"], "como está a assinatura?")).not.toContain("enviar_documento");
+  });
+
+  it("permitido: usuário + capability + flag + pedido de envio (e a continuação 'manda o 3')", () => {
+    ligar();
+    expect(oferta(gerente, ["document.send"])).toContain("enviar_documento");
+    expect(oferta(gerente, ["document.send"], "me manda as certidões do negócio 1")).toContain("enviar_documento");
+    expect(oferta(gerente, ["document.send"], "envia o relatório de certidões")).toContain("enviar_documento");
+    expect(oferta(gerente, ["document.send"], "manda o 3")).toContain("enviar_documento");
+  });
+
+  it("a tool vem do verbo document.send, o ÚLTIMO da lista de verbos, soUsuario, sem produzir lista", () => {
+    expect(VERBOS_DE_LEITURA[VERBOS_DE_LEITURA.length - 1]).toBe("document.send");
+    const e = REGISTRO_DE_TOOLS.find((x) => x.nome === "enviar_documento");
+    expect(e).toMatchObject({ tipo: "leitura", capability: "document.send", verb: "document.send", risco: "nenhum", confirmacao: false, soUsuario: true });
+    // Não numera nada: o "n" da lista de negócios continua valendo no turno seguinte.
+    expect((e as { refs?: unknown }).refs).toBeUndefined();
+  });
+
+  it("o modelo nunca vê id: os parâmetros são `numero`, `tipo` e `documento_numero`", () => {
+    const e = REGISTRO_DE_TOOLS.find((x) => x.nome === "enviar_documento");
+    const params = e!.def.parameters as { properties: Record<string, { enum?: string[] }>; required: string[] };
+    expect(Object.keys(params.properties).sort()).toEqual(["documento_numero", "numero", "tipo"]);
+    expect(params.required).toEqual(["numero", "tipo"]);
+    expect(params.properties.tipo.enum).toEqual([...TIPOS_DE_ENVIO]);
+  });
+
+  it("a descrição diz que o arquivo só vai ao WhatsApp de quem pede e que anexo exige listar antes", () => {
+    const e = REGISTRO_DE_TOOLS.find((x) => x.nome === "enviar_documento");
+    expect(e!.def.description).toMatch(/pr[óo]pria pessoa|quem pediu|para quem pediu/i);
+    expect(e!.def.description).toMatch(/listar_documentos/);
+  });
+});
+
+describe("enviar_documento — o despachante (negado primeiro)", () => {
+  const chamada = (args: Record<string, unknown>) => [{ name: "enviar_documento", args }];
+
+  it("NEGADO: sem a capability a chamada não chega ao servidor", async () => {
+    const r = await despacharLeituras({ ...env, policy: ["document.list"] as never, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    expect(escopo).not.toHaveBeenCalled();
+    expect(r.resultados[0].items).toBeNull();
+    expect(r.trilha[0].outcome).toBe("capability_negada");
+  });
+
+  it("NEGADO: tool não oferecida no turno", async () => {
+    const r = await despacharLeituras({ ...env, oferecidas: [], chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    expect(escopo).not.toHaveBeenCalled();
+    expect(r.trilha[0].outcome).toBe("nao_oferecida");
+  });
+
+  it("corretor (sujeito não usuário) não chega ao verbo: identidade_nao_le, sem consulta", async () => {
+    const r = await despacharLeituras({ ...env, identity: corretor, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    expect(escopo).not.toHaveBeenCalled();
+    expect(r.resultados[0].items).toBeNull();
+    expect(r.trilha[0].outcome).toBe("identidade_nao_le");
+  });
+
+  it("autorizarChamada: usuário passa, corretor é recusado antes da capability", () => {
+    const c = { name: "enviar_documento", args: { numero: 1, tipo: "contrato" } };
+    expect(autorizarChamada({ chamada: c, oferecidas: ["enviar_documento"], policy: ["document.send"] as never, identity: gerente })).toMatchObject({ ok: true });
+    expect(autorizarChamada({ chamada: c, oferecidas: ["enviar_documento"], policy: ["document.send"] as never, identity: corretor })).toMatchObject({ ok: false, motivo: "identidade_nao_le" });
+  });
+
+  it.each([
+    ["sem número", { tipo: "contrato" }],
+    ["número em texto não numérico", { numero: "o mais recente", tipo: "contrato" }],
+    ["número fora da lista", { numero: 9, tipo: "contrato" }],
+    ["número que é de DOCUMENTO, não de negócio", { numero: 3, tipo: "contrato" }],
+    ["id cru passado direto (negocio_id)", { negocio_id: "negocio-id-1", tipo: "contrato" }],
+    ["sem tipo", { numero: 1 }],
+    ["tipo fora do enum", { numero: 1, tipo: "tudo" }],
+    ["tipo em caixa alta", { numero: 1, tipo: "CONTRATO" }],
+    ["anexo sem documento_numero", { numero: 1, tipo: "anexo" }],
+    ["anexo com documento_numero fora da lista", { numero: 1, tipo: "anexo", documento_numero: 9 }],
+    ["anexo com número de NEGÓCIO no lugar do documento", { numero: 1, tipo: "anexo", documento_numero: 2 }],
+    ["anexo com id cru (documento_id)", { numero: 1, tipo: "anexo", documento_id: "att-id-3" }],
+  ])("NEGADO: %s -> referencia_invalida, sem consulta", async (_t, args) => {
+    const r = await despacharLeituras({ ...env, chamadas: chamada(args) });
+    expect(escopo).not.toHaveBeenCalled();
+    expect(r.resultados[0].items).toBeNull();
+    expect(r.trilha[0].outcome).toBe("referencia_invalida");
+  });
+
+  it("o servidor recebe EXATAMENTE {negocio_id, tipo} e nada que o modelo inventou", async () => {
+    escopo.mockResolvedValue(clone({ items: [itemDoVetor()], truncated: false }) as never);
+    await despacharLeituras({
+      ...env,
+      chamadas: chamada({ numero: 2, tipo: "contrato", mais: true, estado: "x", cursor: "c", limite: 999, proposta_id: "p9", documento_numero: 3, documento_id: "x" }),
+    });
+    expect(escopo).toHaveBeenCalledTimes(1);
+    expect(escopo.mock.calls[0][0]).toMatchObject({ verb: "document.send" });
+    expect(escopo.mock.calls[0][0].args).toEqual({ negocio_id: "negocio-id-2", tipo: "contrato" });
+  });
+
+  it.each(["certidoes_zip", "certidoes_relatorio", "certidoes_link"])("tipo %s: o servidor recebe só {negocio_id, tipo}", async (tipo) => {
+    escopo.mockResolvedValue({ items: [], truncated: false, motivo: "sem_certidoes" } as never);
+    await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo }) });
+    expect(escopo.mock.calls[0][0].args).toEqual({ negocio_id: "negocio-id-1", tipo });
+  });
+
+  it("anexo: documento_numero vira documento_id (id vindo da lista), junto do negocio_id", async () => {
+    escopo.mockResolvedValue({ items: [], truncated: false, motivo: "nao_encontrado" } as never);
+    await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "anexo", documento_numero: 3 }) });
+    expect(escopo.mock.calls[0][0].args).toEqual({ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-id-3" });
+  });
+
+  it("vetor do CM: sem transporte de anexo, o resumo traz o link assinado e o aviso de 10 minutos; nenhum anexo", async () => {
+    escopo.mockResolvedValue({ items: (JSON.parse(VETOR_DOCUMENT_SEND_USER) as { items: unknown[] }).items, truncated: false } as never);
+    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    expect(r.trilha[0].outcome).toBe("ok");
+    const resumo = resumoDe(r);
+    expect(resumo).toContain(`${ORIGEM_DO_VETOR}/api/public/max-documento/TOKEN.ASSINATURA`);
+    expect(resumo).toMatch(/vale por 10 minutos/);
+    expect(resumo).toContain("Contrato de Compra e Venda.pdf");
+    expect(resumo).toMatch(/vers[aã]o 2/);
+    expect(r.anexos).toEqual([]);
+    // O resultado que vai ao modelo é UM resumo marcado como dado de terceiros: sem chave de arquivo.
+    expect(r.resultados[0].items).toEqual([{ resumo, _untrusted: true }]);
+  });
+
+  it("motivo sem_versao chega ao render e vira frase em português, sem anexo", async () => {
+    escopo.mockResolvedValue({ items: [], truncated: false, motivo: "sem_versao" } as never);
+    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    expect(r.trilha[0].outcome).toBe("ok");
+    expect(resumoDe(r)).toMatch(/vers[aã]o aprovada/i);
+    expect(resumoDe(r)).not.toMatch(/sem_versao/);
+    expect(r.anexos).toEqual([]);
+  });
+
+  it("items vazio SEM motivo (capacidade off / sujeito não usuário): frase neutra de negado, nunca 'tente de novo'", async () => {
+    escopo.mockResolvedValue({ items: [], truncated: false } as never);
+    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    expect(r.trilha[0].outcome).toBe("ok");
+    const resumo = resumoDe(r);
+    expect(resumo).toMatch(/n[aã]o encontrei|sem acesso|n[aã]o tem acesso/i);
+    expect(resumo).not.toMatch(/tente|novamente|mais tarde|instantes/i);
+  });
+
+  it("falha do servidor (null) vira falha_na_consulta, nunca lista vazia", async () => {
+    escopo.mockResolvedValue(null);
+    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    expect(r.resultados[0].items).toBeNull();
+    expect(r.trilha[0].outcome).toBe("falha_na_consulta");
+  });
+
+  it("motivo desconhecido do servidor derruba a resposta (fora do contrato)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    escopo.mockResolvedValue({ items: [], truncated: false, motivo: "inventado" } as never);
+    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    expect(r.resultados[0].items).toBeNull();
+    expect(r.trilha[0].outcome).toBe("falha_na_consulta");
+  });
+
+  it("motivo junto de item (resposta incoerente) derruba a resposta", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    escopo.mockResolvedValue({ items: [itemDoVetor()], truncated: false, motivo: "sem_versao" } as never);
+    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    expect(r.trilha[0].outcome).toBe("falha_na_consulta");
+  });
+
+  it("item de tipo diferente do pedido (pediu contrato, veio anexo) derruba a resposta", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    escopo.mockResolvedValue({ items: [itemDoVetor({ tipo: "anexo", versao: null })], truncated: false } as never);
+    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    expect(r.resultados[0].items).toBeNull();
+    expect(r.anexos).toEqual([]);
+    expect(r.trilha[0].outcome).toBe("falha_na_consulta");
+  });
+
+  it("mais de um item é fora do contrato (o servidor devolve um só)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    escopo.mockResolvedValue({ items: [itemDoVetor(), itemDoVetor()], truncated: false } as never);
+    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    expect(r.trilha[0].outcome).toBe("falha_na_consulta");
+  });
+});
+
+describe("enviar_documento — parse estrito do item (R54)", () => {
+  it("o vetor do CM é lido, com as chaves na ordem do contrato", () => {
+    expect(Object.keys(itemDoVetor())).toEqual([...CHAVES_DE_ENVIO]);
+    expect(lerDocumentoParaEnviar(itemDoVetor())).toEqual({
+      tipo: "contrato",
+      nome: "Contrato de Compra e Venda.pdf",
+      mime: "application/pdf",
+      tamanhoBytes: 183204,
+      versao: 2,
+      linkAssinado: `${ORIGEM_DO_VETOR}/api/public/max-documento/TOKEN.ASSINATURA`,
+      expiraEm: "2026-12-04T12:10:00.000Z",
+    });
+  });
+
+  it.each([
+    ["chave a mais (url de storage)", { url: "https://blob.vercel-storage.com/x.pdf" }],
+    ["tipo desconhecido", { tipo: "tudo" }],
+    ["nome vazio", { nome: "   " }],
+    ["mime que não é texto", { mime: 7 }],
+    ["tamanho negativo", { tamanho_bytes: -1 }],
+    ["tamanho decimal", { tamanho_bytes: 1.5 }],
+    ["tamanho em texto", { tamanho_bytes: "10" }],
+    ["versão em item que não é contrato", { tipo: "anexo", versao: 2 }],
+    ["versão zero", { versao: 0 }],
+    ["expira_em que não é instante", { expira_em: "amanhã" }],
+    ["link que é URL de storage (Blob)", { link_assinado: "https://abc.public.blob.vercel-storage.com/max-envio/x.zip" }],
+    ["link em http", { link_assinado: `${ORIGEM_DO_VETOR.replace("https", "http")}/api/public/max-documento/T` }],
+    ["link com credencial", { link_assinado: "https://u:p@app.example.test/api/public/max-documento/T" }],
+    ["link com query", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento/T?x=1` }],
+    ["link com fragmento", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento/T#x` }],
+    ["link de outra rota da plataforma", { link_assinado: `${ORIGEM_DO_VETOR}/deals/x` }],
+    ["link com ../ no caminho", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento/../x/TOKEN.ASSINATURA` }],
+    ["link com quebra de linha", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento/T\nhttps://evil.example` }],
+    ["link relativo", { link_assinado: "/api/public/max-documento/T" }],
+  ])("fora do contrato: %s", (_t, mudanca) => {
+    expect(lerDocumentoParaEnviar({ ...itemDoVetor(), ...mudanca })).toBeNull();
+  });
+
+  it("a origem do link NÃO é fixada na do CONTRACTMAKER_API_URL: o CM usa a URL pública dele (NEXTAUTH_URL), que pode diferir", () => {
+    const outra = { ...itemDoVetor(), link_assinado: "https://rede.example.test/api/public/max-documento/TOKEN.ASSINATURA" };
+    expect(lerDocumentoParaEnviar(outra)).toMatchObject({ linkAssinado: "https://rede.example.test/api/public/max-documento/TOKEN.ASSINATURA" });
+    // Mas só https e só o caminho do CM: outra rota do mesmo host continua fora.
+    expect(lerDocumentoParaEnviar({ ...outra, link_assinado: "https://rede.example.test/qualquer/coisa/TOKEN.ASSINATURA" })).toBeNull();
+  });
+
+  it("chave a menos também derruba", () => {
+    const { expira_em: _x, ...semExpira } = itemDoVetor();
+    expect(lerDocumentoParaEnviar(semExpira)).toBeNull();
+    expect(lerDocumentoParaEnviar(null)).toBeNull();
+    expect(lerDocumentoParaEnviar([])).toBeNull();
+  });
+
+  it("certidoes_link: o link é a página da plataforma (/s/certidoes/<token>), não o do download", () => {
+    const ok = { ...itemDoVetor(), tipo: "certidoes_link", mime: "text/uri-list", tamanho_bytes: 0, versao: null, link_assinado: `${ORIGEM_DO_VETOR}/s/certidoes/TOK123` };
+    expect(lerDocumentoParaEnviar(ok)).toMatchObject({ tipo: "certidoes_link", tamanhoBytes: 0 });
+    expect(lerDocumentoParaEnviar({ ...ok, link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento/T` })).toBeNull();
+    // E o inverso: o download assinado não pode apontar para a página pública.
+    expect(lerDocumentoParaEnviar({ ...itemDoVetor(), link_assinado: `${ORIGEM_DO_VETOR}/s/certidoes/TOK123` })).toBeNull();
+  });
+});
+
+describe("renderEnvioDeDocumento", () => {
+  it("renderEnvioDeDocumento com canAnexar=true devolve anexos e texto sem link", () => {
+    const item = lido();
+    const { texto, anexos } = renderEnvioDeDocumento({ items: [item] }, true);
+    expect(anexos).toEqual([
+      {
+        url: item.linkAssinado,
+        nome: "Contrato de Compra e Venda.pdf",
+        mime: "application/pdf",
+        tamanhoBytes: 183204,
+        legenda: "Contrato de Compra e Venda (versão 2)",
+      },
+    ]);
+    // O link vive no anexo, nunca na conversa.
+    expect(texto).not.toContain("http");
+    expect(texto).not.toContain("max-documento");
+    expect(texto).not.toMatch(/vale por 10 minutos/);
+    expect(texto).toContain("Contrato de Compra e Venda.pdf");
+    expect(texto).toMatch(/vers[aã]o 2/);
+  });
+
+  it("com canAnexar=false devolve o link e o aviso \"vale por 10 minutos\"", () => {
+    const item = lido();
+    const { texto, anexos } = renderEnvioDeDocumento({ items: [item] }, false);
+    expect(anexos).toEqual([]);
+    expect(texto).toContain(item.linkAssinado);
+    expect(texto).toContain("vale por 10 minutos");
+    expect(texto).toContain("Contrato de Compra e Venda.pdf");
+    // O link aparece UMA vez.
+    expect(texto.split(item.linkAssinado)).toHaveLength(2);
+  });
+
+  it("anexo acima do teto do canal cai no link, mesmo com canAnexar=true", () => {
+    const item = lido({ tamanho_bytes: 25 * 1024 * 1024 + 1 });
+    const { texto, anexos } = renderEnvioDeDocumento({ items: [item] }, true);
+    expect(anexos).toEqual([]);
+    expect(texto).toContain(item.linkAssinado);
+    expect(texto).toContain("vale por 10 minutos");
+    // Exatamente no teto ainda anexa.
+    expect(renderEnvioDeDocumento({ items: [lido({ tamanho_bytes: 25 * 1024 * 1024 })] }, true).anexos).toHaveLength(1);
+  });
+
+  it("o teto é MAX_DOCUMENTO_ENVIO_MAX_BYTES (padrão 25 MB), lido a cada chamada", () => {
+    vi.stubEnv("MAX_DOCUMENTO_ENVIO_MAX_BYTES", "1000");
+    expect(renderEnvioDeDocumento({ items: [lido({ tamanho_bytes: 1001 })] }, true).anexos).toEqual([]);
+    expect(renderEnvioDeDocumento({ items: [lido({ tamanho_bytes: 1000 })] }, true).anexos).toHaveLength(1);
+    // Valor inválido volta ao padrão.
+    vi.stubEnv("MAX_DOCUMENTO_ENVIO_MAX_BYTES", "muito");
+    expect(renderEnvioDeDocumento({ items: [lido({ tamanho_bytes: 183204 })] }, true).anexos).toHaveLength(1);
+  });
+
+  it("certidoes_link é texto de compartilhamento da plataforma: nunca vira anexo, nem com canAnexar=true", () => {
+    const item = lido({ tipo: "certidoes_link", mime: "text/uri-list", tamanho_bytes: 0, versao: null, nome: "Certidões do negócio", link_assinado: `${ORIGEM_DO_VETOR}/s/certidoes/TOK123` });
+    for (const canAnexar of [true, false]) {
+      const { texto, anexos } = renderEnvioDeDocumento({ items: [item] }, canAnexar);
+      expect(anexos).toEqual([]);
+      expect(texto).toContain(`${ORIGEM_DO_VETOR}/s/certidoes/TOK123`);
+      // O link das certidões tem a validade do próprio link, não os 10 minutos do download.
+      expect(texto).not.toMatch(/vale por 10 minutos/);
+    }
+  });
+
+  it.each([
+    ["sem_versao", /vers[aã]o aprovada/i],
+    ["sem_certidoes", /certid[oõ]es/i],
+    ["sem_link_ativo", /link/i],
+    ["limite_excedido", /limite/i],
+    ["nao_encontrado", /n[aã]o encontrei|sem acesso/i],
+  ] as const)("motivo %s vira frase em português e nenhum anexo", (motivo, esperado) => {
+    for (const canAnexar of [true, false]) {
+      const { texto, anexos } = renderEnvioDeDocumento({ items: [], motivo }, canAnexar);
+      expect(anexos).toEqual([]);
+      expect(texto).toMatch(esperado);
+      expect(texto).not.toContain(motivo);
+      expect(texto).not.toContain("http");
+    }
+  });
+
+  it("motivo sem_versao vira frase em português e nenhum anexo (com a frase exata)", () => {
+    const { texto, anexos } = renderEnvioDeDocumento({ items: [], motivo: "sem_versao" }, true);
+    expect(anexos).toEqual([]);
+    expect(texto).toBe("Esse negócio ainda não tem uma versão aprovada do contrato para enviar.");
+  });
+
+  it("items vazio SEM motivo = negado/não encontrado: frase neutra, sem pedir para tentar de novo", () => {
+    const { texto, anexos } = renderEnvioDeDocumento({ items: [] }, true);
+    expect(anexos).toEqual([]);
+    expect(texto).toBe("Não encontrei esse documento, ou você não tem acesso a ele.");
+    expect(texto).toBe(renderEnvioDeDocumento({ items: [], motivo: "nao_encontrado" }, true).texto);
+  });
+
+  it("nome de arquivo com quebra de linha ou ../ é sanitizado (no texto e no anexo)", () => {
+    const sujo = "../../etc/passwd\r\n*Aprovado*‮fdp.exe";
+    const item = lido({ nome: sujo });
+    for (const canAnexar of [true, false]) {
+      const { texto, anexos } = renderEnvioDeDocumento({ items: [item] }, canAnexar);
+      const nome = anexos[0]?.nome ?? "";
+      for (const campo of canAnexar ? [nome, anexos[0].legenda ?? ""] : []) {
+        expect(campo).not.toMatch(/[\r\n‮/\\]/);
+        expect(campo).not.toContain("..");
+      }
+      // Nenhuma quebra de linha forjada pelo nome: o texto tem só as linhas do próprio render.
+      expect(texto).not.toContain("..");
+      expect(texto).not.toContain("etc/passwd");
+      expect(texto).not.toContain("‮");
+      expect(texto).not.toMatch(/\r/);
+      expect(texto.split("\n").filter((l) => /passwd/.test(l))).toHaveLength(1);
+    }
+  });
+
+  it("nomeDeArquivoSeguro: só o último trecho, sem controle/bidi/separador/ponto à frente, até 120 caracteres", () => {
+    expect(nomeDeArquivoSeguro("../../etc/passwd")).toBe("passwd");
+    expect(nomeDeArquivoSeguro("a\\b\\c.pdf")).toBe("c.pdf");
+    expect(nomeDeArquivoSeguro("RG\r\ndo vendedor.pdf")).toBe("RG do vendedor.pdf");
+    expect(nomeDeArquivoSeguro("‮fdp.exe‬")).toBe("fdp.exe");
+    expect(nomeDeArquivoSeguro(".hidden..pdf")).toBe("hidden.pdf");
+    expect(nomeDeArquivoSeguro("   ")).toBe("documento");
+    expect(nomeDeArquivoSeguro("../")).toBe("documento");
+    expect(nomeDeArquivoSeguro("a".repeat(300)).length).toBeLessThanOrEqual(120);
+    // Sublinhado e espaço do nome real ficam (é o nome do arquivo que a pessoa vai salvar).
+    expect(nomeDeArquivoSeguro("RG_do_vendedor.pdf")).toBe("RG_do_vendedor.pdf");
+  });
+
+  it("marcadores de formatação do WhatsApp no nome não forjam negrito no texto", () => {
+    const { texto } = renderEnvioDeDocumento({ items: [lido({ nome: "*URGENTE* _x_ ~y~.pdf" })] }, false);
+    const linhaDoNome = texto.split("\n").find((l) => /URGENTE/.test(l)) ?? "";
+    expect(linhaDoNome).not.toMatch(/[*_~`]/);
+  });
+});
+
+describe("transporte de anexo (Task 3: só link)", () => {
+  it("o catálogo declara timeout de pelo menos 120 s para document.send (e 8 s para document.list)", async () => {
+    vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ org1: ["queries"] }));
+    vi.stubEnv("MAX_EXTENDED_QUERIES", "true");
+    const { catalog } = await import("@/lib/runtime/catalog");
+    const t = (id: string) => catalog("org1").tools.find((x) => x.id === id);
+    expect(t("document.send")?.timeoutMs).toBeGreaterThanOrEqual(120_000);
+    expect(t("document.list")?.timeoutMs).toBe(8000);
+    vi.unstubAllEnvs();
+  });
+
+  it("transportePodeAnexar é false até a Task 4 ligar o transporte de documento", () => {
+    expect(transportePodeAnexar()).toBe(false);
+    expect(transportePodeAnexar("+5511999990000")).toBe(false);
+  });
+});
+
+describe("listar_documentos — numeração dos documentos só com document.send na política", () => {
+  const vetorLista = JSON.parse(VETOR_DOCUMENT_LIST_USER) as { items: unknown[]; truncated: boolean };
+  const neg = { ...base, oferecidas: ["listar_documentos"], referencias: mapa("negocio") };
+
+  beforeEach(() => {
+    vi.stubEnv("CONTRACTMAKER_API_URL", "https://staging.imobpro.ia.br");
+  });
+
+  it("OFF (sem document.send): o resumo e o mapa ficam exatamente como antes", async () => {
+    escopo.mockResolvedValue(clone(vetorLista) as never);
+    const antes = mapa("negocio");
+    const r = await despacharLeituras({ ...neg, policy: ["document.list"] as never, chamadas: [{ name: "listar_documentos", args: { numero: 1 } }] });
+    expect(resumoDe(r)).toContain("- RG do vendedor.pdf");
+    expect(resumoDe(r)).not.toMatch(/^\d+\. /m);
+    expect(r.referencias).toEqual(antes);
+  });
+
+  it("ON (com document.send): só o ANEXO ganha número (os contratos saem por tipo), que CONTINUA a lista vigente, e o mapa guarda o id", async () => {
+    escopo.mockResolvedValue(clone(vetorLista) as never);
+    const doisNegocios = { ...mapa("negocio"), itens: mapa("negocio").itens.slice(0, 2) };
+    const r = await despacharLeituras({ ...neg, referencias: doisNegocios, policy: ["document.list", "document.send"] as never, chamadas: [{ name: "listar_documentos", args: { numero: 1 } }] });
+    const resumo = resumoDe(r);
+    expect(resumo).toMatch(/^3\. RG do vendedor\.pdf — Anexo \(rg\)/m);
+    expect(resumo).toMatch(/^- Contrato de Compra e Venda — Contrato aprovado v2/m);
+    expect(resumo).toMatch(/^- Contrato de Compra e Venda — Contrato assinado/m);
+    // Os negócios da lista vigente continuam valendo (1 e 2), e o documento entra depois, tipado.
+    expect(r.referencias?.itens.map((i) => [i.n, i.tipo, i.id, i.rotulo])).toEqual([
+      [1, "negocio", "negocio-id-1", "Um"],
+      [2, "negocio", "negocio-id-2", "Dois"],
+      [3, "documento", "att-1", "RG do vendedor.pdf"],
+    ]);
+    // O turno e o instante da lista de negócios continuam os do mapa original (não é lista nova).
+    expect(r.referencias?.turno).toBe("t0");
+    expect(r.referencias?.criadoEm).toBe(1_000);
+    // O id nunca aparece no que o modelo lê.
+    expect(JSON.stringify(r.resultados)).not.toContain("att-1");
+  });
+});

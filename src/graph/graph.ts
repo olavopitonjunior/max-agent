@@ -146,6 +146,7 @@ import {
   type ResultadoDeTool,
 } from "./despachante";
 import { renderizarNegociosSelecionados, type MapaDeReferencias } from "./referencias";
+import type { AnexoDeSaida } from "./documentos";
 import {
   aposRetomada,
   citaOutraProposta,
@@ -596,6 +597,17 @@ export const MaxState = Annotation.Root({
    * faria o modelo responder sem o dado que ele já tinha, em silêncio.
    */
   toolResults: Annotation<ResultadoDeTool[]>({
+    reducer: (prev, next) => (next.length === 0 ? [] : [...prev, ...next]),
+    default: () => [],
+  }),
+
+  /**
+   * Arquivos a ANEXAR à resposta deste turn (`enviar_documento`). Canal à parte do `toolResults` de
+   * propósito: o que vai ao modelo é só o resumo, e o link assinado do servidor não entra no prompt como dado
+   * solto. Mesmo reducer de reset dos de cima (`[]` = zerar; o nó `tools` nunca espalha lista vazia) e
+   * zerado no `RESET_DO_TURN`: anexo de um turn nunca pode ser reenviado no seguinte.
+   */
+  anexos: Annotation<AnexoDeSaida[]>({
     reducer: (prev, next) => (next.length === 0 ? [] : [...prev, ...next]),
     default: () => [],
   }),
@@ -1982,6 +1994,21 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     );
     if (draft !== null) return { draft };
   }
+  // Envio de documento: quando é a ÚNICA leitura do turno, o texto é do sistema, não do modelo, e sai PRONTO
+  // como `reply`, sem passar pelo `compose` (mesmo caminho dos templates, que o `compose` atravessa sem tocar).
+  // Motivo: o link assinado tem de chegar byte a byte, e o `compose` o estragaria (o teto de 500 caracteres
+  // corta o link no meio e o sanitizador julga a linha). Só se há resumo (`items`); falha de consulta segue o
+  // caminho normal (o modelo diz que não conseguiu). Com outra tool ao lado, o modelo segue compondo.
+  // O histórico guarda o texto SEM o link (credencial de 10 minutos não fica no contexto dos turnos seguintes).
+  const soEnvio = state.toolResults.length === 1 && state.toolResults[0].tool === "enviar_documento" ? state.toolResults[0] : null;
+  const resumoDoEnvio = (soEnvio?.items?.[0] as { resumo?: unknown } | undefined)?.resumo;
+  if (state.toolRounds > 0 && typeof resumoDoEnvio === "string" && resumoDoEnvio.trim() !== "") {
+    return {
+      reply: resumoDoEnvio,
+      restoDaResposta: null,
+      messages: [{ role: "assistant", content: resumoDoEnvio.replace(/https?:\/\/\S+/g, "[link enviado]") }],
+    };
+  }
   if (state.toolRounds === 0 && state.queryOptions) {
     const pending = state.queryOptions;
     const choice = queryChoice(text, pending);
@@ -2055,6 +2082,13 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     // Vazio na primeira volta; preenchido quando o `tools` já rodou.
     toolResults: state.toolResults,
     credito: creditoLigado(),
+    // A regra de envio só existe com a capability E a oferta do verbo (mesmos predicados de `ferramentasDoTurno`):
+    // desligada, o prompt é byte a byte o de antes.
+    envioDeDocumento:
+      !state.politicaIndisponivel &&
+      state.identity.kind === "user" &&
+      state.policy.includes("document.send") &&
+      featureEnabled("queries", state.identity.orgId),
   });
 
   const userText = textoDoTurno(state).trim() || "(mensagem sem texto)";
@@ -2566,7 +2600,9 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     if (!stage && !semFiltro) blocked.push(...missing.map(call => ({ tool: call.name, items: null, truncated: false,
       clarification: { field: "estado" as const, options } })));
   }
-  let { resultados, trilha, referencias } = await dispatch(prepared);
+  const despachado = await dispatch(prepared);
+  let { resultados, trilha, referencias } = despachado;
+  const anexos = despachado.anexos;
   resultados = [...resultados, ...blocked];
   trilha = [...preflightLog, ...trilha];
 
@@ -2606,6 +2642,8 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     // chamada tinha nome inventado.
     ...(resultados.length > 0 ? { toolResults: resultados } : {}),
     ...(trilha.length > 0 ? { toolLog: trilha } : {}),
+    // Mesma regra: nunca espalha lista vazia (o reducer a lê como reset).
+    ...(anexos.length > 0 ? { anexos } : {}),
   };
 }
 
@@ -3055,6 +3093,13 @@ export interface TurnResult {
    * A resposta real continua indo à pessoa; só esta cópia vai ao banco.
    */
   replyGravado?: string;
+  /**
+   * Arquivos a anexar à resposta (`enviar_documento`), na ordem. Ausente = nenhum. Hoje o transporte do deploy
+   * ainda não anexa (`transportePodeAnexar`): o envio sai como link no texto e esta lista fica vazia; quando
+   * o canal puder, quem envia a resposta a entrega junto (Task 4). O `url` é o link assinado do servidor:
+   * credencial de 10 minutos, nunca vai ao log nem ao modelo.
+   */
+  anexos?: AnexoDeSaida[];
 }
 
 
@@ -3104,6 +3149,8 @@ export const RESET_DO_TURN = {
     pendingToolCalls: [],
     toolRounds: 0,
     toolResults: [],
+    // Anexo é DO TURN: restaurado pelo checkpointer, reenviaria o arquivo do turn passado.
+    anexos: [],
     // A oferta é do turn: herdada, deixaria o despachante aceitar chamada de
     // uma tool que este turn nem mostrou ao modelo.
     toolsOferecidas: [],
@@ -3477,6 +3524,7 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
 
   return {
     reply,
+    ...(result.anexos?.length ? { anexos: result.anexos } : {}),
     sensivel: deCredito || deFormularioV2,
     ...(deFormularioV2 && !deCredito ? { replyGravado: MARCADOR_DOCUMENTO_LIDO } : {}),
     // Só vale extrair de um turn que teve as duas pontas: sem resposta não há

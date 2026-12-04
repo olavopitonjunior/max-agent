@@ -107,7 +107,7 @@ describe("listar_documentos — a oferta (negado primeiro)", () => {
 
   it("a tool vem do verbo document.list, no fim da lista de verbos de leitura, sem produzir lista", () => {
     // PR-O4d acrescentou `charge.status` no fim: o `document.list` é o penúltimo.
-    expect(VERBOS_DE_LEITURA[VERBOS_DE_LEITURA.length - 2]).toBe("document.list");
+    expect(VERBOS_DE_LEITURA[VERBOS_DE_LEITURA.length - 3]).toBe("document.list");
     const e = REGISTRO_DE_TOOLS.find((x) => x.nome === "listar_documentos");
     expect(e).toMatchObject({ tipo: "leitura", capability: "document.list", verb: "document.list", risco: "nenhum", confirmacao: false, soUsuario: true });
     // Não numera nada: o "n" da lista de negócios continua valendo no turno seguinte.

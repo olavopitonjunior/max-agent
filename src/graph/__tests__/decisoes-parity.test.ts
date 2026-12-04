@@ -29,6 +29,8 @@ const VERBOS_DE_LEITURA_DO_CM = [
   "document.list",
   // PR-O4d: cobranças do negócio (par do contractmaker `feat/max-o4d-charge-status`).
   "charge.status",
+  // PR3 do envio de documentos (par do contractmaker `NOVOS_VERBOS_DE_LEITURA`).
+  "document.send",
 ];
 
 const CHAVES_PROIBIDAS = [
@@ -95,7 +97,7 @@ describe("template.decisions — negado (fail-closed)", () => {
 
 describe("template.decisions — permitido", () => {
   it("a lista de capabilities tem template.decisions no índice 27 (antes de pending.summary e prefs.self)", () => {
-    expect(CAPABILITIES).toHaveLength(39);
+    expect(CAPABILITIES).toHaveLength(40);
     expect(CAPABILITIES.indexOf("template.decisions")).toBe(27);
   });
 
