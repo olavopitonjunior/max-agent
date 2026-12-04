@@ -159,7 +159,7 @@ describe("regra de prompt do envio: só com a capability ligada", () => {
     expect(system).toMatch(/Envio de documento:/);
     expect(system).toMatch(/acrescenta ao fim da sua resposta o arquivo ou o link/);
     expect(system).toMatch(/só envia um arquivo que já existe/);
-    expect(system).toMatch(/gerar, alterar, aprovar, assinar ou enviar a outra pessoa, não envie nada/);
+    expect(system).toMatch(/gerar, alterar, aprovar, assinar ou enviar a outra pessoa, não envie nada e diga que isso você não faz/);
     expect(system).toMatch(/nunca escreva nem copie link/);
   });
 
