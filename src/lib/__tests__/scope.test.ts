@@ -18,7 +18,7 @@ import { z } from "zod";
 vi.mock("../orgs", () => ({ orgById: vi.fn() }));
 
 const { orgById } = await import("../orgs");
-const { consultarEscopo, descartarSeVazou, limparArgs, subjectDe } = await import("../scope");
+const { consultarEscopo, descartarSeVazou, limparArgs, subjectDe, timeoutDaLeitura } = await import("../scope");
 const { CAMPOS_PROIBIDOS_AO_BROKER } = await import("@/graph/scope-contract");
 const mockOrgById = vi.mocked(orgById);
 
@@ -310,4 +310,42 @@ describe("etapas inválidas não são resultados vazios",()=>{
   responde({ok:true,status:200,body:{items:[],clarification}});
   expect(await consultarEscopo({orgId:"org1",rawPhone:PHONE,subject:SUJEITO,verb:"deal.list"})).toBeNull();
  });
+});
+
+describe("document.send — timeout por verbo e motivo", () => {
+  // document.send nasce atrás de MAX_EXTENDED_QUERIES (o catálogo o marca "disabled" sem a flag).
+  beforeEach(() => {
+    vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ org1: ["queries"] }));
+    vi.stubEnv("MAX_EXTENDED_QUERIES", "true");
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  const pede = () =>
+    consultarEscopo({
+      orgId: "org1", rawPhone: PHONE, subject: SUJEITO, verb: "document.send",
+      args: { negocio_id: "n1", tipo: "contrato" },
+    } as never);
+
+  it("document.send espera pelo menos 120 s (monta PDF/ZIP na chamada); os demais verbos seguem em 8 s", () => {
+    expect(timeoutDaLeitura("document.send")).toBeGreaterThanOrEqual(120_000);
+    expect(timeoutDaLeitura("document.send")).toBe(120_000);
+    expect(timeoutDaLeitura("deal.list")).toBe(8_000);
+    expect(timeoutDaLeitura("document.list")).toBe(8_000);
+  });
+
+  it("o motivo do servidor atravessa o cliente junto de items vazio", async () => {
+    responde({ ok: true, status: 200, body: { items: [], motivo: "sem_versao" } });
+    expect(await pede()).toEqual({ items: [], truncated: false, motivo: "sem_versao" });
+  });
+
+  it("motivo que não é texto derruba a resposta (fail-closed)", async () => {
+    responde({ ok: true, status: 200, body: { items: [], motivo: 42 } });
+    expect(await pede()).toBeNull();
+  });
+
+  it("motivo só é lido no verbo document.send (nos outros é ignorado)", async () => {
+    responde({ ok: true, status: 200, body: { items: [], motivo: "sem_versao" } });
+    const r = await consultarEscopo({ orgId: "org1", rawPhone: PHONE, subject: SUJEITO, verb: "deal.list" });
+    expect(r).toEqual({ items: [], truncated: false });
+  });
 });

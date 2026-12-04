@@ -70,7 +70,7 @@ function rotuloDe(item: Record<string, unknown>, tipo: TipoDeReferencia): string
     const v = item[campo];
     if (typeof v === "string" && v.trim()) return v.trim().slice(0, 80);
   }
-  return ({proposta:"Proposta",negocio:"Negócio",imovel:"Imóvel",atividade:"Atividade",notificacao:"Notificação",contrato:"Contrato"})[tipo];
+  return ({proposta:"Proposta",negocio:"Negócio",imovel:"Imóvel",atividade:"Atividade",notificacao:"Notificação",contrato:"Contrato",documento:"Documento"})[tipo];
 }
 
 /**
@@ -125,6 +125,36 @@ export function numerarLista(params: {
     mapa: { criadoEm: base.criadoEm, turno: base.turno, itens: [...base.itens, ...novos] },
     cortados: validos.length - mostrados.length,
   };
+}
+
+/**
+ * Soma itens ao mapa vigente SEM reiniciá-lo, mesmo que ele seja de outro turno (`numerarLista` reiniciaria, e a
+ * lista de negócios que a pessoa acabou de ler deixaria de valer). Os novos números continuam os do mapa (max + 1),
+ * o instante e o turno do mapa ficam os mesmos (o TTL é o da lista original) e o `id` real nunca sai daqui.
+ *
+ * Só existe para o que NASCE de um item já numerado: os documentos de um negócio da lista (`document.send`).
+ * Mapa ausente começa um novo, no turno e no instante dados. Item sem `id` string fica de fora, e o teto é o `limite`.
+ */
+export function acrescentarReferencias(params: {
+  anterior: MapaDeReferencias | null;
+  itens: readonly { id: unknown; rotulo: string }[];
+  tipo: TipoDeReferencia;
+  turno: string;
+  agora: number;
+  limite?: number;
+}): { mapa: MapaDeReferencias; numeros: Map<string, number> } {
+  const base = params.anterior ?? { criadoEm: params.agora, turno: params.turno, itens: [] };
+  let proximo = base.itens.reduce((m, i) => Math.max(m, i.n), 0) + 1;
+  const numeros = new Map<string, number>();
+  const novos: ItemReferenciado[] = [];
+  for (const it of params.itens) {
+    if (typeof it.id !== "string" || !it.id || numeros.has(it.id)) continue;
+    if (novos.length >= (params.limite ?? ITENS_POR_LISTA)) break;
+    const n = proximo++;
+    numeros.set(it.id, n);
+    novos.push({ n, tipo: params.tipo, id: it.id, rotulo: it.rotulo.trim().slice(0, 80) || "Documento" });
+  }
+  return { mapa: { ...base, itens: [...base.itens, ...novos] }, numeros };
 }
 
 export type Resolucao =

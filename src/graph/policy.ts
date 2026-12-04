@@ -216,10 +216,20 @@ export const CAPABILITIES = [
    * `captacao.text.suggest|apply`, TODOS de escrita). Nasce DESLIGADA e FORA do
    * `POLITICA_PADRAO` do ImobPro, e só para `kind: "user"` (`SO_USUARIO`): o corretor
    * comissionado nunca a recebe, nem por `brokerDefault` nem por `byRecipient.allow`.
-   * Posição 38 (0-based), FIXA, a última deste lado (renumerada em 17/11/2026, depois de
-   * `document.read` na 37).
+   * Posição 38 (0-based), FIXA (renumerada em 17/11/2026, depois de `document.read` na 37);
+   * `document.send` é a 39, logo depois.
    */
   "document.text.edit",
+  /**
+   * Envio de documento ao WhatsApp de quem pede (4/12/2026, par do contractmaker, max.md
+   * §19.5.1): o contrato aprovado, o ZIP ou o relatório das certidões, o link de compartilhamento
+   * das certidões ou um anexo da pasta. Um verbo de LEITURA (`document.send`): o servidor valida
+   * escopo e permissão da tela, e devolve um link assinado de 10 minutos; o arquivo só sai para a
+   * PRÓPRIA pessoa que pediu. Nasce DESLIGADA e FORA do `POLITICA_PADRAO` do ImobPro, e só para
+   * `kind: "user"` (`SO_USUARIO`): o corretor comissionado nunca a recebe, nem por `brokerDefault`
+   * nem por `byRecipient.allow`. Posição 39 (0-based), FIXA, a última deste lado.
+   */
+  "document.send",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -259,7 +269,7 @@ export interface MaxPolicy {
  * de um override ou o `brokerDefault` as listarem não as concede a ele. O
  * servidor também recusa; esta é a segunda trava, do lado que oferece.
  */
-const SO_USUARIO: ReadonlySet<Capability> = new Set<Capability>(["document.read", "document.text.edit"]);
+const SO_USUARIO: ReadonlySet<Capability> = new Set<Capability>(["document.read", "document.text.edit", "document.send"]);
 
 /**
  * Capability desconhecida é IGNORADA, não é erro.

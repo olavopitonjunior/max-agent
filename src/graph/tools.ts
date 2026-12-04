@@ -5,6 +5,7 @@ import type { Capability } from "./policy";
 import type { ScopeQueryVerb } from "./scope-contract";
 import { ESTADOS_DE_PROPOSTA, PERIODOS_DE_METRICA, QUEBRAS_DE_METRICA } from "./scope-contract";
 import { ALIAS_DE_TIPO_DE_AVISO } from "./preferencias-contract";
+import { TIPOS_DE_ENVIO } from "./documentos";
 import type { Candidate } from "@/lib/identity";
 import { captacaoLigada } from "./captacao-flags";
 import { normalizarParaIntencao, PEDE_CRIACAO, PEDE_CRIACAO_SEM_VERBO, toleranteNaOrg } from "./formularios/intencao";
@@ -457,7 +458,7 @@ interface EntradaBase {
  * O que a lista de uma leitura PRODUZ, para as referências numeradas (G2):
  * o código numera os itens e guarda número → id; o modelo só vê o número.
  */
-export type TipoDeReferencia = "negocio" | "proposta" | "imovel" | "atividade" | "notificacao" | "contrato";
+export type TipoDeReferencia = "negocio" | "proposta" | "imovel" | "atividade" | "notificacao" | "contrato" | "documento";
 
 export interface EntradaDeLeitura extends EntradaBase {
   tipo: "leitura";
@@ -921,6 +922,26 @@ const COBRANCA_DESCRICAO =
   "Proposta ainda não é negócio: não tem cobrança.";
 
 /**
+ * Prefiltro de `enviar_documento`: um verbo de envio perto de um substantivo de documento (em qualquer ordem),
+ * ou a continuação curta de uma lista ("manda o 3"). Generoso de propósito: quem recusa é a política, a
+ * identidade e o servidor, e o texto da tool diz que é só para a própria pessoa.
+ */
+const VERBO_DE_ENVIO = "(?:mand(?:a|e|ar)|envi(?:a|e|ar)|pass(?:a|e|ar)|baix(?:a|e|ar))";
+const SUBSTANTIVO_DE_DOCUMENTO = "(?:contrato|certid|relat[oó]rio|\\bzip\\b|pasta|documento|anexo|arquivo|\\bpdf\\b)";
+const ENVIO_NA_FRASE = new RegExp(
+  `\\b${VERBO_DE_ENVIO}\\b[^.?!]{0,80}${SUBSTANTIVO_DE_DOCUMENTO}|${SUBSTANTIVO_DE_DOCUMENTO}[^.?!]{0,80}\\b${VERBO_DE_ENVIO}\\b|^\\s*(?:me\\s+)?${VERBO_DE_ENVIO}\\s+(?:o|a)?\\s*(?:n[uú]mero\\s*)?\\d+\\b`,
+  "i"
+);
+const ENVIO_DESCRICAO =
+  "Manda UM documento de um negócio que já apareceu numa lista para o WhatsApp DESTA conversa (de quem pediu), escolhido pelo número " +
+  "(o \"n\" da lista anterior). tipo: contrato (a última versão aprovada do contrato), certidoes_zip (a pasta de certidões em ZIP), " +
+  "certidoes_relatorio (só o relatório de certidões), certidoes_link (o link de compartilhamento das certidões) ou anexo (um arquivo da pasta). " +
+  "Para tipo anexo, chame listar_documentos antes e passe em documento_numero o número do arquivo na lista dele; nunca invente. " +
+  "Só para a própria pessoa: nunca para cliente, parte ou terceiro; se pedirem para mandar a outra pessoa, diga que só envia para quem pediu. " +
+  "O arquivo ou o link chega por este envio: depois dele, diga só o nome e a versão enviados, sem repetir link. " +
+  "Se não houver lista anterior, chame listar_negocios primeiro; nunca escolha um negócio por conta própria.";
+
+/**
  * O catálogo de LEITURA. As de escrita seguem fora — ver `selecionarTools`.
  */
 const EXTENDED_READS: Array<{nome:string;verb:ScopeQueryVerb;pattern:RegExp;description:string;required?:string[];capability?:Capability;props?:Record<string,unknown>;soUsuario?:boolean}> = [
@@ -934,9 +955,10 @@ const EXTENDED_READS: Array<{nome:string;verb:ScopeQueryVerb;pattern:RegExp;desc
  {nome:"situacao_contrato",verb:"contract.status",pattern:/contrat|assinatur/i,description:"Consulta estado e versão do contrato de negócio autorizado. Use numero da lista de negócios; se não houver lista, consulte listar_negocios primeiro. Não retorna corpo nem signatários do contrato.",required:["numero"]},
  {nome:"situacao_certidoes",verb:"certidao.status",pattern:CERTIDAO_NA_FRASE,soUsuario:true,description:CERTIDOES_DESCRICAO,required:["numero"],props:{de:{type:"string",enum:["negocio","proposta"],description:"De onde é o número: da lista de negócios (padrão) ou da lista de propostas. Opcional."}}},
  {nome:"listar_documentos",verb:"document.list",pattern:DOCUMENTO_NA_FRASE,soUsuario:true,description:DOCUMENTOS_DESCRICAO,required:["numero"],props:{de:{type:"string",enum:["negocio","proposta"],description:"De onde é o número: da lista de negócios (padrão) ou da lista de propostas. Opcional."}}}, {nome:"status_cobranca",verb:"charge.status",pattern:COBRANCA_NA_FRASE,soUsuario:true,description:COBRANCA_DESCRICAO,required:["numero"]},
+ {nome:"enviar_documento",verb:"document.send",pattern:ENVIO_NA_FRASE,soUsuario:true,description:ENVIO_DESCRICAO,required:["numero","tipo"],props:{tipo:{type:"string",enum:[...TIPOS_DE_ENVIO],description:"O que enviar: contrato, certidoes_zip, certidoes_relatorio, certidoes_link ou anexo."},documento_numero:{type:"integer",minimum:1,description:"Só para tipo anexo: o número do arquivo na lista de listar_documentos, nunca um ID interno."}}},
 ];
 /** Leituras que CONSOMEM o número da lista (não produzem lista nova, sem `mais` nem `estado`). */
-const CONSOME_NUMERO: ReadonlySet<string> = new Set(["certidao.status", "document.list", "charge.status"]);
+const CONSOME_NUMERO: ReadonlySet<string> = new Set(["certidao.status", "document.list", "charge.status", "document.send"]);
 export const TOOLS_EXTENDIDAS: ToolDef[] = EXTENDED_READS.map((e,index)=>({nome:e.nome,tipo:"leitura",capability:e.capability??(e.verb as Capability),verb:e.verb,risco:"nenhum",confirmacao:false,...(e.soUsuario?{soUsuario:true}:{}),...(e.verb!=="metrics.get"&&e.verb!=="template.decisions"&&!CONSOME_NUMERO.has(e.verb)?{refs:{produz:(e.verb.startsWith("property.")?"imovel":e.verb.startsWith("activity.")?"atividade":e.verb.startsWith("notification.")?"notificacao":"contrato") as TipoDeReferencia}}:{}),prioridade:40+index,combina:(text)=>process.env.MAX_EXTENDED_QUERIES==="true"&&e.pattern.test(text),def:{name:e.nome,description:e.description,parameters:{type:"object",properties:{...(CONSOME_NUMERO.has(e.verb)?{}:{mais:{type:"boolean",description:"Continua a última página desta lista; o servidor controla o cursor. Use quando a pessoa pedir mais resultados."},estado:{type:"string"}}),...(e.props??{}),numero:{type:"integer",minimum:1,description:"Número exibido na lista anterior, nunca um ID interno."}},required:e.required??[],additionalProperties:false}}}));
 /**
  * Atividades v2 (M1): as quatro escritas. Todas exigem `activity.write` (fora do padrão: a org liga),
@@ -1383,7 +1405,7 @@ export function ferramentasDoTurno(params: {
  * ficam de fora: consomem lista de atividades/imóveis, não a de negócios.
  */
 const CONSOME_LISTA_DE_NEGOCIOS: ReadonlySet<string> = new Set([
-  "certidao.status", "document.list", "charge.status", "contract.status", "deal.detail", "proposal.detail",
+  "certidao.status", "document.list", "charge.status", "document.send", "contract.status", "deal.detail", "proposal.detail",
 ]);
 
 /**

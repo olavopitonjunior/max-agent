@@ -210,13 +210,58 @@ export type ForaDoMax = "contrato" | "cobranca" | "captacao_exclusao";
  * no fim) e negação seguem para o atendimento normal. Quem chama avalia antes
  * continuidade e gestão: "converte… pra gerar o contrato" é conversão.
  */
-export function pedeAcaoForaDoMax(texto: string): ForaDoMax | null {
+export function pedeAcaoForaDoMax(texto: string, opcoes?: { envioDeDocumento?: boolean }): ForaDoMax | null {
   const t = normalizar(texto).replace(/^max\b[\s,:-]*/, "");
   if (PERGUNTA.test(t) || /\?\s*$/.test(texto) || NEGACAO.test(t)) return null;
   if (EXCLUSAO_DE_CAPTACAO.test(t)) return "captacao_exclusao";
   if (COBRANCA.test(t)) return "cobranca";
-  if (ACAO_NO_CONTRATO.test(t)) return "contrato";
+  if (ACAO_NO_CONTRATO.test(t)) {
+    // Exceção estreita (PR3 do envio de documentos): com `document.send` na política efetiva, "me manda o contrato
+    // do negócio 1" pede o ARQUIVO do contrato, que o Max envia só para quem pediu. Gerar, editar, mandar para
+    // assinatura e mandar a terceiro seguem recusados. Capacidade desligada: nada muda.
+    if (opcoes?.envioDeDocumento && pedeSoOArquivoDoContrato(t)) return null;
+    return "contrato";
+  }
   return null;
+}
+
+/** Verbo de envio sobre o contrato, com os rodeios de "para mim" ("manda pra mim o PDF do contrato"). */
+const ENVIO_DO_ARQUIVO_DO_CONTRATO = new RegExp(
+  String.raw`\b(?:mand(?:a|e|ar)|envi(?:a|e|ar)|pass(?:a|e|ar)|baix(?:a|e|ar))\s+(?:(?:pra|para)\s+mim\s+|me\s+)?` +
+  String.raw`(?:(?:o|um|esse|este|meu|a\s+ultima\s+versao\s+do)\s+)?(?:(?:pdf|arquivo|documento)\s+(?:do|desse|deste)\s+)?contrato\b`,
+  "g"
+);
+/** Qualquer sinal de assinatura: "para assinar", "pra assinatura", "o cliente assina". ("assinado" é o arquivo e passa.) */
+const SINAL_DE_ASSINATURA = /\bassinatura\b|\bassinar\b|\bassina\b|\bassine\b|\bassinem\b|\bassinando\b/;
+/** Destinatário que não é quem pede: "pro cliente", "para o comprador", "para o João", e-mail, telefone, canal. */
+const DESTINATARIO_DE_TERCEIRO =
+  /\b(?:pro|pra|pros|pras|para|ao|aos)\s+(?!(?:mim|min|eu|me|aqui)\b)\w|@|\d{8,}|\b(?:e-?mail|whatsapp|zap|telefone|celular)\b/;
+
+/**
+ * Verbo de gerar/editar/aprovar/assinar/cancelar EM QUALQUER POSIÇÃO ("gera e manda o contrato", "altera o prazo e
+ * manda o contrato", "manda o contrato e aprova"): o `ACAO_NO_CONTRATO_BASE` só vê verbo colado em "contrato", e
+ * depois de tirada a frase de envio nada sobra para ele. Radical com limite de palavra; na dúvida, recusa
+ * (falso negativo é aceito, falso positivo no pedido simples de envio não). Os particípios "assinado/aprovado"
+ * descrevem o ARQUIVO ("manda o contrato assinado") e passam.
+ */
+const VERBO_DE_ACAO_EM_QUALQUER_POSICAO = new RegExp(
+  String.raw`\b(?:ger(?:a|e|ar|am|em|ei|o|ou|ad[oa]s?)|emit\w*|edit\w*|alter\w*|corrig\w*|aprov(?!ad[oa]s?\b)\w*|desaprov\w*|` +
+  String.raw`(?:re)?faz\w*|fez|(?:re)?fac(?:a|o|am)|feit[oa]s?|cri(?:a|e|ar|am|em|ei|o|ou|ad[oa]s?)|mud\w*|troc\w*|ajust\w*|revis\w*|` +
+  String.raw`assin(?!ad[oa]s?\b)\w*|preench\w*|atualiz\w*|renov\w*|cancel\w*|exclu\w*|apag\w*|delet\w*|reabr\w*|` +
+  String.raw`modific\w*|inclu\w*|adicion\w*|prepar\w*|escrev\w*|escrit[oa]s?|redig\w*|elabor\w*|substitu\w*|remov\w*)\b`
+);
+
+/**
+ * Só o ARQUIVO do contrato, para quem pediu: verbo de envio + contrato, e NADA mais que seja ação no contrato
+ * (nenhum verbo de gerar/editar/aprovar/assinar em qualquer posição do texto; retiradas as frases de envio, o resto
+ * não pode ainda casar com a ação colada em "contrato"), sem sinal de assinatura e sem destinatário de terceiro.
+ * Na dúvida, é recusa (o texto antigo).
+ */
+function pedeSoOArquivoDoContrato(t: string): boolean {
+  if (!new RegExp(ENVIO_DO_ARQUIVO_DO_CONTRATO.source).test(t)) return false;
+  if (SINAL_DE_ASSINATURA.test(t) || DESTINATARIO_DE_TERCEIRO.test(t)) return false;
+  if (VERBO_DE_ACAO_EM_QUALQUER_POSICAO.test(t)) return false;
+  return !ACAO_NO_CONTRATO_BASE.test(t.replace(ENVIO_DO_ARQUIVO_DO_CONTRATO, " "));
 }
 
 /** `linkDoNegocio`: o negócio de que a conversa acabou de tratar, quando há. */
