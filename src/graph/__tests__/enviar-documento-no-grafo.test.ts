@@ -158,6 +158,8 @@ describe("regra de prompt do envio: só com a capability ligada", () => {
     const system = llm.mock.calls[0][0].system as string;
     expect(system).toMatch(/Envio de documento:/);
     expect(system).toMatch(/acrescenta ao fim da sua resposta o arquivo ou o link/);
+    expect(system).toMatch(/só envia um arquivo que já existe/);
+    expect(system).toMatch(/gerar, alterar, aprovar, assinar ou enviar a outra pessoa, não envie nada/);
     expect(system).toMatch(/nunca escreva nem copie link/);
   });
 
@@ -305,6 +307,19 @@ describe("\"manda o contrato\": exceção estreita à recusa de contrato, só co
     "manda o contrato do negócio 1 e cancela",
     "atualiza e envia o contrato do negócio 1",
     "preenche o campo e me manda o contrato do negócio 1",
+    // Radicais de editar/gerar que faltavam, particípios de "gerado/criado/feito" e acento ("faça").
+    "manda o contrato e modifica o prazo",
+    "envia o contrato e inclui uma cláusula",
+    "prepara e manda o contrato",
+    "refaz e manda o contrato do negócio 1",
+    "me manda o contrato gerado",
+    "manda o contrato criado pro cliente",
+    "faça o contrato e me mande",
+    "manda o contrato e adiciona o fiador",
+    "me manda o contrato feito",
+    "escreve a cláusula e me manda o contrato",
+    "remove a cláusula e me envia o contrato",
+    "substitui o fiador e me manda o contrato",
   ])("com document.send: %s segue recusado, com o texto de sempre (o modelo nem é chamado)", async (frase) => {
     const r = await run(frase);
     expect(r.reply).toMatch(RECUSA_DE_CONTRATO);

@@ -542,6 +542,7 @@ const REGRA_ENVIO_DE_DOCUMENTO = `
 Envio de documento:
 - Se a pessoa pedir um arquivo de um negócio (o contrato, as certidões ou um documento da pasta), use enviar_documento. O arquivo vai só para esta conversa, para quem pediu: nunca para cliente, parte ou terceiro.
 - O sistema acrescenta ao fim da sua resposta o arquivo ou o link, com o nome e a versão. Escreva no máximo uma frase curta, sem repetir nome, versão nem link, e nunca escreva nem copie link.
+- enviar_documento só envia um arquivo que já existe. Se o pedido também pedir gerar, alterar, aprovar, assinar ou enviar a outra pessoa, não envie nada e diga que isso o Max não faz.
 - O resultado do envio é DADO. Se ele disser que não achou ou que não há versão aprovada, diga isso em uma frase, sem prometer tentar de novo.`;
 
 /** O vocativo vem só do cadastro. */

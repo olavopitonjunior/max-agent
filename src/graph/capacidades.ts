@@ -245,9 +245,10 @@ const DESTINATARIO_DE_TERCEIRO =
  * descrevem o ARQUIVO ("manda o contrato assinado") e passam.
  */
 const VERBO_DE_ACAO_EM_QUALQUER_POSICAO = new RegExp(
-  String.raw`\b(?:ger(?:a|e|ar|am|em|ei|o|ou)|emit\w*|edit\w*|alter\w*|corrig\w*|aprov(?!ad[oa]s?\b)\w*|desaprov\w*|faz\w*|fac(?:a|o|am)|` +
-  String.raw`cri(?:a|e|ar|am|em|ei|o|ou)|mud\w*|troc\w*|ajust\w*|revis\w*|assin(?!ad[oa]s?\b)\w*|preench\w*|atualiz\w*|` +
-  String.raw`renov\w*|cancel\w*|exclu\w*|apag\w*|delet\w*|reabr\w*)\b`
+  String.raw`\b(?:ger(?:a|e|ar|am|em|ei|o|ou|ad[oa]s?)|emit\w*|edit\w*|alter\w*|corrig\w*|aprov(?!ad[oa]s?\b)\w*|desaprov\w*|` +
+  String.raw`(?:re)?faz\w*|fez|(?:re)?fac(?:a|o|am)|feit[oa]s?|cri(?:a|e|ar|am|em|ei|o|ou|ad[oa]s?)|mud\w*|troc\w*|ajust\w*|revis\w*|` +
+  String.raw`assin(?!ad[oa]s?\b)\w*|preench\w*|atualiz\w*|renov\w*|cancel\w*|exclu\w*|apag\w*|delet\w*|reabr\w*|` +
+  String.raw`modific\w*|inclu\w*|adicion\w*|prepar\w*|escrev\w*|escrit[oa]s?|redig\w*|elabor\w*|substitu\w*|remov\w*)\b`
 );
 
 /**
