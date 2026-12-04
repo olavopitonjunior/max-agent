@@ -312,6 +312,20 @@ function legendaDoAnexo(d: DocumentoParaEnviar): string {
  * - Sem item: `motivo` vira frase em PT-BR; sem `motivo` é "não encontrei / sem acesso" (negado do servidor), nunca
  *   "tente de novo". Nenhum anexo.
  */
+/**
+ * O que o MODELO lê do envio: um marcador SEM link, sem URL e sem credencial. O texto real (com o link assinado)
+ * é do sistema e vai por canal à parte, acrescentado à resposta DEPOIS do texto do modelo (`textosDeEnvio`).
+ * Assim o link nunca entra no prompt nem no histórico, em nenhum caminho (uma ou várias leituras no turno).
+ */
+export function resumoDoEnvioParaOModelo(r: { items: readonly DocumentoParaEnviar[] }): string {
+  if (r.items.length === 0) {
+    return "Nada foi enviado. O sistema acrescenta o motivo ao fim da sua resposta: não o repita e não prometa tentar de novo.";
+  }
+  const d = r.items[0];
+  const versao = d.versao !== null ? ` (versão ${d.versao})` : "";
+  return `Enviado pelo sistema: "${nomeNaConversa(d.nome)}"${versao}. O sistema acrescenta o arquivo ou o link ao fim da sua resposta: não escreva link nem repita o nome e a versão.`;
+}
+
 export function renderEnvioDeDocumento(
   r: { items: readonly DocumentoParaEnviar[]; motivo?: MotivoSemEnvio },
   canAnexar: boolean

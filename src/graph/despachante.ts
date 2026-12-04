@@ -37,6 +37,7 @@ import {
   lerMotivoSemEnvio,
   renderDocumentos,
   renderEnvioDeDocumento,
+  resumoDoEnvioParaOModelo,
   TIPOS_DE_ENVIO,
   transportePodeAnexar,
   type AnexoDeSaida,
@@ -195,10 +196,17 @@ export async function despacharLeituras(params: {
    * o que vai ao modelo é só o resumo, e o `link_assinado` do servidor nunca entra no prompt como dado solto.
    */
   anexos: AnexoDeSaida[];
+  /**
+   * O texto REAL do envio (com o link assinado), um por `enviar_documento`, na ordem. Canal à parte: o modelo só
+   * lê o marcador sem link (`resumoDoEnvioParaOModelo`); quem acrescenta isto à resposta é o grafo, depois do
+   * texto do modelo e fora do `compose`.
+   */
+  textosDeEnvio: string[];
 }> {
   const subject = subjectDe(params.identity);
   const resultados: ResultadoDeTool[] = [];
   const anexos: AnexoDeSaida[] = [];
+  const textosDeEnvio: string[] = [];
   const trilha: ToolLogEntry[] = [];
   let referencias = params.referencias;
   const citado = params.texto ? nomeDeNegocioCitado(params.texto) : null;
@@ -502,7 +510,8 @@ export async function despacharLeituras(params: {
         transportePodeAnexar(params.fromPhone)
       );
       anexos.push(...envio.anexos);
-      resultados.push({ tool: chamada.name, items: [{ resumo: envio.texto, _untrusted: true }], truncated: false });
+      textosDeEnvio.push(envio.texto);
+      resultados.push({ tool: chamada.name, items: [{ resumo: resumoDoEnvioParaOModelo({ items: validos }), _untrusted: true }], truncated: false });
       trilha.push({ name: chamada.name, args: chamada.args, outcome: "ok" });
       continue;
     }
@@ -692,7 +701,7 @@ export async function despacharLeituras(params: {
     trilha.push({ name: chamada.name, args: chamada.args, outcome: semPermissao ? "sem_permissao" : "ok" });
   }
 
-  return { resultados, trilha, referencias, anexos };
+  return { resultados, trilha, referencias, anexos, textosDeEnvio };
 }
 
 /**

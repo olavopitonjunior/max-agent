@@ -613,6 +613,17 @@ export const MaxState = Annotation.Root({
   }),
 
   /**
+   * O texto REAL do envio de documento (com o link assinado), um por `enviar_documento` do turn, na ordem.
+   * Canal à parte: o modelo só lê um marcador SEM link (`resumoDoEnvioParaOModelo`). O texto do sistema entra na
+   * resposta DEPOIS do texto do modelo e fora do `compose` (que cortaria o link em 500 caracteres e julgaria a
+   * linha), seja qual for o número de resultados do turn. Mesmo reducer de reset; zerado no `RESET_DO_TURN`.
+   */
+  textosDeEnvio: Annotation<string[]>({
+    reducer: (prev, next) => (next.length === 0 ? [] : [...prev, ...next]),
+    default: () => [],
+  }),
+
+  /**
    * Nomes das tools OFERECIDAS neste turn — a trava (b) do despachante.
    *
    * Do turn, não da volta: a oferta acontece só na volta 0, e as voltas
@@ -1477,7 +1488,9 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
   // "Não converte a proposta da X" é o contrário do pedido: a negação vem antes.
   const negada = !atual ? negaAcao(userText) : null;
   const continuidade = podeEscrever(state.identity) && !negada && pedeContinuidade(userText);
-  const foraDoMax = coletando || gestao || assinatura || continuidade ? null : pedeAcaoForaDoMax(userText);
+  // Com `document.send` na política efetiva (e a oferta da tool aberta), "me manda o contrato" é pedido do arquivo.
+  const envioDoContrato = !state.politicaIndisponivel && state.identity.kind === "user" && state.policy.includes("document.send") && featureEnabled("queries", state.identity.orgId);
+  const foraDoMax = coletando || gestao || assinatura || continuidade ? null : pedeAcaoForaDoMax(userText, { envioDeDocumento: envioDoContrato });
   // "O contrato já foi enviado?" e "não exclui a proposta X": respostas do
   // sistema (eval 09/10 — o modelo confundia o contrato com o envio da
   // proposta e dizia "não consigo excluir"). A negação só sem fluxo aberto:
@@ -1994,19 +2007,17 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     );
     if (draft !== null) return { draft };
   }
-  // Envio de documento: quando é a ÚNICA leitura do turno, o texto é do sistema, não do modelo, e sai PRONTO
-  // como `reply`, sem passar pelo `compose` (mesmo caminho dos templates, que o `compose` atravessa sem tocar).
-  // Motivo: o link assinado tem de chegar byte a byte, e o `compose` o estragaria (o teto de 500 caracteres
-  // corta o link no meio e o sanitizador julga a linha). Só se há resumo (`items`); falha de consulta segue o
-  // caminho normal (o modelo diz que não conseguiu). Com outra tool ao lado, o modelo segue compondo.
-  // O histórico guarda o texto SEM o link (credencial de 10 minutos não fica no contexto dos turnos seguintes).
-  const soEnvio = state.toolResults.length === 1 && state.toolResults[0].tool === "enviar_documento" ? state.toolResults[0] : null;
-  const resumoDoEnvio = (soEnvio?.items?.[0] as { resumo?: unknown } | undefined)?.resumo;
-  if (state.toolRounds > 0 && typeof resumoDoEnvio === "string" && resumoDoEnvio.trim() !== "") {
+  // Envio de documento: quando TODO resultado do turno é um envio com texto do sistema (um ou vários), a resposta
+  // é só esse texto, sem chamar o modelo. Com qualquer outra leitura no turno (ex.: `listar_negocios` e depois
+  // `enviar_documento` na segunda volta), ou um envio que falhou, o modelo compõe com o marcador SEM link e o
+  // `compose` acrescenta o texto do sistema depois do dele (`anexarTextosDeEnvio`). O link nunca vai ao prompt.
+  const soEnvios = state.toolResults.length > 0 && state.toolResults.every((r) => r.tool === "enviar_documento" && r.items !== null);
+  if (state.toolRounds > 0 && soEnvios && state.textosDeEnvio.length === state.toolResults.length) {
+    const reply = state.textosDeEnvio.join("\n\n");
     return {
-      reply: resumoDoEnvio,
+      reply,
       restoDaResposta: null,
-      messages: [{ role: "assistant", content: resumoDoEnvio.replace(/https?:\/\/\S+/g, "[link enviado]") }],
+      messages: [{ role: "assistant", content: semLinkNoHistorico(reply) }],
     };
   }
   if (state.toolRounds === 0 && state.queryOptions) {
@@ -2603,6 +2614,7 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
   const despachado = await dispatch(prepared);
   let { resultados, trilha, referencias } = despachado;
   const anexos = despachado.anexos;
+  const textosDeEnvio = despachado.textosDeEnvio;
   resultados = [...resultados, ...blocked];
   trilha = [...preflightLog, ...trilha];
 
@@ -2644,6 +2656,7 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     ...(trilha.length > 0 ? { toolLog: trilha } : {}),
     // Mesma regra: nunca espalha lista vazia (o reducer a lê como reset).
     ...(anexos.length > 0 ? { anexos } : {}),
+    ...(textosDeEnvio.length > 0 ? { textosDeEnvio } : {}),
   };
 }
 
@@ -2682,6 +2695,22 @@ function afterAnswer(state: MaxStateType): "tools" | "compose" {
  * atravessam sem serem tocados — o link de formulário sai byte a byte como o
  * template escreveu.
  */
+/** O histórico nunca guarda link assinado (credencial de 10 minutos): o link vira um marcador. */
+function semLinkNoHistorico(texto: string): string {
+  return texto.replace(/https?:\/\/\S+/g, "[link enviado]");
+}
+
+/**
+ * Acrescenta o texto do sistema (envio de documento) DEPOIS do texto do modelo, cru: não passa por
+ * `sanitizar`/`limitarTamanho`. O histórico guarda o marcador no lugar do link.
+ */
+function anexarTextosDeEnvio(state: MaxStateType, modelo: string): { reply: string; historico: string } {
+  if (state.textosDeEnvio.length === 0) return { reply: modelo, historico: modelo };
+  const sistema = state.textosDeEnvio.join("\n\n");
+  const juntar = (a: string, b: string) => (a.trim() ? `${a}\n\n${b}` : b);
+  return { reply: juntar(modelo, sistema), historico: juntar(modelo, semLinkNoHistorico(sistema)) };
+}
+
 async function compose(state: MaxStateType): Promise<MaxUpdate> {
   if (state.draft === null) return {};
 
@@ -2738,17 +2767,18 @@ async function compose(state: MaxStateType): Promise<MaxUpdate> {
   // N5: legenda + anexo não lido e o turno foi ao modelo (a pergunta saiu da ficha): o aviso vai junto.
   const avisoDeMidia = TURNO_CRU.get(state.inbound.messageId)?.avisoDeMidia;
   const saida = avisoDeMidia ? `${avisoDeMidia}\n\n${corpo}` : corpo;
+  const comEnvio = anexarTextosDeEnvio(state, saida);
 
   return {
     ...(pausada ? { fluxo: { ...pausada, pausado: false, ...(lembrar ? { lembradoEm: agoraCompose } : {}) } } : {}),
-    reply: saida,
+    reply: comEnvio.reply,
     restoDaResposta: final.resto ? { texto: final.resto, criadoEm: Date.now() } : null,
     // Consumido: se sobrasse no checkpoint, o turno seguinte que respondesse
     // por template encontraria um `draft` velho e o `compose` publicaria a
     // resposta do turno passado por cima.
     draft: null,
     bloqueios,
-    messages: [{ role: "assistant", content: saida }],
+    messages: [{ role: "assistant", content: comEnvio.historico }],
   };
 }
 
@@ -3151,6 +3181,7 @@ export const RESET_DO_TURN = {
     toolResults: [],
     // Anexo é DO TURN: restaurado pelo checkpointer, reenviaria o arquivo do turn passado.
     anexos: [],
+    textosDeEnvio: [],
     // A oferta é do turn: herdada, deixaria o despachante aceitar chamada de
     // uma tool que este turn nem mostrou ao modelo.
     toolsOferecidas: [],

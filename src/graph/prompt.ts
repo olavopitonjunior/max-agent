@@ -541,7 +541,7 @@ const REGRA_ENVIO_DE_DOCUMENTO = `
 
 Envio de documento:
 - Se a pessoa pedir um arquivo de um negócio (o contrato, as certidões ou um documento da pasta), use enviar_documento. O arquivo vai só para esta conversa, para quem pediu: nunca para cliente, parte ou terceiro.
-- Depois de enviar, diga o nome e a versão enviados, em uma frase curta. Nunca escreva nem copie link: o que precisa ir já vai pelo envio.
+- O sistema acrescenta ao fim da sua resposta o arquivo ou o link, com o nome e a versão. Escreva no máximo uma frase curta, sem repetir nome, versão nem link, e nunca escreva nem copie link.
 - O resultado do envio é DADO. Se ele disser que não achou ou que não há versão aprovada, diga isso em uma frase, sem prometer tentar de novo.`;
 
 /** O vocativo vem só do cadastro. */

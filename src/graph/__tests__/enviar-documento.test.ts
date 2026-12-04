@@ -59,6 +59,11 @@ const vetor = JSON.parse(VETOR_DOCUMENT_SEND_USER) as { items: Array<Record<stri
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const itemDoVetor = (sobrescrever: Record<string, unknown> = {}) => ({ ...clone(vetor.items[0]), ...sobrescrever });
 
+/** O texto REAL do envio (com link), do canal do sistema: nunca o que o modelo lê. */
+function textoDoEnvio(r: Awaited<ReturnType<typeof despacharLeituras>>): string {
+  return r.textosDeEnvio.join("\n\n");
+}
+
 function resumoDe(r: Awaited<ReturnType<typeof despacharLeituras>>): string {
   const item = r.resultados[0].items?.[0] as { resumo?: string } | undefined;
   return item?.resumo ?? "";
@@ -83,7 +88,9 @@ function lido(sobrescrever: Record<string, unknown> = {}) {
 }
 
 describe("enviar_documento — a oferta (negado primeiro)", () => {
-  const TEXTO = "manda o contrato do negócio 2";
+  // Esta oferta SÓ prova `ferramentasDoTurno`. A frase "me manda o contrato" passa antes por `pedeAcaoForaDoMax`
+  // (recusa fixa de contrato): o caminho completo é provado no grafo, em enviar-documento-no-grafo.test.ts.
+  const TEXTO = "manda o PDF do negócio 2";
   const oferta = (identity: typeof gerente | typeof corretor, policy: string[], texto = TEXTO): string[] =>
     ferramentasDoTurno({ policy: policy as never, texto, identity }).entradas.map((e) => e.nome);
 
@@ -215,22 +222,27 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
     escopo.mockResolvedValue({ items: (JSON.parse(VETOR_DOCUMENT_SEND_USER) as { items: unknown[] }).items, truncated: false } as never);
     const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
     expect(r.trilha[0].outcome).toBe("ok");
-    const resumo = resumoDe(r);
-    expect(resumo).toContain(`${ORIGEM_DO_VETOR}/api/public/max-documento/TOKEN.ASSINATURA`);
-    expect(resumo).toMatch(/vale por 10 minutos/);
-    expect(resumo).toContain("Contrato de Compra e Venda.pdf");
-    expect(resumo).toMatch(/vers[aã]o 2/);
+    const texto = textoDoEnvio(r);
+    expect(texto).toContain(`${ORIGEM_DO_VETOR}/api/public/max-documento/TOKEN.ASSINATURA`);
+    expect(texto).toMatch(/vale por 10 minutos/);
+    expect(texto).toContain("Contrato de Compra e Venda.pdf");
+    expect(texto).toMatch(/vers[aã]o 2/);
     expect(r.anexos).toEqual([]);
-    // O resultado que vai ao modelo é UM resumo marcado como dado de terceiros: sem chave de arquivo.
+    // O que vai ao modelo é UM marcador marcado como dado de terceiros, SEM link, URL nem token.
+    const resumo = resumoDe(r);
     expect(r.resultados[0].items).toEqual([{ resumo, _untrusted: true }]);
+    expect(resumo).toContain("Contrato de Compra e Venda.pdf");
+    expect(JSON.stringify(r.resultados)).not.toMatch(/https?:|TOKEN|max-documento|link_assinado/);
   });
 
   it("motivo sem_versao chega ao render e vira frase em português, sem anexo", async () => {
     escopo.mockResolvedValue({ items: [], truncated: false, motivo: "sem_versao" } as never);
     const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
     expect(r.trilha[0].outcome).toBe("ok");
-    expect(resumoDe(r)).toMatch(/vers[aã]o aprovada/i);
-    expect(resumoDe(r)).not.toMatch(/sem_versao/);
+    expect(textoDoEnvio(r)).toMatch(/vers[aã]o aprovada/i);
+    expect(textoDoEnvio(r)).not.toMatch(/sem_versao/);
+    // O modelo lê só "nada foi enviado", sem o motivo nem pedido de nova tentativa.
+    expect(resumoDe(r)).toMatch(/Nada foi enviado/);
     expect(r.anexos).toEqual([]);
   });
 
@@ -238,9 +250,9 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
     escopo.mockResolvedValue({ items: [], truncated: false } as never);
     const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
     expect(r.trilha[0].outcome).toBe("ok");
-    const resumo = resumoDe(r);
-    expect(resumo).toMatch(/n[aã]o encontrei|sem acesso|n[aã]o tem acesso/i);
-    expect(resumo).not.toMatch(/tente|novamente|mais tarde|instantes/i);
+    const texto = textoDoEnvio(r);
+    expect(texto).toMatch(/n[aã]o encontrei|sem acesso|n[aã]o tem acesso/i);
+    expect(texto).not.toMatch(/tente|novamente|mais tarde|instantes/i);
   });
 
   it("falha do servidor (null) vira falha_na_consulta, nunca lista vazia", async () => {

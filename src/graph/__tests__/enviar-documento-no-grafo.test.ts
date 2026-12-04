@@ -50,12 +50,15 @@ const referencias = () => ({
   itens: [{ n: 1, tipo: "negocio" as const, id: "negocio-id-1", rotulo: "Venda da Rua A" }],
 });
 
-async function run(text: string) {
+async function run(text: string, comLista = true) {
   return buildGraph().compile().invoke({
     inbound: inbound(text), identity: gerente, reply: null, halt: null, draft: null, bloqueios: [], policy: [],
-    referencias: referencias(),
+    ...(comLista ? { referencias: referencias() } : {}),
   } as never);
 }
+
+/** Tudo o que foi ao modelo neste teste (system, mensagens e ferramentas de todas as chamadas). */
+const tudoQueFoiAoModelo = () => JSON.stringify(llm.mock.calls);
 
 /** Token com a forma do real: payload em base64url, ponto e assinatura (alfabeto com `-` e `_`). */
 const TOKEN_REAL =
@@ -96,7 +99,7 @@ describe("enviar_documento no grafo", () => {
     escopo.mockResolvedValue({ items: [itemReal()], truncated: false } as never);
     modeloPedeEnvio();
 
-    const r = await run("manda o PDF do negócio 1");
+    const r = await run("me manda o contrato do negócio 1");
 
     expect(escopo).toHaveBeenCalledTimes(1);
     expect(escopo.mock.calls[0][0]).toMatchObject({ verb: "document.send", args: { negocio_id: "negocio-id-1", tipo: "contrato" } });
@@ -114,7 +117,7 @@ describe("enviar_documento no grafo", () => {
     escopo.mockResolvedValue({ items: [itemReal()], truncated: false } as never);
     modeloPedeEnvio();
 
-    const r = await run("manda o PDF do negócio 1");
+    const r = await run("me manda o contrato do negócio 1");
 
     const historico = (r.messages as { role: string; content: string }[]).map((m) => m.content).join("\n");
     expect(historico).not.toContain(TOKEN_REAL);
@@ -125,7 +128,7 @@ describe("enviar_documento no grafo", () => {
     escopo.mockResolvedValue({ items: [], truncated: false, motivo: "sem_versao" } as never);
     modeloPedeEnvio();
 
-    const r = await run("manda o PDF do negócio 1");
+    const r = await run("me manda o contrato do negócio 1");
 
     expect(r.reply).toBe("Esse negócio ainda não tem uma versão aprovada do contrato para enviar.");
     expect(llm).toHaveBeenCalledTimes(1);
@@ -136,7 +139,7 @@ describe("enviar_documento no grafo", () => {
     llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: usoDe(100) } as never);
     llm.mockResolvedValueOnce({ text: "Não consegui consultar agora.", toolCalls: [], usage: usoDe(50) } as never);
 
-    const r = await run("manda o PDF do negócio 1");
+    const r = await run("me manda o contrato do negócio 1");
 
     expect(llm).toHaveBeenCalledTimes(2);
     expect(r.reply).toContain("Não consegui consultar agora.");
@@ -151,18 +154,165 @@ describe("enviar_documento no grafo", () => {
 describe("regra de prompt do envio: só com a capability ligada", () => {
   it("capability ligada: a regra 'depois de enviar, diga o nome e a versão' está no prompt", async () => {
     llm.mockResolvedValue({ text: "Oi.", toolCalls: [], usage: usoDe(10) } as never);
-    await run("manda o PDF do negócio 1");
+    await run("me manda o PDF do negócio 1");
     const system = llm.mock.calls[0][0].system as string;
     expect(system).toMatch(/Envio de documento:/);
-    expect(system).toMatch(/diga o nome e a vers[aã]o enviados/);
+    expect(system).toMatch(/acrescenta ao fim da sua resposta o arquivo ou o link/);
+    expect(system).toMatch(/nunca escreva nem copie link/);
   });
 
   it("capability desligada: o prompt NÃO traz a regra", async () => {
     profile.mockResolvedValue({ enabled: true, model: "x", maxPolicy: { byRole: { admin: ["deal.list"] } } } as never);
     llm.mockResolvedValue({ text: "Oi.", toolCalls: [], usage: usoDe(10) } as never);
-    await run("manda o PDF do negócio 1");
+    await run("me manda o PDF do negócio 1");
     const system = llm.mock.calls[0][0].system as string;
     expect(system).not.toMatch(/Envio de documento:/);
     expect(system).not.toMatch(/enviar_documento/);
+  });
+});
+
+describe("o link assinado nunca vai ao modelo, e o texto do sistema sai depois do dele (qualquer número de leituras)", () => {
+  /** deal.list devolve o negócio; document.send devolve o contrato com o link assinado. */
+  function servidor() {
+    escopo.mockImplementation((async (p: { verb: string }) =>
+      p.verb === "document.send"
+        ? { items: [itemReal()], truncated: false }
+        : { items: [{ id: "negocio-id-1", etapa: "Documentação", nome: "Venda da Rua A" }], truncated: false }) as never);
+  }
+
+  it("listar_negocios e depois enviar_documento no MESMO turno: link inteiro depois do texto do modelo, e nenhuma chamada ao modelo o vê", async () => {
+    servidor();
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: {} }], usage: usoDe(100) } as never);
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: usoDe(100) } as never);
+    llm.mockResolvedValue({ text: "Pronto, é o contrato da Rua A.", toolCalls: [], usage: usoDe(50) } as never);
+
+    const r = await run("me manda o contrato do meu negócio", false);
+
+    expect(escopo.mock.calls.map((c) => c[0].verb)).toEqual(["deal.list", "document.send"]);
+    expect(llm).toHaveBeenCalledTimes(3);
+    // O modelo escreve primeiro; o texto do sistema, com o link byte a byte, vem depois.
+    const reply = r.reply as string;
+    expect(reply.startsWith("Pronto, é o contrato da Rua A.")).toBe(true);
+    expect(reply).toContain(LINK_REAL);
+    expect(reply.indexOf("Pronto")).toBeLessThan(reply.indexOf(LINK_REAL));
+    expect(r.reply).toMatch(/vale por 10 minutos/);
+    // Nem o link, nem o token, nem o caminho do download entram no prompt (nenhuma volta) nem no resultado.
+    expect(tudoQueFoiAoModelo()).not.toContain(TOKEN_REAL);
+    expect(tudoQueFoiAoModelo()).not.toMatch(/max-documento/);
+    // O histórico guarda o marcador, não o link.
+    const historico = (r.messages as { content: string }[]).map((m) => m.content).join("\n");
+    expect(historico).not.toContain(TOKEN_REAL);
+    expect(historico).toContain("[link enviado]");
+  });
+
+  it("dois enviar_documento no mesmo turno: os dois textos chegam inteiros, sem chamar o modelo para compô-los", async () => {
+    servidor();
+    llm.mockResolvedValueOnce({
+      text: "",
+      toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }, { name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }],
+      usage: usoDe(100),
+    } as never);
+    llm.mockResolvedValue({ text: "Mandei: https://x.invalid/inventado", toolCalls: [], usage: usoDe(50) } as never);
+
+    const r = await run("me manda o contrato do negócio 1 duas vezes");
+
+    expect(escopo).toHaveBeenCalledTimes(2);
+    expect(llm).toHaveBeenCalledTimes(1);
+    expect((r.reply as string).split(LINK_REAL)).toHaveLength(3);
+    expect(tudoQueFoiAoModelo()).not.toContain(TOKEN_REAL);
+  });
+
+  it("envio que falha ao lado de um que deu certo: o modelo compõe (sem link) e o texto do sistema do que deu certo vem depois", async () => {
+    escopo.mockImplementation((async (p: { args?: { tipo?: string } }) =>
+      p.args?.tipo === "contrato" ? { items: [itemReal()], truncated: false } : null) as never);
+    llm.mockResolvedValueOnce({
+      text: "",
+      toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }, { name: "enviar_documento", args: { numero: 1, tipo: "certidoes_zip" } }],
+      usage: usoDe(100),
+    } as never);
+    llm.mockResolvedValue({ text: "O ZIP das certidões não consegui agora.", toolCalls: [], usage: usoDe(50) } as never);
+
+    const r = await run("me manda o contrato e as certidões do negócio 1");
+
+    expect(llm).toHaveBeenCalledTimes(2);
+    expect(r.reply).toMatch(/^O ZIP das certidões não consegui agora\./);
+    expect(r.reply).toContain(LINK_REAL);
+    expect(tudoQueFoiAoModelo()).not.toContain(TOKEN_REAL);
+  });
+
+  it("o texto do modelo passa pelo teto de 500 caracteres; o do sistema, não: o link nunca é cortado", async () => {
+    servidor();
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: {} }], usage: usoDe(100) } as never);
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: usoDe(100) } as never);
+    llm.mockResolvedValue({ text: "Linha de conversa. ".repeat(60), toolCalls: [], usage: usoDe(50) } as never);
+
+    const r = await run("me manda o contrato do meu negócio", false);
+
+    expect(r.reply).toContain("Quer ver o resto?");
+    expect((r.reply as string).endsWith(`O link vale por 10 minutos.`)).toBe(true);
+    expect(r.reply).toContain(LINK_REAL);
+  });
+});
+
+describe("\"manda o contrato\": exceção estreita à recusa de contrato, só com document.send na política", () => {
+  const RECUSA_DE_CONTRATO = /Contrato eu não gero, não edito nem envio para assinatura/;
+
+  it("com document.send: 'me manda o contrato do negócio 1' chega ao verbo e devolve o arquivo (sem recusa)", async () => {
+    escopo.mockResolvedValue({ items: [itemReal()], truncated: false } as never);
+    modeloPedeEnvio();
+
+    const r = await run("me manda o contrato do negócio 1");
+
+    expect(r.reply).not.toMatch(RECUSA_DE_CONTRATO);
+    expect(escopo.mock.calls[0][0]).toMatchObject({ verb: "document.send", args: { negocio_id: "negocio-id-1", tipo: "contrato" } });
+    expect(r.reply).toContain(LINK_REAL);
+  });
+
+  it.each([
+    "manda o contrato do negócio 1",
+    "envia o contrato do negócio 1",
+    "me envia o PDF do contrato do negócio 1",
+    "manda pra mim o contrato do negócio 1",
+  ])("com document.send: %s também chega ao modelo, sem recusa", async (frase) => {
+    llm.mockResolvedValue({ text: "Certo.", toolCalls: [], usage: usoDe(10) } as never);
+    const r = await run(frase);
+    expect(r.reply).not.toMatch(RECUSA_DE_CONTRATO);
+    expect(llm).toHaveBeenCalled();
+  });
+
+  it.each([
+    "gera o contrato do negócio 1",
+    "edita o contrato do negócio 1",
+    "manda o contrato do negócio 1 para assinar",
+    "manda o contrato pra assinatura",
+    "envia o contrato pro cliente",
+    "envia o contrato para o comprador do negócio 1",
+    "manda o contrato do negócio 1 para o joao@exemplo.com",
+    "manda o contrato do negócio 1 por whatsapp",
+    "gera o contrato e manda o contrato do negócio 1",
+  ])("com document.send: %s segue recusado, com o texto de sempre (o modelo nem é chamado)", async (frase) => {
+    const r = await run(frase);
+    expect(r.reply).toMatch(RECUSA_DE_CONTRATO);
+    expect(llm).not.toHaveBeenCalled();
+    expect(escopo).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "me manda o contrato do negócio 1",
+    "manda o contrato do negócio 1",
+    "envia o contrato do negócio 1",
+  ])("capacidade DESLIGADA: %s é recusado como antes (texto fixo, sem modelo nem servidor)", async (frase) => {
+    profile.mockResolvedValue({ enabled: true, model: "x", maxPolicy: { byRole: { admin: ["deal.list"] } } } as never);
+    const r = await run(frase);
+    expect(r.reply).toMatch(RECUSA_DE_CONTRATO);
+    expect(llm).not.toHaveBeenCalled();
+    expect(escopo).not.toHaveBeenCalled();
+  });
+
+  it("com document.send mas SEM a flag de consultas (nasce desligada): continua recusado", async () => {
+    vi.stubEnv("MAX_EXTENDED_QUERIES", "false");
+    const r = await run("me manda o contrato do negócio 1");
+    expect(r.reply).toMatch(RECUSA_DE_CONTRATO);
+    expect(llm).not.toHaveBeenCalled();
   });
 });
