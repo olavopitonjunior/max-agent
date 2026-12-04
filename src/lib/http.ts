@@ -28,6 +28,14 @@ export const META_DOCUMENT_TIMEOUT_MS = 15_000;
 /** Bridge do Newton: repassa para a Z-API dentro do próprio POST; 15s cobre o salto extra. */
 export const NEWTON_BRIDGE_TIMEOUT_MS = 15_000;
 
+/**
+ * Bridge do Newton, ANEXO de documento: o bridge baixa o arquivo do CM (até 20 s) e o entrega à Z-API (até 30 s)
+ * dentro do mesmo POST, e a função dele tem 60 s. 45 s cobre um download lento + envio normal sem passar do
+ * limite do bridge; estourar é fallback para o link, nunca resposta perdida. Os anexos saem em série e a função do
+ * motor tem 60 s: o pior caso de UM anexo já consome a maior parte do turno.
+ */
+export const NEWTON_BRIDGE_DOCUMENT_TIMEOUT_MS = 45_000;
+
 /** Download da mídia que o corretor mandou ao Newton (storage da Z-API, até 3 MB). */
 export const NEWTON_MEDIA_TIMEOUT_MS = 15_000;
 

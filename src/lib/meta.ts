@@ -277,6 +277,7 @@ export async function prepararDocumento(params: {
 /** ENTREGA o documento preparado: só o `POST /messages`. É o passo que roda DENTRO do cinto de transporte. */
 export async function enviarDocumentoPreparado(p: DocumentoPreparado): Promise<SendResult> {
   assertWhatsAppPilotRecipient(p.to);
+  if (!p.mediaId) throw new Error("meta_documento_sem_media");
   const res = await graph<MetaSendResponse>(`/${env("META_PHONE_NUMBER_ID")}/messages`, {
     method: "POST",
     body: JSON.stringify({
