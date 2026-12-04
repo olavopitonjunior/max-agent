@@ -16,6 +16,7 @@ vi.mock('../../http', () => ({
   IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS: 30000,
   IMOBPRO_TEXT_EDIT_TIMEOUT_MS: 30000,
   captacaoSendTimeoutMs: () => 30000,
+  META_TIMEOUT_MS: 10000, NEWTON_BRIDGE_TIMEOUT_MS: 15000,
 }));
 const enabled = JSON.stringify({ 'pilot-org': ['runtime', 'queries', 'marketing', 'handoff'] });
 const identity = (orgId: string) => ({ kind: 'user' as const, orgId, orgName: 'Synthetic', userId: 'user', userName: 'Synthetic' });

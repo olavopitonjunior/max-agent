@@ -172,6 +172,19 @@ describe("runQueued — anexos da resposta", () => {
     expect(sendText).toHaveBeenCalledTimes(1);
     expect(sendDocument).not.toHaveBeenCalled();
   });
+
+  it("capability desligada (T4a): sem anexo, o texto sai com os argumentos de sempre, sem teto próprio e sem prazo de anexo", async () => {
+    for (const anexos of [undefined, []]) {
+      sendText.mockClear();
+      vi.mocked(runTurn).mockResolvedValue(turno({ reply: "Olá, tudo bem?", anexos }) as never);
+      expect(await runQueued(row() as never)).toBe("done");
+      expect(sendDocument).not.toHaveBeenCalled();
+      expect(sendText).toHaveBeenCalledTimes(1);
+      const [args] = sendText.mock.calls[0];
+      expect(args).toMatchObject({ to: "5511999990000", body: "Olá, tudo bem?" });
+      expect("timeoutMs" in args).toBe(false);
+    }
+  });
 });
 
 describe("runQueued — o link assinado nunca vai ao banco", () => {

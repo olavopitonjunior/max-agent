@@ -203,6 +203,50 @@ describe("regra de prompt do envio: só com a capability ligada", () => {
   });
 });
 
+describe("capability DESLIGADA: o grafo não muda nada (T4a)", () => {
+  const PEDIDO = "me manda o PDF do contrato do negócio 1";
+  const nomesDasTools = (i: number) => ((llm.mock.calls[i][0].tools ?? []) as { name: string }[]).map((t) => t.name);
+
+  async function systemEOferta(politica: string[]) {
+    llm.mockReset();
+    llm.mockResolvedValue({ text: "Oi.", toolCalls: [], usage: usoDe(10) } as never);
+    profile.mockResolvedValue({ enabled: true, model: "x", maxPolicy: { byRole: { admin: politica } } } as never);
+    await run(PEDIDO);
+    return { system: llm.mock.calls[0][0].system as string, tools: nomesDasTools(0) };
+  }
+
+  it("o prompt é byte a byte o de antes: ligado = desligado + o bloco da regra, e nada mais", async () => {
+    const off = await systemEOferta(["deal.list"]);
+    const on = await systemEOferta(["deal.list", "document.send"]);
+    const ini = on.system.indexOf("\n\nEnvio de documento:");
+    const fim = on.system.indexOf("\n\nVocê atende a ");
+    expect(ini).toBeGreaterThan(0);
+    expect(fim).toBeGreaterThan(ini);
+    expect(on.system.slice(0, ini) + on.system.slice(fim)).toBe(off.system);
+    expect(off.system).not.toMatch(/document\.send|enviar_documento|Envio de documento|link assinado/i);
+  });
+
+  it("a ferramenta não é oferecida ao modelo, nem com um pedido de envio na frase", async () => {
+    const off = await systemEOferta(["deal.list"]);
+    expect(off.tools).not.toContain("enviar_documento");
+    const on = await systemEOferta(["deal.list", "document.send"]);
+    expect(on.tools).toContain("enviar_documento");
+    // O resto da oferta é o mesmo: ligar a capability só ACRESCENTA a ferramenta.
+    expect(on.tools.filter((n) => n !== "enviar_documento")).toEqual(off.tools);
+  });
+
+  it("modelo que chama enviar_documento mesmo assim: recusado, o servidor não é consultado e nada é anexado", async () => {
+    profile.mockResolvedValue({ enabled: true, model: "x", maxPolicy: { byRole: { admin: ["deal.list"] } } } as never);
+    escopo.mockResolvedValue({ items: [itemReal()], truncated: false } as never);
+    modeloPedeEnvio();
+    const r = await run(PEDIDO);
+    expect(escopo.mock.calls.some(([p]) => (p as { verb: string }).verb === "document.send")).toBe(false);
+    expect(JSON.stringify(r.reply ?? "")).not.toContain(TOKEN_REAL);
+    expect(r.anexos ?? []).toEqual([]);
+    expect(r.textosDeEnvio ?? []).toEqual([]);
+  });
+});
+
 describe("o link assinado nunca vai ao modelo, e o texto do sistema sai depois do dele (qualquer número de leituras)", () => {
   /** deal.list devolve o negócio; document.send devolve o contrato com o link assinado. */
   function servidor() {

@@ -199,6 +199,34 @@ describe("newtonBridgeAdapter: documentos", () => {
     });
   });
 
+  it("playground (execução que não é live): o bridge nunca é chamado e o desfecho é o link", async () => {
+    const { withExecution } = await import("../runtime/context");
+    const contexto = (mode: string) => ({
+      orgId: "org1", subject: { kind: "user", userId: "u1" }, conversationId: "c1",
+      taskId: "00000000-0000-4000-8000-0000000000e2", mode, workflowVersion: "max-v1",
+      controlVersion: 0, deadline: Date.now() + 30_000, budgetUsd: 0.25, maxConcurrency: 1,
+    }) as never;
+    for (const mode of ["simulation", "staging"]) {
+      expect(await withExecution(contexto(mode), () => sendDocument(params()))).toEqual({ fallback: "link" });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("piloto: destinatário fora da lista LANÇA e o bridge nunca é chamado; o da lista passa", async () => {
+    vi.stubEnv("MAX_WHATSAPP_PILOT_ALLOWLIST", JSON.stringify(["5511911111111"]));
+    await expect(sendDocument(params())).rejects.toThrow("whatsapp_pilot_recipient_denied");
+    expect(fetchMock).not.toHaveBeenCalled();
+    // Lista vazia ou malformada nega tudo (mesma regra do sendText).
+    vi.stubEnv("MAX_WHATSAPP_PILOT_ALLOWLIST", "[]");
+    await expect(sendDocument(params())).rejects.toThrow("whatsapp_pilot_recipient_denied");
+    vi.stubEnv("MAX_WHATSAPP_PILOT_ALLOWLIST", "nao-e-json");
+    await expect(sendDocument(params())).rejects.toThrow("whatsapp_pilot_recipient_denied");
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValue(ok({ messageId: "Z-PILOTO" }));
+    vi.stubEnv("MAX_WHATSAPP_PILOT_ALLOWLIST", JSON.stringify([TO]));
+    expect(await sendDocument(params())).toEqual({ messageId: "Z-PILOTO" });
+  });
+
   it("o pedido não leva base64 nem o arquivo (só o link, JSON pequeno)", async () => {
     fetchMock.mockResolvedValue(ok({ messageId: "Z" }));
     await sendDocument(params());
