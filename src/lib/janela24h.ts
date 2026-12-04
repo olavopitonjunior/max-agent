@@ -51,6 +51,19 @@ export async function janelaAberta(phone: string): Promise<boolean> {
 }
 
 /**
+ * A conversa aceita ANEXO agora? Como `janelaAberta`, com 1 h de folga (23 h): o upload e o envio do documento
+ * levam segundos, e uma janela que fecha no meio vira erro 131047 depois do 200 (ver `JANELA_DE_ANEXO_MS`).
+ */
+export async function janelaDeAnexoAberta(phone: string): Promise<boolean> {
+  const rows = await query<{ aberta: boolean }>(
+    `SELECT last_inbound_at > now() - interval '23 hours' AS aberta
+       FROM conversation_window WHERE phone = $1`,
+    [phone]
+  );
+  return rows[0]?.aberta === true;
+}
+
+/**
  * Texto livre pode sair agora? Transporte sem janela de 24h (bridge do
  * Newton) sempre pode; na Meta, só com a janela aberta.
  */

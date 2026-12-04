@@ -18,6 +18,13 @@ import { semCredencial } from "./redigir";
 /** Graph API da Meta: API de mensageria, responde em ms; 10s já é generosidade. */
 export const META_TIMEOUT_MS = 10_000;
 
+/**
+ * Anexo de documento (`sendDocument`): o download do CM e o upload do arquivo para a Meta, cada um com este teto.
+ * Passa dos 10 s das mensagens (o arquivo pode ter dezenas de MB), mas o turno roda em function de 60 s e o
+ * texto da resposta já saiu: estouro é fallback para o link, nunca resposta perdida.
+ */
+export const META_DOCUMENT_TIMEOUT_MS = 15_000;
+
 /** Bridge do Newton: repassa para a Z-API dentro do próprio POST; 15s cobre o salto extra. */
 export const NEWTON_BRIDGE_TIMEOUT_MS = 15_000;
 
