@@ -488,12 +488,12 @@ describe("renderEnvioDeDocumento", () => {
 });
 
 describe("transporte de anexo (Task 3: só link)", () => {
-  it("o catálogo declara timeout de pelo menos 120 s para document.send (e 8 s para document.list)", async () => {
+  it("o catálogo declara timeout de 30 s para document.send, abaixo do teto de 60 s do turno (e 8 s para document.list)", async () => {
     vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ org1: ["queries"] }));
     vi.stubEnv("MAX_EXTENDED_QUERIES", "true");
     const { catalog } = await import("@/lib/runtime/catalog");
     const t = (id: string) => catalog("org1").tools.find((x) => x.id === id);
-    expect(t("document.send")?.timeoutMs).toBeGreaterThanOrEqual(120_000);
+    expect(t("document.send")?.timeoutMs).toBe(30_000);
     expect(t("document.list")?.timeoutMs).toBe(8000);
     vi.unstubAllEnvs();
   });
