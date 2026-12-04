@@ -111,6 +111,8 @@ export async function sendText(params: {
   to: string;
   body: string;
   quoteMessageId?: string;
+  /** Teto de rede MENOR que o de sempre (10 s), para o link de fallback do anexo caber no turno. Nunca maior. */
+  timeoutMs?: number;
 }): Promise<{ messageId: string | null }> {
   assertWhatsAppPilotRecipient(params.to);
   const res = await graph<MetaSendResponse>(`/${env("META_PHONE_NUMBER_ID")}/messages`, {
@@ -125,7 +127,7 @@ export async function sendText(params: {
       text: { body: params.body.slice(0, MAX_TEXT_CHARS), preview_url: false },
       ...(params.quoteMessageId ? { context: { message_id: params.quoteMessageId } } : {}),
     }),
-  });
+  }, params.timeoutMs === undefined ? undefined : { timeoutMs: Math.min(META_TIMEOUT_MS, params.timeoutMs) });
   return { messageId: res.messages?.[0]?.id ?? null };
 }
 

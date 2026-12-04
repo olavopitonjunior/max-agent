@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { sendDocument } from "../transport";
+import { sendDocument, tetoDoTextoMs } from "../transport";
 import { newtonBridgeAdapter } from "../transport/adapters/newton-bridge";
 import { idDoBridge, idSintetico, textoDoBridge } from "../transport/newton-inbound";
 
@@ -83,6 +83,34 @@ describe("newtonBridgeAdapter.sendText", () => {
 });
 
 describe("newtonBridgeAdapter: capacidades", () => {
+  describe("teto do texto (reserva do link do anexo)", () => {
+    let timeouts: number[];
+    beforeEach(() => {
+      timeouts = [];
+      const original = AbortSignal.timeout.bind(AbortSignal);
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+        timeouts.push(ms);
+        return original(ms);
+      });
+      fetchMock.mockImplementation(async () => ok({ messageId: "Z" }));
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it("sem timeoutMs usa 15 s; com timeoutMs usa o menor entre ele e 15 s", async () => {
+      await newtonBridgeAdapter.sendText({ to: "5511900000001", body: "a" });
+      await newtonBridgeAdapter.sendText({ to: "5511900000001", body: "a", timeoutMs: 4_000 });
+      await newtonBridgeAdapter.sendText({ to: "5511900000001", body: "a", timeoutMs: 40_000 });
+      expect(timeouts).toEqual([15_000, 4_000, 15_000]);
+    });
+
+    it("o transporte expõe o teto do texto: 15 s no bridge do Newton, 10 s na Meta", () => {
+      vi.stubEnv("AGENT_DEPLOY_PROFILE", "newton");
+      expect(tetoDoTextoMs()).toBe(15_000);
+      vi.stubEnv("AGENT_DEPLOY_PROFILE", "");
+      expect(tetoDoTextoMs()).toBe(10_000);
+    });
+  });
+
   it("texto livre sempre: sem template, sem janela, sem mídia, sem status", () => {
     expect(newtonBridgeAdapter.capabilities).toEqual({
       templates: false,

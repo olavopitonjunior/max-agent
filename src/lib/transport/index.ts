@@ -15,6 +15,7 @@ import { currentExecution } from "../runtime/context";
  */
 
 import { deployProfile } from "../deploy-profile";
+import { META_TIMEOUT_MS } from "../http";
 import { log } from "../log";
 import { paraFormatoWhatsapp } from "../whatsapp-formato";
 import { assertWhatsAppPilotRecipient, whatsappPilotAllows, whatsappPilotConfigured } from "../whatsapp-pilot";
@@ -124,6 +125,15 @@ export function capabilities(): TransportCapabilities {
   return adapter().capabilities;
 }
 
+/** Quanto o texto pode levar neste provedor (Meta 10 s, bridge do Newton 15 s); é o que o anexo reserva para o link. */
+export function tetoDoTextoMs(): number {
+  try {
+    return adapter().textTimeoutMs ?? META_TIMEOUT_MS;
+  } catch {
+    return META_TIMEOUT_MS;
+  }
+}
+
 /**
  * Texto livre. Com `interativo`, e onde o provedor sabe (`capabilities.interactive`),
  * vai como botões/lista; `body` é o texto numerado equivalente, que vai no
@@ -137,6 +147,8 @@ export async function sendText(params: {
   body: string;
   quoteMessageId?: string;
   interativo?: Interativo | InterativoFlow | null;
+  /** Teto de rede MENOR que o do provedor (nunca maior): o link de fallback do anexo usa o que resta do turno. */
+  timeoutMs?: number;
 }): Promise<SendResult> {
   if (process.env.MAX_OUTBOUND_KILL === "true") throw new Error("outbound_disabled");
   if (currentExecution() && currentExecution()!.context.mode !== "live") throw new Error("playground_transport_denied");

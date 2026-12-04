@@ -17,11 +17,17 @@ export const TURNO_ORCAMENTO_PADRAO_MS = 60_000;
 /** Piso aceito para a env: abaixo disso o valor é erro de digitação e cairia em "nunca anexa". */
 const TURNO_ORCAMENTO_MINIMO_MS = 10_000;
 
-/** Reserva no fim do orçamento para o texto do link (reserva) e o commit da linha. */
+/** Reserva no fim do orçamento para o commit da linha (o link tem a sua própria reserva, `FOLGA_DO_LINK_MS`). */
 export const MARGEM_FINAL_DO_TURNO_MS = 5_000;
 
 /** Menos que isto não dá para um passo de rede útil: o anexo é pulado e o link sai direto. */
 export const PASSO_MINIMO_MS = 3_000;
+
+/** Folga somada ao teto do texto do transporte na reserva do link de fallback (fila do pool, cinto, rede). */
+export const FOLGA_DO_LINK_MS = 2_000;
+
+/** Piso do prazo do link: mesmo sem sobra, o link é tentado (perder o link é pior que arriscar o fim da function). */
+export const PISO_DO_LINK_MS = 1_000;
 
 /** Orçamento do turno em ms: env `MAX_TURNO_ORCAMENTO_MS` (lida a cada chamada) ou 60 s. Valor inválido cai no padrão. */
 export function orcamentoDoTurnoMs(): number {
@@ -49,4 +55,21 @@ export function tetoDoPassoMs(tetoDaClasseMs: number, prazoFinalMs?: number, ago
   const resta = Math.floor(restanteAteOPrazoMs(prazoFinalMs, agoraMs));
   if (resta < PASSO_MINIMO_MS) return null;
   return Math.min(tetoDaClasseMs, resta);
+}
+
+/**
+ * Prazo (epoch ms) em que o passo do ANEXO deve ter acabado: o prazo final menos o teto do texto do transporte
+ * (Meta 10 s, bridge do Newton 15 s) e a folga. O que sobra depois dele é reservado ao link de fallback.
+ */
+export function prazoDoPassoDoAnexoMs(prazoFinalMs: number, textoDoTransporteMs: number): number {
+  return prazoFinalMs - (textoDoTransporteMs + FOLGA_DO_LINK_MS);
+}
+
+/**
+ * Teto de rede do texto do link de fallback: o do transporte, reduzido ao que resta até o prazo final, com piso de
+ * `PISO_DO_LINK_MS`. Nunca passa do teto do transporte.
+ */
+export function tetoDoLinkMs(textoDoTransporteMs: number, prazoFinalMs: number, agoraMs: number = Date.now()): number {
+  const resta = Math.floor(restanteAteOPrazoMs(prazoFinalMs, agoraMs));
+  return Math.min(textoDoTransporteMs, Math.max(resta, PISO_DO_LINK_MS));
 }
