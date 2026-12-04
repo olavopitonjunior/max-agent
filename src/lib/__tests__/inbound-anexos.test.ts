@@ -11,7 +11,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const query = vi.fn();
 const sendText = vi.fn();
 const sendDocument = vi.fn();
+const falha = { commit: false };
 const rawQuery = async (sql: string, params: unknown[] = []) => {
+  if (falha.commit && sql.trim().toUpperCase() === "COMMIT") throw new Error("commit_falhou");
   if (sql.startsWith("SELECT id FROM inbound_queue")) return { rows: [{ id: params[0] }] };
   return { rows: await query(sql, params) };
 };
@@ -66,6 +68,7 @@ beforeEach(() => {
   query.mockReset().mockResolvedValue([]);
   sendText.mockReset().mockResolvedValue({ messageId: "wamid.TXT" });
   sendDocument.mockReset().mockResolvedValue({ messageId: "wamid.DOC" });
+  falha.commit = false;
   vi.mocked(runTurn).mockReset();
 });
 
@@ -209,5 +212,44 @@ describe("runQueued — retentativa (limitação conhecida)", () => {
   it("retentativa de uma resposta comum segue idêntica", async () => {
     expect(await runQueued(row({ attempts: 2, reply_text: "Resposta pronta" }) as never)).toBe("done");
     expect(textosEnviados()).toEqual(["Resposta pronta"]);
+  });
+});
+
+describe("runQueued — o cinto envolve só o envio (2º argumento do sendDocument)", () => {
+  /** Simula o transporte real: prepara fora do cinto e chama o 2º argumento com o envio. */
+  const comEnvio = (resultado: unknown, commitFalha = false) =>
+    sendDocument.mockImplementation(async (_p: unknown, cinto: (e: () => Promise<unknown>) => Promise<unknown>) => {
+      falha.commit = commitFalha; // a resposta principal já foi commitada; só o cinto do anexo falha no COMMIT
+      return cinto(async () => resultado);
+    });
+
+  it("recebe o executor do cinto; ao usá-lo, a trava da linha é tomada (SELECT ... FOR UPDATE)", async () => {
+    vi.mocked(runTurn).mockResolvedValue(turno() as never);
+    comEnvio({ messageId: "wamid.DOC" });
+
+    expect(await runQueued(row() as never)).toBe("done");
+
+    expect(typeof sendDocument.mock.calls[0][1]).toBe("function");
+    expect(sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it("COMMIT falha DEPOIS de {fallback:'link'}: nada foi entregue, então o link em texto AINDA sai", async () => {
+    vi.mocked(runTurn).mockResolvedValue(turno() as never);
+    comEnvio({ fallback: "link" }, true);
+
+    expect(await runQueued(row() as never)).toBe("done");
+
+    const textos = textosEnviados();
+    expect(textos).toHaveLength(2);
+    expect(textos[1]).toContain(LINK);
+  });
+
+  it("COMMIT falha DEPOIS de o provedor aceitar o documento: conta como anexado, sem link", async () => {
+    vi.mocked(runTurn).mockResolvedValue(turno() as never);
+    comEnvio({ messageId: "wamid.DOC" }, true);
+
+    expect(await runQueued(row() as never)).toBe("done");
+
+    expect(textosEnviados()).toHaveLength(1);
   });
 });

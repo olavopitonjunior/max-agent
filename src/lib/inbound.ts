@@ -368,9 +368,9 @@ type DesfechoDoAnexo = "anexado" | "link" | "parar";
 /**
  * Anexa cada arquivo à conversa, na ordem, DEPOIS do texto da resposta (a linha já está `done`).
  *
- * Cada item roda no seu próprio cinto de transporte (`withTransportFence`: privacidade, controle da conversa e
- * trava da linha), igual ao `sendText`, em vez de um cinto só segurando a transação durante todo o download e
- * upload. Qualquer `{ fallback: "link" }` ou exceção vira UM segundo texto curto com o link DAQUELE item. Nunca
+ * Cada item é preparado (download + upload) FORA do cinto e só o envio da mensagem roda no seu próprio cinto de
+ * transporte (`withTransportFence`: privacidade, controle da conversa e trava da linha), igual ao `sendText`: o
+ * cinto segura uma conexão do pool e travas, e não pode durar o tempo do I/O lento. Qualquer `{ fallback: "link" }` ou exceção vira UM segundo texto curto com o link DAQUELE item. Nunca
  * marca a linha como falha e nunca lança: a pessoa já recebeu a resposta. O segundo texto não é gravado (o link é
  * credencial de 10 minutos) e `TransportAcceptedCommitError` conta como entregue (o provedor aceitou).
  *
@@ -384,9 +384,13 @@ async function entregarAnexos(row: InboundRow, fence: DispatchFence, anexos: Ane
     err instanceof Error && ["execution_revoked", "control_conflict"].includes(err.message);
   for (const a of anexos) {
     let desfecho: DesfechoDoAnexo = "link";
+    // O que o envio devolveu DENTRO do cinto: se o COMMIT falhar depois, `TransportAcceptedCommitError` só vale
+    // como "anexado" quando o provedor aceitou de fato (não foi `{ fallback }`, que não entregou nada).
+    let dentro: Awaited<ReturnType<typeof sendDocument>> | undefined;
     try {
-      const r = await cinto(() =>
-        sendDocument({
+      // Só o ENVIO (`POST /messages`) roda no cinto: baixar e subir o arquivo levam segundos e seguram nada.
+      const r = await sendDocument(
+        {
           to: row.from_phone,
           url: a.url,
           filename: a.nome,
@@ -394,11 +398,12 @@ async function entregarAnexos(row: InboundRow, fence: DispatchFence, anexos: Ane
           ...(a.legenda ? { caption: a.legenda } : {}),
           quoteMessageId: row.message_id,
           inboundAtMs: row.timestamp_ms == null ? null : Number(row.timestamp_ms),
-        })
+        },
+        (enviar) => cinto(async () => (dentro = await enviar()))
       );
       desfecho = "fallback" in r ? "link" : "anexado";
     } catch (err) {
-      if (err instanceof TransportAcceptedCommitError) desfecho = "anexado";
+      if (err instanceof TransportAcceptedCommitError) desfecho = dentro && !("fallback" in dentro) ? "anexado" : "link";
       else if (parar(err)) desfecho = "parar";
       // Só o tipo do erro: a mensagem pode carregar o caminho do link.
       else log.warn("inbound.anexo_falhou", { messageId: row.message_id, rowId: row.id, motivo: err instanceof Error ? err.name : "erro" });
