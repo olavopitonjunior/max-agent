@@ -52,8 +52,9 @@ export interface ResultadoDeLeitura {
 
 /**
  * O teto de rede de cada verbo. Todos pelo comum (8 s), menos o que o servidor faz demorar de verdade.
- * `document.send` monta o arquivo (PDF, ZIP de certidões) dentro da própria chamada: a rota tem
- * `maxDuration` 120, e 8 s cortava exatamente o envio que o servidor ia concluir.
+ * `document.send` monta o arquivo (PDF, ZIP de certidões) dentro da própria chamada, e 8 s cortava
+ * exatamente o envio que o servidor ia concluir; o teto é 30 s porque a function do motor tem
+ * `maxDuration` 60 (ver `IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS`).
  */
 export function timeoutDaLeitura(verb: ScopeQueryVerb): number {
   return verb === "document.send" ? IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS : IMOBPRO_TIMEOUT_MS;

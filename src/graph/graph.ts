@@ -146,7 +146,7 @@ import {
   type ResultadoDeTool,
 } from "./despachante";
 import { renderizarNegociosSelecionados, type MapaDeReferencias } from "./referencias";
-import { semLinkAssinado, temLinkAssinado, type AnexoDeSaida } from "./documentos";
+import { MARCADOR_LINK_ENVIADO, semLinkAssinado, temLinkAssinado, type AnexoDeSaida } from "./documentos";
 import {
   aposRetomada,
   citaOutraProposta,
@@ -238,6 +238,13 @@ interface TurnoCru {
   lidos?: DocumentoLido[];
   /** v2 (N5): a mídia anexada à legenda não foi lida; a resposta do turno diz isso (nunca silêncio). */
   avisoDeMidia?: string;
+  /**
+   * Envio de documento (I3): o link assinado de download e o texto do sistema que o carrega são credencial
+   * (10 minutos; o de certidões dura mais). Ficam só aqui, de onde `runTurnCore` os entrega depois do grafo;
+   * o state (e o checkpoint) guarda a versão sem link, com o MESMO tamanho de lista.
+   */
+  anexos?: AnexoDeSaida[];
+  textosDeEnvio?: string[];
 }
 const TURNO_CRU = new Map<string, TurnoCru>();
 /** Põe (ou limpa, com `[]`) os documentos lidos deste turno. Para `runTurnCore` e para testes com `buildGraph`. */
@@ -298,6 +305,51 @@ function blindarCredito(state: MaxStateType, update: MaxUpdate): MaxUpdate {
   if ("piiMap" in update) out.piiMap = {};
   TURNO_CRU.set(id, cru);
   return out;
+}
+
+/**
+ * I3: o link assinado de um documento nunca vai para o checkpoint (tabelas `checkpoints`,
+ * `checkpoint_writes` e `checkpoint_blobs`, sem TTL). O que o `tools` e o `compose` devolvem com ele
+ * (`anexos[].url`, `textosDeEnvio`, `reply`) fica em `TURNO_CRU`; o state recebe o mesmo dado com o link trocado
+ * por `[link enviado]` e listas do mesmo tamanho (os desvios por `length` seguem valendo). Quem entrega depois do
+ * grafo (`runTurnCore`) e quem compõe a resposta dentro dele (`textosDeEnvioDoTurno`) leem o real daqui.
+ *
+ * Só atua com o turno registrado em `TURNO_CRU` (todo caminho de produção registra): um teste que chama
+ * `buildGraph` sem registrar vê o state como sempre foi.
+ */
+function blindarEnvioDeDocumento(state: MaxStateType, update: MaxUpdate): MaxUpdate {
+  const id = state.inbound.messageId;
+  const cru = TURNO_CRU.get(id);
+  if (!cru) return update;
+  const anexos = update.anexos as AnexoDeSaida[] | undefined;
+  const textos = update.textosDeEnvio as string[] | undefined;
+  const reply = typeof update.reply === "string" && temLinkAssinado(update.reply) ? update.reply : null;
+  if (!anexos?.length && !textos?.length && reply === null) return update;
+  const out: MaxUpdate = { ...update };
+  if (anexos?.length) {
+    cru.anexos = [...(cru.anexos ?? []), ...anexos];
+    out.anexos = anexos.map((a) => ({ ...a, url: MARCADOR_LINK_ENVIADO }));
+  }
+  if (textos?.length) {
+    cru.textosDeEnvio = [...(cru.textosDeEnvio ?? []), ...textos];
+    out.textosDeEnvio = textos.map(semLinkAssinado);
+  }
+  if (reply !== null) {
+    // Se um blindador anterior (crédito, ficha v2) já guardou a resposta real, ela é a que vale.
+    if (cru.reply === undefined) cru.reply = reply;
+    out.reply = semLinkAssinado(reply);
+  }
+  return out;
+}
+
+/** Os textos reais de envio deste turno (com link); sem turno registrado, o que o state tem. */
+function textosDeEnvioDoTurno(state: MaxStateType): string[] {
+  return TURNO_CRU.get(state.inbound.messageId)?.textosDeEnvio ?? state.textosDeEnvio;
+}
+
+/** Os anexos reais deste turno (com URL), lidos do `TURNO_CRU` antes do `.finally` que o apaga. */
+function anexosDoTurno(messageId: string): AnexoDeSaida[] | undefined {
+  return TURNO_CRU.get(messageId)?.anexos;
 }
 
 /**
@@ -2013,7 +2065,7 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
   // `compose` acrescenta o texto do sistema depois do dele (`anexarTextosDeEnvio`). O link nunca vai ao prompt.
   const soEnvios = state.toolResults.length > 0 && state.toolResults.every((r) => r.tool === "enviar_documento" && r.items !== null);
   if (state.toolRounds > 0 && soEnvios && state.textosDeEnvio.length === state.toolResults.length) {
-    const reply = state.textosDeEnvio.join("\n\n");
+    const reply = textosDeEnvioDoTurno(state).join("\n\n");
     return {
       reply,
       restoDaResposta: null,
@@ -2215,7 +2267,7 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     // Um `enviar_documento` que JÁ deu certo neste turno (texto do sistema montado e, quando o canal anexa, o
     // arquivo na fila de anexos) não pode se perder porque o modelo falhou depois: a resposta é o texto do envio,
     // e o histórico guarda o marcador no lugar do link.
-    const envio = state.textosDeEnvio.length > 0 ? state.textosDeEnvio.join("\n\n") : null;
+    const envio = state.textosDeEnvio.length > 0 ? textosDeEnvioDoTurno(state).join("\n\n") : null;
     return {
       ...daOferta,
       messages: envio
@@ -2714,7 +2766,7 @@ function semLinkNoHistorico(texto: string): string {
  */
 function anexarTextosDeEnvio(state: MaxStateType, modelo: string): { reply: string; historico: string } {
   if (state.textosDeEnvio.length === 0) return { reply: modelo, historico: modelo };
-  const sistema = state.textosDeEnvio.join("\n\n");
+  const sistema = textosDeEnvioDoTurno(state).join("\n\n");
   const juntar = (a: string, b: string) => (a.trim() ? `${a}\n\n${b}` : b);
   return { reply: juntar(modelo, sistema), historico: juntar(modelo, semLinkNoHistorico(sistema)) };
 }
@@ -2965,7 +3017,7 @@ function cronometrar(
   return async (state) => {
     const iniciadoEm = Date.now();
     runEvent("agent.started", no);
-    const update = blindarFalaV2(state, blindarFormularioV2(state, blindarCredito(state, await fn(state))));
+    const update = blindarEnvioDeDocumento(state, blindarFalaV2(state, blindarFormularioV2(state, blindarCredito(state, await fn(state)))));
     const specialized = (update.fluxo as {kind?:string}|null|undefined)?.kind ?? (no === "conduzir" ? state.fluxo?.kind : undefined);
     if (specialized) { runEvent("specialist.completed", specialized, { implementation: "deterministic-flow", model: null }); }
     runEvent("agent.completed", no, { durationMs: Date.now() - iniciadoEm });
@@ -3502,6 +3554,7 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
     ...(avisoDeMidia ? { avisoDeMidia } : {}),
   });
   let replyCru: string | undefined;
+  let anexosCru: AnexoDeSaida[] | undefined;
   const result = await comRastro(() => app.invoke(
     {
       // Sem texto: o checkpoint guarda o `inbound`; os nós leem o cru de `TURNO_CRU`.
@@ -3530,6 +3583,7 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
     }
   ).then((r) => {
     replyCru = TURNO_CRU.get(inbound.messageId)?.reply;
+    anexosCru = anexosDoTurno(inbound.messageId);
     return r;
   }).finally(() => TURNO_CRU.delete(inbound.messageId)), orgId);
 
@@ -3564,7 +3618,7 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
 
   return {
     reply,
-    ...(result.anexos?.length ? { anexos: result.anexos } : {}),
+    ...((anexosCru ?? result.anexos)?.length ? { anexos: anexosCru ?? result.anexos } : {}),
     sensivel: deCredito || deFormularioV2,
     ...(deFormularioV2 && !deCredito
       ? { replyGravado: MARCADOR_DOCUMENTO_LIDO }

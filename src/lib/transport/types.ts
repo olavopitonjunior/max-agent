@@ -184,7 +184,12 @@ export interface TransportCapabilities {
 export interface TransportAdapter {
   name: ProviderName;
   capabilities: TransportCapabilities;
-  sendText(params: { to: string; body: string; quoteMessageId?: string }): Promise<SendResult>;
+  /**
+   * Teto de rede do texto deste provedor (ms). O anexo de documento reserva este tempo (mais folga) para o link de
+   * fallback, e `sendText` aceita `timeoutMs` MENOR para caber no que resta do turno (nunca maior). Ausente = 10 s.
+   */
+  textTimeoutMs?: number;
+  sendText(params: { to: string; body: string; quoteMessageId?: string; timeoutMs?: number }): Promise<SendResult>;
   /** Ausente quando `capabilities.templates` é `false`. */
   sendTemplate?(params: {
     to: string;
