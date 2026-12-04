@@ -29,8 +29,13 @@ import { REGISTRO_DE_TOOLS, capabilitiesDeOferta, ferramentasDoTurno, selecionar
  * derivar da constante deste lado acompanharia uma divergência em silêncio.
  */
 const CATALOGO_34_A_36 = ["certidao.status", "document.list", "charge.status"] as const;
-/** O que continua reservado (sem verbo, sem tool) depois do PR-O4d: nada. */
-const RESERVADAS: readonly Capability[] = [];
+/**
+ * O que está reservado (sem verbo, sem tool). Depois do PR-O4d era nada; no ramo de produção do
+ * motor (hotfix do envio de documentos, 05/12/2026) `document.read` (37) e `document.text.edit` (38)
+ * entram SÓ como nome, para a lista bater com a do CM, e ficam reservadas aqui: os casos de
+ * "inerte" abaixo valem de verdade para as duas.
+ */
+const RESERVADAS: readonly Capability[] = ["document.read", "document.text.edit"];
 
 /** `POLITICA_PADRAO` do CM, como a rota `/api/agents/profile` a emite. */
 const PADRAO_DO_CM: MaxPolicy = JSON.parse(
@@ -49,12 +54,12 @@ const corretor = {
 
 describe("capabilities reservadas do PR-O4cat (inertes)", () => {
   it("estão no catálogo, ao FIM e nesta ordem: posições 34, 35 e 36 (0-based)", () => {
-    expect(CAPABILITIES).toHaveLength(37);
-    expect(CAPABILITIES.slice(34)).toEqual([...CATALOGO_34_A_36]);
+    expect(CAPABILITIES).toHaveLength(40);
+    expect(CAPABILITIES.slice(34, 37)).toEqual([...CATALOGO_34_A_36]);
     CATALOGO_34_A_36.forEach((c, i) => expect(CAPABILITIES.indexOf(c)).toBe(34 + i));
   });
 
-  it("as 3 saíram da lista de reservadas (têm verbo e tool): não resta nenhuma", () => {
+  it("as 3 saíram da lista de reservadas (têm verbo e tool); só document.read e document.text.edit restam", () => {
     expect([...CAPABILITIES_RESERVADAS]).toEqual([...RESERVADAS]);
     expect(CAPABILITIES_RESERVADAS).not.toContain("certidao.status");
     expect(CAPABILITIES_RESERVADAS).not.toContain("document.list");
@@ -87,6 +92,17 @@ describe("capabilities reservadas do PR-O4cat (inertes)", () => {
       "document.list",
       "charge.status",
     ]);
+  });
+
+  it("document.read (37) e document.text.edit (38) estão no catálogo e são reservadas, fora do padrão e do comissionado", () => {
+    expect(CAPABILITIES[37]).toBe("document.read");
+    expect(CAPABILITIES[38]).toBe("document.text.edit");
+    for (const c of RESERVADAS) {
+      expect(PADRAO_DO_CM.brokerDefault).not.toContain(c);
+      expect(resolverPolitica({ politica: PADRAO_DO_CM, sujeito: gerente, role: "sales" })).not.toContain(c);
+      const ligadaAoComissionado: MaxPolicy = { byRole: { "*": [c] }, byRecipient: {}, brokerDefault: [c] };
+      expect(resolverPolitica({ politica: ligadaAoComissionado, sujeito: corretor, role: null })).not.toContain(c);
+    }
   });
 
   describe("nenhuma tool é oferecida por elas (não existe tool nova)", () => {

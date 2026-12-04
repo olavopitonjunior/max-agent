@@ -32,6 +32,14 @@ export const IMOBPRO_TIMEOUT_MS = 8_000;
  */
 export const IMOBPRO_PROPOSAL_SEND_TIMEOUT_MS = 30_000;
 export const IMOBPRO_TRANSCRIBE_TIMEOUT_MS = 45_000;
+/**
+ * `document.send` (envio de documento, max.md §19.5.1): o servidor monta o PDF/ZIP dentro da própria chamada
+ * e a rota do `scope-query` tem `maxDuration` 120; o teto comum de 8 s cortava o que ele ia concluir. Estouro
+ * vira `falha_na_consulta` ("não consegui agora"), nunca "sem documento".
+ * ATENÇÃO: as rotas do motor têm `maxDuration` 60 (turno), então um envio que de fato levasse 120 s seria
+ * cortado antes pelo turno; o teto aqui só deixa de ser o gargalo.
+ */
+export const IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS = 120_000;
 /** `credit.request` (M3): o servidor espera a Upestate até 20 s e responde 202 depois; +10 s de rede. */
 export const IMOBPRO_CREDIT_REQUEST_TIMEOUT_MS = 30_000;
 /**
