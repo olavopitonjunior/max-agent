@@ -28,6 +28,7 @@
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { fetchWithTimeout, META_TIMEOUT_MS, META_DOCUMENT_TIMEOUT_MS } from "./http";
+import { tetoDoPassoMs } from "./orcamento-turno";
 import { log } from "./log";
 import { assertWhatsAppPilotRecipient, whatsappPilotConfigured } from "./whatsapp-pilot";
 import { PREFIXO_OPCAO } from "./interativo";
@@ -218,6 +219,8 @@ export async function prepararDocumento(params: {
   mime: string;
   caption?: string;
   quoteMessageId?: string;
+  /** Orçamento do turno: cada passo de rede usa o menor entre o seu teto e o que resta até este instante. */
+  prazoFinalMs?: number;
 }): Promise<DocumentoPreparado | DocumentoFallback> {
   assertWhatsAppPilotRecipient(params.to);
   const fallback = (motivo: string): DocumentoFallback => {
@@ -227,6 +230,8 @@ export async function prepararDocumento(params: {
   const url = urlDeDocumentoPermitida(params.url);
   if (!url) return fallback("url_recusada");
 
+  const tetoDownload = tetoDoPassoMs(META_DOCUMENT_TIMEOUT_MS, params.prazoFinalMs);
+  if (tetoDownload === null) return fallback("sem_tempo");
   const teto = limiteDeAnexoBytes();
   let dados: Uint8Array<ArrayBuffer> | null;
   try {
@@ -235,7 +240,7 @@ export async function prepararDocumento(params: {
       // Sem credencial nenhuma (o link já é a credencial) e sem seguir redirect: um 3xx para um host interno
       // viraria o motor um proxy. `redirect: "error"` faz o fetch lançar em vez de seguir.
       { method: "GET", redirect: "error", headers: {} },
-      META_DOCUMENT_TIMEOUT_MS
+      tetoDownload
     );
     if (!down.ok || down.redirected) {
       await down.body?.cancel().catch(() => {});
@@ -254,6 +259,9 @@ export async function prepararDocumento(params: {
   if (!dados) return fallback("tamanho");
   if (dados.byteLength === 0) return fallback("vazio");
 
+  // O download pode ter consumido o orçamento: sem tempo para o upload, o link sai (nada foi entregue ainda).
+  const tetoUpload = tetoDoPassoMs(META_DOCUMENT_TIMEOUT_MS, params.prazoFinalMs);
+  if (tetoUpload === null) return fallback("sem_tempo");
   const nome = nomeDeArquivoSeguro(params.filename);
   const form = new FormData();
   form.append("messaging_product", "whatsapp");
@@ -262,13 +270,14 @@ export async function prepararDocumento(params: {
   const up = await graph<{ id?: string }>(
     `/${env("META_PHONE_NUMBER_ID")}/media`,
     { method: "POST", body: form },
-    { multipart: true, timeoutMs: META_DOCUMENT_TIMEOUT_MS }
+    { multipart: true, timeoutMs: tetoUpload }
   );
   if (typeof up.id !== "string" || !up.id) throw new Error("meta_upload_sem_id");
   return {
     to: params.to,
     mediaId: up.id,
     filename: nome,
+    ...(params.prazoFinalMs !== undefined ? { prazoFinalMs: params.prazoFinalMs } : {}),
     ...(params.caption ? { caption: params.caption } : {}),
     ...(params.quoteMessageId ? { quoteMessageId: params.quoteMessageId } : {}),
   };
@@ -277,17 +286,25 @@ export async function prepararDocumento(params: {
 /** ENTREGA o documento preparado: só o `POST /messages`. É o passo que roda DENTRO do cinto de transporte. */
 export async function enviarDocumentoPreparado(p: DocumentoPreparado): Promise<SendResult> {
   assertWhatsAppPilotRecipient(p.to);
-  const res = await graph<MetaSendResponse>(`/${env("META_PHONE_NUMBER_ID")}/messages`, {
-    method: "POST",
-    body: JSON.stringify({
-      messaging_product: "whatsapp",
-      recipient_type: "individual",
-      to: p.to,
-      type: "document",
-      document: { id: p.mediaId, filename: p.filename, ...(p.caption ? { caption: p.caption.slice(0, 1024) } : {}) },
-      ...(p.quoteMessageId ? { context: { message_id: p.quoteMessageId } } : {}),
-    }),
-  });
+  if (!p.mediaId) throw new Error("meta_documento_sem_media");
+  // Sem prazo (fora do loop de anexos) o teto é o de sempre; com prazo, o que resta. Sem tempo, não chama: o link sai.
+  const teto = tetoDoPassoMs(META_TIMEOUT_MS, p.prazoFinalMs);
+  if (teto === null) throw new Error("meta_documento_sem_tempo");
+  const res = await graph<MetaSendResponse>(
+    `/${env("META_PHONE_NUMBER_ID")}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: p.to,
+        type: "document",
+        document: { id: p.mediaId, filename: p.filename, ...(p.caption ? { caption: p.caption.slice(0, 1024) } : {}) },
+        ...(p.quoteMessageId ? { context: { message_id: p.quoteMessageId } } : {}),
+      }),
+    },
+    p.prazoFinalMs === undefined ? undefined : { timeoutMs: teto }
+  );
   return { messageId: res.messages?.[0]?.id ?? null };
 }
 
