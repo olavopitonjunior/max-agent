@@ -280,3 +280,99 @@ describe("sendDocument — teto de bytes no download", () => {
     expect(falou("/media")).toHaveLength(0);
   });
 });
+
+describe("sendDocument — o cinto envolve SÓ o envio da mensagem", () => {
+  /** Um cinto sintético que registra, na mesma linha do tempo do `fetch`, quando foi entrado e fechado. */
+  function comCinto(eventos: string[]) {
+    return async <T>(enviar: () => Promise<T>): Promise<T> => {
+      eventos.push("cinto:entra");
+      try {
+        return await enviar();
+      } finally {
+        eventos.push("cinto:sai");
+      }
+    };
+  }
+
+  it("(a) baixa e sobe ANTES de entrar no cinto; a mensagem é a única chamada de rede dentro dele", async () => {
+    const eventos: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url.startsWith(BASE)) { eventos.push("rede:download"); return new Response(PDF, { headers: { "content-length": String(PDF.length) } }); }
+      if (url.endsWith("/media")) { eventos.push("rede:upload"); return Response.json({ id: "MEDIA1" }); }
+      if (url.endsWith("/messages")) { eventos.push("rede:mensagem"); return Response.json({ messages: [{ id: "wamid.DOC" }] }); }
+      throw new Error(`fetch inesperado: ${url}`);
+    }));
+
+    await expect(sendDocument(params(), comCinto(eventos))).resolves.toEqual({ messageId: "wamid.DOC" });
+
+    expect(eventos).toEqual(["rede:download", "rede:upload", "cinto:entra", "rede:mensagem", "cinto:sai"]);
+  });
+
+  it("(b) falha ao PREPARAR (URL recusada, 410, upload 4xx, upload sem id) devolve fallback e NUNCA entra no cinto", async () => {
+    const eventos: string[] = [];
+    const cinto = comCinto(eventos);
+
+    await expect(sendDocument(params({ url: "http://evil.example/api/public/max-documento/x" }), cinto)).resolves.toEqual({ fallback: "link" });
+
+    stubFetch({ download: () => new Response("gone", { status: 410 }) });
+    await expect(sendDocument(params(), cinto)).resolves.toEqual({ fallback: "link" });
+
+    stubFetch({ upload: () => Response.json({ error: { code: 100, message: "x" } }, { status: 400 }) });
+    await expect(sendDocument(params(), cinto)).resolves.toEqual({ fallback: "link" });
+
+    stubFetch({ upload: () => Response.json({}) });
+    await expect(sendDocument(params(), cinto)).resolves.toEqual({ fallback: "link" });
+
+    expect(eventos).toEqual([]);
+  });
+
+  it("os portões (kill switch, janela) valem antes de qualquer I/O e sem cinto", async () => {
+    const eventos: string[] = [];
+    vi.stubEnv("MAX_OUTBOUND_KILL", "true");
+    await expect(sendDocument(params(), comCinto(eventos))).resolves.toEqual({ fallback: "link" });
+    vi.stubEnv("MAX_OUTBOUND_KILL", "");
+    janelaDeAnexoAberta.mockResolvedValue(false);
+    await expect(sendDocument(params(), comCinto(eventos))).resolves.toEqual({ fallback: "link" });
+    expect(eventos).toEqual([]);
+    expect(chamadas).toEqual([]);
+  });
+
+  it("(c) o cinto recusa (control_conflict) depois do upload: nada é enviado e o erro PROPAGA (não vira fallback)", async () => {
+    const recusa = async <T>(_enviar: () => Promise<T>): Promise<T> => {
+      throw new Error("control_conflict");
+    };
+    await expect(sendDocument(params(), recusa)).rejects.toThrow("control_conflict");
+    expect(falou("/media")).toHaveLength(1);
+    expect(falou("/messages")).toHaveLength(0);
+  });
+
+  it("erro da Meta na mensagem, dentro do cinto, vira o RESULTADO (fallback) e o cinto fecha sem lançar", async () => {
+    stubFetch({ mensagem: () => Response.json({ error: { code: 131047, message: "x" } }, { status: 400 }) });
+    const eventos: string[] = [];
+    await expect(sendDocument(params(), comCinto(eventos))).resolves.toEqual({ fallback: "link" });
+    expect(eventos).toEqual(["cinto:entra", "cinto:sai"]);
+  });
+});
+
+describe("sendDocument — instante da mensagem inválido cai no banco", () => {
+  it.each([Number.NaN, Number.POSITIVE_INFINITY])("inboundAtMs=%s: consulta conversation_window (não vale 'aberta')", async (ts) => {
+    await expect(sendDocument(params({ inboundAtMs: ts }))).resolves.toEqual({ messageId: "wamid.DOC" });
+    expect(janelaDeAnexoAberta).toHaveBeenCalledWith(TO);
+  });
+
+  it("inboundAtMs=NaN e o banco sem registro (fechada): fallback, sem rede", async () => {
+    janelaDeAnexoAberta.mockResolvedValue(false);
+    await expect(sendDocument(params({ inboundAtMs: Number.NaN }))).resolves.toEqual({ fallback: "link" });
+    expect(chamadas).toEqual([]);
+  });
+
+  it("janelaDeAnexoAbertaPorInstante: NaN e <= 0 contam como fechada; null/undefined (recém-chegada), aberta", async () => {
+    const { janelaDeAnexoAbertaPorInstante } = await import("../transport/documento");
+    expect(janelaDeAnexoAbertaPorInstante(Number.NaN)).toBe(false);
+    expect(janelaDeAnexoAbertaPorInstante(0)).toBe(false);
+    expect(janelaDeAnexoAbertaPorInstante(null)).toBe(true);
+    expect(janelaDeAnexoAbertaPorInstante(undefined)).toBe(true);
+    expect(janelaDeAnexoAbertaPorInstante(Date.now() - 1000)).toBe(true);
+  });
+});

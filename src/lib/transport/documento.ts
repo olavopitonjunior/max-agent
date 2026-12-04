@@ -38,9 +38,13 @@ export function nomeDeArquivoSeguro(v: string): string {
  */
 export const JANELA_DE_ANEXO_MS = 23 * 60 * 60 * 1000;
 
-/** `true` = aberta. `inboundAtMs` ausente/inválido = a resposta é a uma mensagem recém-chegada. */
+/**
+ * `true` = aberta. `inboundAtMs` AUSENTE (null/undefined) = a resposta é a uma mensagem recém-chegada. Um número
+ * que não é instante (NaN, infinito, <= 0) NÃO é "ausente": conta como fechada, nunca como aberta por engano.
+ */
 export function janelaDeAnexoAbertaPorInstante(inboundAtMs: number | null | undefined, agora = Date.now()): boolean {
-  if (typeof inboundAtMs !== "number" || !Number.isFinite(inboundAtMs) || inboundAtMs <= 0) return true;
+  if (inboundAtMs === null || inboundAtMs === undefined) return true;
+  if (typeof inboundAtMs !== "number" || !Number.isFinite(inboundAtMs) || inboundAtMs <= 0) return false;
   return agora - inboundAtMs < JANELA_DE_ANEXO_MS;
 }
 

@@ -12,7 +12,8 @@ export const metaAdapter: TransportAdapter = {
   sendTemplate: (params) => meta.sendTemplate(params),
   sendInteractive: (params) => meta.sendInteractive(params),
   sendReaction: (params) => meta.sendReaction(params),
-  sendDocument: (params) => meta.sendDocument(params),
+  prepareDocument: (params) => meta.prepararDocumento(params),
+  sendPreparedDocument: (prepared) => meta.enviarDocumentoPreparado(prepared),
   markReadTyping: (messageId) => meta.markReadTyping(messageId),
   connectionStatus: () => meta.connectionStatus(),
   // Sem `opts` chama com UM argumento (os mocks e os chamadores antigos veem a chamada de sempre).

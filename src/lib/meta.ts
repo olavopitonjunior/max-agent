@@ -35,6 +35,7 @@ import { classificarMeta, MetaHttpError } from "./transport/erro";
 import { limiteDeAnexoBytes, lerCorpoAteOTeto, nomeDeArquivoSeguro, urlDeDocumentoPermitida } from "./transport/documento";
 import type {
   DocumentoFallback,
+  DocumentoPreparado,
   BotaoEnviado,
   ConnectionState,
   InboundKind,
@@ -195,26 +196,29 @@ export async function sendInteractive(params: {
 }
 
 /**
- * Anexa um documento à conversa: (1) baixa o arquivo do link assinado do CM, (2) sobe em `POST /{pnid}/media`
- * (multipart) e (3) manda a mensagem `type:"document"` com o id devolvido.
+ * PREPARA o anexo, sem entregar nada à pessoa: (1) valida a URL, (2) baixa o arquivo do link assinado do CM e
+ * (3) sobe em `POST /{pnid}/media` (multipart). Devolve o id de mídia para `enviarDocumentoPreparado`.
+ *
+ * Roda FORA do cinto de transporte (`withTransportFence` segura uma conexão do pool e trava de privacidade por
+ * toda a duração): download e upload levam segundos e não entregam nada, então não precisam dele.
  *
  * O link é credencial de 10 minutos e a URL vem de uma resposta de rede: ANTES de qualquer download passa por
  * `urlDeDocumentoPermitida` (https, sem credencial/porta, host da lista, caminho do download) e o `fetch` NÃO
  * segue redirect. O corpo é lido em pedaços com teto (`MAX_DOCUMENTO_ENVIO_MAX_BYTES`), contando os bytes, para o
  * excedente nunca ser materializado.
  *
- * Devolve `{ fallback: "link" }` quando NADA foi enviado e o anexo não vai sair (URL recusada, redirect, erro do
- * CM, arquivo grande demais ou vazio). Lança `MetaHttpError`/`Error` quando a Meta recusa ou a rede falha no
- * upload/mensagem; quem chama também cai no link. Nenhum log ou erro leva o token, o link ou o corpo.
+ * Devolve `{ fallback: "link" }` quando o anexo não vai sair (URL recusada, redirect, erro do CM, arquivo grande
+ * demais ou vazio). Lança `MetaHttpError`/`Error` quando a Meta recusa o upload; quem chama também cai no link.
+ * Nenhum log ou erro leva o token, o link ou o corpo.
  */
-export async function sendDocument(params: {
+export async function prepararDocumento(params: {
   to: string;
   url: string;
   filename: string;
   mime: string;
   caption?: string;
   quoteMessageId?: string;
-}): Promise<SendResult | DocumentoFallback> {
+}): Promise<DocumentoPreparado | DocumentoFallback> {
   assertWhatsAppPilotRecipient(params.to);
   const fallback = (motivo: string): DocumentoFallback => {
     log.warn("meta.documento_fallback", { motivo });
@@ -261,19 +265,43 @@ export async function sendDocument(params: {
     { multipart: true, timeoutMs: META_DOCUMENT_TIMEOUT_MS }
   );
   if (typeof up.id !== "string" || !up.id) throw new Error("meta_upload_sem_id");
+  return {
+    to: params.to,
+    mediaId: up.id,
+    filename: nome,
+    ...(params.caption ? { caption: params.caption } : {}),
+    ...(params.quoteMessageId ? { quoteMessageId: params.quoteMessageId } : {}),
+  };
+}
 
+/** ENTREGA o documento preparado: só o `POST /messages`. É o passo que roda DENTRO do cinto de transporte. */
+export async function enviarDocumentoPreparado(p: DocumentoPreparado): Promise<SendResult> {
+  assertWhatsAppPilotRecipient(p.to);
   const res = await graph<MetaSendResponse>(`/${env("META_PHONE_NUMBER_ID")}/messages`, {
     method: "POST",
     body: JSON.stringify({
       messaging_product: "whatsapp",
       recipient_type: "individual",
-      to: params.to,
+      to: p.to,
       type: "document",
-      document: { id: up.id, filename: nome, ...(params.caption ? { caption: params.caption.slice(0, 1024) } : {}) },
-      ...(params.quoteMessageId ? { context: { message_id: params.quoteMessageId } } : {}),
+      document: { id: p.mediaId, filename: p.filename, ...(p.caption ? { caption: p.caption.slice(0, 1024) } : {}) },
+      ...(p.quoteMessageId ? { context: { message_id: p.quoteMessageId } } : {}),
     }),
   });
   return { messageId: res.messages?.[0]?.id ?? null };
+}
+
+/** Prepara e entrega de uma vez (sem cinto). O fluxo do motor usa os dois passos em separado (`transport/index.ts`). */
+export async function sendDocument(params: {
+  to: string;
+  url: string;
+  filename: string;
+  mime: string;
+  caption?: string;
+  quoteMessageId?: string;
+}): Promise<SendResult | DocumentoFallback> {
+  const p = await prepararDocumento(params);
+  return "fallback" in p ? p : enviarDocumentoPreparado(p);
 }
 
 /**
