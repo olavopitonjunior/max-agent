@@ -129,6 +129,11 @@ export interface SendResult {
   messageId: string | null;
 }
 
+/** O anexo não saiu e NADA foi entregue por ele: quem chama manda o link assinado em texto. */
+export interface DocumentoFallback {
+  fallback: "link";
+}
+
 export type ProviderName = "meta" | "newton-bridge" | "log";
 
 /**
@@ -148,6 +153,11 @@ export interface TransportCapabilities {
   interactive: boolean;
   /** Reação com emoji a uma mensagem recebida (Meta). Sem isso, `sendReaction` devolve `false`. */
   reactions: boolean;
+  /**
+   * Anexar um ARQUIVO à conversa (`enviar_documento`, PR4). Só a Meta (upload em `/media` + mensagem `document`).
+   * Sem isto, `sendDocument` devolve `{ fallback: "link" }` e o envio sai como link no texto.
+   */
+  documents: boolean;
 }
 
 export interface TransportAdapter {
@@ -168,6 +178,20 @@ export interface TransportAdapter {
   sendInteractive?(params: { to: string; interativo: Interativo | InterativoFlow; quoteMessageId?: string }): Promise<SendResult>;
   /** Ausente quando `capabilities.reactions` é `false`. Lança em erro do provedor. */
   sendReaction?(params: { to: string; messageId: string; emoji: string }): Promise<SendResult>;
+  /**
+   * Baixa o arquivo de `url` (já assinado pelo CM, nunca segue redirect, com teto de bytes) e o anexa à conversa
+   * como documento. Ausente quando `capabilities.documents` é `false`. Devolve `{ fallback: "link" }` quando o
+   * arquivo não pôde ser anexado ANTES de qualquer envio (URL recusada, grande demais); lança em erro do provedor
+   * (quem chama, `transport/index.ts::sendDocument`, converte em fallback).
+   */
+  sendDocument?(params: {
+    to: string;
+    url: string;
+    filename: string;
+    mime: string;
+    caption?: string;
+    quoteMessageId?: string;
+  }): Promise<SendResult | DocumentoFallback>;
   /**
    * Marca a mensagem recebida como lida e mostra "digitando…". Ausente quando
    * `capabilities.typing` é `false`. Nunca lança; `false` = não foi.

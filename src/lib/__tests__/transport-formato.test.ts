@@ -9,7 +9,7 @@ const enviado = vi.hoisted(() => ({ corpos: [] as string[], interativos: [] as s
 vi.mock("../transport/adapters/log", () => ({
   logAdapter: {
     name: "log",
-    capabilities: { templates: false, window24h: false, media: false, groups: false, status: false, typing: false, interactive: true, reactions: false },
+    capabilities: { templates: false, window24h: false, media: false, groups: false, status: false, typing: false, interactive: true, reactions: false, documents: false },
     async sendText({ body }: { body: string }) {
       enviado.corpos.push(body);
       return { messageId: "log-1" };

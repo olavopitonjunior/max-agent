@@ -27,12 +27,14 @@
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { fetchWithTimeout, META_TIMEOUT_MS } from "./http";
+import { fetchWithTimeout, META_TIMEOUT_MS, META_DOCUMENT_TIMEOUT_MS } from "./http";
 import { log } from "./log";
 import { assertWhatsAppPilotRecipient, whatsappPilotConfigured } from "./whatsapp-pilot";
 import { PREFIXO_OPCAO } from "./interativo";
 import { classificarMeta, MetaHttpError } from "./transport/erro";
+import { limiteDeAnexoBytes, lerCorpoAteOTeto, nomeDeArquivoSeguro, urlDeDocumentoPermitida } from "./transport/documento";
 import type {
+  DocumentoFallback,
   BotaoEnviado,
   ConnectionState,
   InboundKind,
@@ -42,6 +44,7 @@ import type {
   MidiaBaixada,
   MidiaGrandeDemais,
   OpcoesDeDownload,
+  SendResult,
   StatusCallback,
 } from "./transport/types";
 
@@ -70,11 +73,21 @@ function authHeaders(): Record<string, string> {
   };
 }
 
-async function graph<T>(path: string, init: RequestInit): Promise<T> {
+async function graph<T>(
+  path: string,
+  init: RequestInit,
+  /**
+   * `multipart`: o corpo é um `FormData` e o `Content-Type` JSON de `authHeaders()` SAI — quem o define é o
+   * `fetch`, com o `boundary`. `timeoutMs`: o upload de um arquivo passa dos 10 s das chamadas de mensagem.
+   */
+  opts: { multipart?: boolean; timeoutMs?: number } = {}
+): Promise<T> {
+  const base = authHeaders();
+  if (opts.multipart) delete base["Content-Type"];
   const res = await fetchWithTimeout(
     `${graphBase()}${path}`,
-    { ...init, headers: { ...authHeaders(), ...(init.headers ?? {}) } },
-    META_TIMEOUT_MS
+    { ...init, headers: { ...base, ...(init.headers ?? {}) } },
+    opts.timeoutMs ?? META_TIMEOUT_MS
   );
   if (!res.ok) {
     const corpo = await res.text().catch(() => "");
@@ -175,6 +188,88 @@ export async function sendInteractive(params: {
       interactive: i.tipo === "botoes" && i.imagemUrl
         ? { ...interactive, header: { type: "image", image: { link: i.imagemUrl } } }
         : interactive,
+      ...(params.quoteMessageId ? { context: { message_id: params.quoteMessageId } } : {}),
+    }),
+  });
+  return { messageId: res.messages?.[0]?.id ?? null };
+}
+
+/**
+ * Anexa um documento à conversa: (1) baixa o arquivo do link assinado do CM, (2) sobe em `POST /{pnid}/media`
+ * (multipart) e (3) manda a mensagem `type:"document"` com o id devolvido.
+ *
+ * O link é credencial de 10 minutos e a URL vem de uma resposta de rede: ANTES de qualquer download passa por
+ * `urlDeDocumentoPermitida` (https, sem credencial/porta, host da lista, caminho do download) e o `fetch` NÃO
+ * segue redirect. O corpo é lido em pedaços com teto (`MAX_DOCUMENTO_ENVIO_MAX_BYTES`), contando os bytes, para o
+ * excedente nunca ser materializado.
+ *
+ * Devolve `{ fallback: "link" }` quando NADA foi enviado e o anexo não vai sair (URL recusada, redirect, erro do
+ * CM, arquivo grande demais ou vazio). Lança `MetaHttpError`/`Error` quando a Meta recusa ou a rede falha no
+ * upload/mensagem; quem chama também cai no link. Nenhum log ou erro leva o token, o link ou o corpo.
+ */
+export async function sendDocument(params: {
+  to: string;
+  url: string;
+  filename: string;
+  mime: string;
+  caption?: string;
+  quoteMessageId?: string;
+}): Promise<SendResult | DocumentoFallback> {
+  assertWhatsAppPilotRecipient(params.to);
+  const fallback = (motivo: string): DocumentoFallback => {
+    log.warn("meta.documento_fallback", { motivo });
+    return { fallback: "link" };
+  };
+  const url = urlDeDocumentoPermitida(params.url);
+  if (!url) return fallback("url_recusada");
+
+  const teto = limiteDeAnexoBytes();
+  let dados: Uint8Array<ArrayBuffer> | null;
+  try {
+    const down = await fetchWithTimeout(
+      url.href,
+      // Sem credencial nenhuma (o link já é a credencial) e sem seguir redirect: um 3xx para um host interno
+      // viraria o motor um proxy. `redirect: "error"` faz o fetch lançar em vez de seguir.
+      { method: "GET", redirect: "error", headers: {} },
+      META_DOCUMENT_TIMEOUT_MS
+    );
+    if (!down.ok || down.redirected) {
+      await down.body?.cancel().catch(() => {});
+      return fallback(`download_http_${down.status}`);
+    }
+    const declarado = Number(down.headers.get("content-length"));
+    if (Number.isFinite(declarado) && declarado > teto) {
+      await down.body?.cancel().catch(() => {});
+      return fallback("tamanho");
+    }
+    dados = await lerCorpoAteOTeto(down, teto);
+  } catch (err) {
+    // Só o nome do erro: a mensagem do fetch/timeout carrega host e caminho (o token do link).
+    return fallback(`download_${err instanceof Error ? err.name : "erro"}`);
+  }
+  if (!dados) return fallback("tamanho");
+  if (dados.byteLength === 0) return fallback("vazio");
+
+  const nome = nomeDeArquivoSeguro(params.filename);
+  const form = new FormData();
+  form.append("messaging_product", "whatsapp");
+  form.append("type", params.mime);
+  form.append("file", new Blob([dados], { type: params.mime }), nome);
+  const up = await graph<{ id?: string }>(
+    `/${env("META_PHONE_NUMBER_ID")}/media`,
+    { method: "POST", body: form },
+    { multipart: true, timeoutMs: META_DOCUMENT_TIMEOUT_MS }
+  );
+  if (typeof up.id !== "string" || !up.id) throw new Error("meta_upload_sem_id");
+
+  const res = await graph<MetaSendResponse>(`/${env("META_PHONE_NUMBER_ID")}/messages`, {
+    method: "POST",
+    body: JSON.stringify({
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: params.to,
+      type: "document",
+      document: { id: up.id, filename: nome, ...(params.caption ? { caption: params.caption.slice(0, 1024) } : {}) },
       ...(params.quoteMessageId ? { context: { message_id: params.quoteMessageId } } : {}),
     }),
   });

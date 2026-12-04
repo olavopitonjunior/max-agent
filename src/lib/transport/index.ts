@@ -21,10 +21,12 @@ import { assertWhatsAppPilotRecipient, whatsappPilotAllows, whatsappPilotConfigu
 import { logAdapter } from "./adapters/log";
 import { metaAdapter } from "./adapters/meta";
 import { NEWTON_SYNTHETIC_PREFIX, newtonBridgeAdapter } from "./adapters/newton-bridge";
+import { janelaDeAnexoAbertaPorInstante } from "./documento";
 import { MetaHttpError, classificarMeta, falhaDaMensagemMeta } from "./erro";
 import type {
   BotaoEnviado,
   ConnectionState,
+  DocumentoFallback,
   DownloadMediaFn,
   Interativo,
   InterativoFlow,
@@ -38,6 +40,7 @@ import type {
 export type {
   BotaoEnviado,
   ConnectionState,
+  DocumentoFallback,
   InboundKind,
   InboundMessage,
   Interativo,
@@ -215,6 +218,57 @@ export async function sendReaction(params: { to: string; messageId: string; emoj
   } catch (err) {
     log.warn("transport.reacao_falhou", { motivo: err instanceof Error ? err.name : "erro" });
     return false;
+  }
+}
+
+/**
+ * Anexa um arquivo (o link assinado do CM em `url`) à conversa. `{ fallback: "link" }` = NADA foi anexado e quem
+ * chama manda o link em texto; é o desfecho de: kill switch, playground, provedor sem `documents`, janela de
+ * 24 h fechada, URL recusada ou arquivo grande demais (decididos em `adapter.sendDocument`), e erro da Meta
+ * (4xx, 5xx, rede). O cinto é o do `sendText`: o destinatário que o piloto não libera LANÇA aqui como lá, e o
+ * `MAX_OUTBOUND_KILL`/playground nunca chegam à rede.
+ *
+ * Janela: ver `JANELA_DE_ANEXO_MS`. Com `inboundAtMs` (o instante da mensagem recebida que a linha da fila
+ * guarda), vale ele; sem, `conversation_window` (23 h).
+ */
+export async function sendDocument(params: {
+  to: string;
+  url: string;
+  filename: string;
+  mime: string;
+  caption?: string;
+  quoteMessageId?: string;
+  /** Instante da mensagem da PESSOA que originou esta resposta (ms). Não vai ao provedor. */
+  inboundAtMs?: number | null;
+}): Promise<SendResult | DocumentoFallback> {
+  const fallback: DocumentoFallback = { fallback: "link" };
+  if (process.env.MAX_OUTBOUND_KILL === "true") return fallback;
+  if (currentExecution() && currentExecution()!.context.mode !== "live") return fallback;
+  assertWhatsAppPilotRecipient(params.to);
+  const { inboundAtMs, ...envio } = params;
+  let a: TransportAdapter;
+  try {
+    a = adapter();
+  } catch {
+    return fallback;
+  }
+  if (!a.capabilities.documents || !a.sendDocument) return fallback;
+  if (a.capabilities.window24h) {
+    const aberta =
+      typeof inboundAtMs === "number"
+        ? janelaDeAnexoAbertaPorInstante(inboundAtMs)
+        : await import("../janela24h").then((m) => m.janelaDeAnexoAberta(envio.to)).catch(() => false);
+    if (!aberta) return fallback;
+  }
+  try {
+    return await a.sendDocument(envio);
+  } catch (err) {
+    // Só o tipo e o status: a mensagem do erro pode carregar o corpo da Meta ou o caminho do link.
+    log.warn("transport.documento_falhou", {
+      motivo: err instanceof Error ? err.name : "erro",
+      ...(err instanceof MetaHttpError ? { status: err.status, code: err.code } : {}),
+    });
+    return fallback;
   }
 }
 

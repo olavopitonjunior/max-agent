@@ -230,6 +230,7 @@ describe("adapter pelo perfil", () => {
       typing: true,
       interactive: true,
       reactions: true,
+      documents: true,
     });
   });
 

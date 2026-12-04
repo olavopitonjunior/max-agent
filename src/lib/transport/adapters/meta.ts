@@ -7,11 +7,12 @@ import type { DownloadMediaFn, OpcoesDeDownload, TransportAdapter } from "../typ
  */
 export const metaAdapter: TransportAdapter = {
   name: "meta",
-  capabilities: { templates: true, window24h: true, media: true, groups: false, status: true, typing: true, interactive: true, reactions: true },
+  capabilities: { templates: true, window24h: true, media: true, groups: false, status: true, typing: true, interactive: true, reactions: true, documents: true },
   sendText: (params) => meta.sendText(params),
   sendTemplate: (params) => meta.sendTemplate(params),
   sendInteractive: (params) => meta.sendInteractive(params),
   sendReaction: (params) => meta.sendReaction(params),
+  sendDocument: (params) => meta.sendDocument(params),
   markReadTyping: (messageId) => meta.markReadTyping(messageId),
   connectionStatus: () => meta.connectionStatus(),
   // Sem `opts` chama com UM argumento (os mocks e os chamadores antigos veem a chamada de sempre).

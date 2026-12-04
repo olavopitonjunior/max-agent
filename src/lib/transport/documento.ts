@@ -1,0 +1,149 @@
+import { isIP } from "node:net";
+import { imobproBase } from "../http";
+
+/**
+ * Peças do ANEXO de documento (`enviar_documento`, PR4) que o transporte e o grafo compartilham.
+ * Vivem aqui, e não em `graph/documentos.ts`, para a camada `lib` não importar do grafo (o grafo já importa
+ * daqui, e `documentos.ts` reexporta o que os testes e o despachante sempre leram de lá).
+ */
+
+/** O teto de um anexo por este canal: 25 MB, ou `MAX_DOCUMENTO_ENVIO_MAX_BYTES` (inteiro positivo), lido a cada chamada. */
+export const LIMITE_PADRAO_DE_ANEXO_BYTES = 25 * 1024 * 1024;
+export function limiteDeAnexoBytes(): number {
+  const n = Number(process.env.MAX_DOCUMENTO_ENVIO_MAX_BYTES);
+  return Number.isSafeInteger(n) && n > 0 ? n : LIMITE_PADRAO_DE_ANEXO_BYTES;
+}
+
+/**
+ * Nome de arquivo vindo do servidor (digitado por terceiros) -> nome seguro para o anexo e para a linha de WhatsApp:
+ * sem controle/bidi/quebra de linha (viram espaço), só o ÚLTIMO trecho depois de `/` ou `\\` (nunca `../`), sem ponto
+ * à frente nem `..`, até 120 caracteres. Vazio vira `documento`. Mantém `_` (é o nome que a pessoa vai salvar).
+ */
+export function nomeDeArquivoSeguro(v: string): string {
+  const semControle = v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ");
+  const ultimo = semControle.split(/[\\/]+/).map((t) => t.trim()).filter(Boolean).pop() ?? "";
+  const nome = ultimo.replace(/\.{2,}/g, ".").replace(/\s+/g, " ").replace(/^[.\s]+/, "").slice(0, 120).trim();
+  return nome || "documento";
+}
+
+/**
+ * A JANELA DE 24 h DA META, para anexar. A Cloud API só aceita mensagem livre (e documento é livre) até 24 h
+ * depois da última mensagem da PESSOA. Regra deste motor: anexo só com a janela aberta com 1 h de folga (23 h),
+ * porque o upload e o envio levam segundos e uma janela que fecha no meio vira erro 131047 depois do 200.
+ *
+ *  - Resposta a uma mensagem que acabou de chegar: a janela está aberta por definição (quem escreveu agora).
+ *  - Linha da fila processada tarde (retentativa, represamento): vale o instante da mensagem recebida que a
+ *    própria linha guarda (`timestamp_ms`); mais velha que 23 h = fechada.
+ *  - Sem o instante: quem chama consulta `conversation_window` (`janelaDeAnexoAberta` em `janela24h.ts`).
+ */
+export const JANELA_DE_ANEXO_MS = 23 * 60 * 60 * 1000;
+
+/** `true` = aberta. `inboundAtMs` ausente/inválido = a resposta é a uma mensagem recém-chegada. */
+export function janelaDeAnexoAbertaPorInstante(inboundAtMs: number | null | undefined, agora = Date.now()): boolean {
+  if (typeof inboundAtMs !== "number" || !Number.isFinite(inboundAtMs) || inboundAtMs <= 0) return true;
+  return agora - inboundAtMs < JANELA_DE_ANEXO_MS;
+}
+
+// ─── O link do arquivo (SSRF) ───────────────────────────────────────────────
+
+/** O download assinado do CM mora só aqui. */
+export const PREFIXO_DO_DOWNLOAD = "/api/public/max-documento/";
+
+function hostLimpo(h: string): string {
+  return h.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+}
+
+/** Host que NUNCA é destino de download do motor, esteja ou não na lista: loopback, IP literal e nomes internos. */
+function hostInterno(host: string): boolean {
+  if (!host) return true;
+  if (isIP(host) !== 0) return true;
+  return host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal");
+}
+
+/** `host` ou URL de uma entrada de `MAX_DOCUMENTO_ORIGENS` -> host limpo ("" se não der). */
+function hostDaEntrada(entrada: string): string {
+  const e = entrada.trim();
+  if (!e) return "";
+  if (e.includes("://")) {
+    try {
+      return hostLimpo(new URL(e).hostname);
+    } catch {
+      return "";
+    }
+  }
+  return hostLimpo(e);
+}
+
+/**
+ * Os hosts de onde o motor aceita baixar um documento: o da base que ele já usa para chamar o CM
+ * (`CONTRACTMAKER_API_URL`) e os de `MAX_DOCUMENTO_ORIGENS` (lista separada por vírgula, para o subdomínio de
+ * rede ou o staging que o CM usa ao montar o link). Lidos a cada chamada.
+ */
+export function origensDeDocumento(): Set<string> {
+  const hosts = new Set<string>();
+  const base = hostDaEntrada(imobproBase());
+  if (base) hosts.add(base);
+  for (const e of (process.env.MAX_DOCUMENTO_ORIGENS ?? "").split(",")) {
+    const h = hostDaEntrada(e);
+    if (h) hosts.add(h);
+  }
+  return hosts;
+}
+
+/**
+ * Antes de QUALQUER download do lado do servidor: a URL do anexo vem de uma resposta de rede e o motor a busca
+ * com a própria rede. Só passa `https`, sem credencial, sem porta, sem query nem fragmento, com host da lista
+ * (`origensDeDocumento`, e nunca loopback/IP/nome interno) e caminho `/api/public/max-documento/...` sem
+ * `.`/`%2e`/`%2f` disfarçados. `null` = recusada (quem chama devolve o fallback e NÃO busca).
+ */
+export function urlDeDocumentoPermitida(bruta: unknown): URL | null {
+  if (typeof bruta !== "string" || bruta.length > 2048) return null;
+  let url: URL;
+  try {
+    url = new URL(bruta);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:") return null;
+  if (url.username || url.password || url.port) return null;
+  if (url.search || url.hash) return null;
+  const host = hostLimpo(url.hostname);
+  if (hostInterno(host)) return null;
+  if (!origensDeDocumento().has(host)) return null;
+  if (!url.pathname.startsWith(PREFIXO_DO_DOWNLOAD) || url.pathname.length === PREFIXO_DO_DOWNLOAD.length) return null;
+  if (/%2e|%2f|%5c|\/\.{1,2}(\/|$)/i.test(url.pathname)) return null;
+  return url;
+}
+
+// ─── Leitura com teto ───────────────────────────────────────────────────────
+
+/**
+ * Lê o corpo em pedaços, contando os bytes, e desiste ao passar do `teto` SEM materializar o excedente (o
+ * `Content-Length` pode mentir ou faltar). `null` = passou do teto (o corpo é cancelado).
+ */
+export async function lerCorpoAteOTeto(res: Response, teto: number): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (!res.body) {
+    const data = new Uint8Array(await res.arrayBuffer());
+    return data.byteLength > teto ? null : data;
+  }
+  const reader = res.body.getReader();
+  const partes: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > teto) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    partes.push(value);
+  }
+  const data = new Uint8Array(total);
+  let ate = 0;
+  for (const p of partes) {
+    data.set(p, ate);
+    ate += p.byteLength;
+  }
+  return data;
+}
