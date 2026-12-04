@@ -273,6 +273,10 @@ describe("\"manda o contrato\": exceção estreita à recusa de contrato, só co
     "envia o contrato do negócio 1",
     "me envia o PDF do contrato do negócio 1",
     "manda pra mim o contrato do negócio 1",
+    "manda o contrato assinado do negócio 1",
+    "me manda o contrato aprovado do negócio 1",
+    "me envia o PDF do contrato",
+    "baixa o contrato do negócio 2",
   ])("com document.send: %s também chega ao modelo, sem recusa", async (frase) => {
     llm.mockResolvedValue({ text: "Certo.", toolCalls: [], usage: usoDe(10) } as never);
     const r = await run(frase);
@@ -290,6 +294,17 @@ describe("\"manda o contrato\": exceção estreita à recusa de contrato, só co
     "manda o contrato do negócio 1 para o joao@exemplo.com",
     "manda o contrato do negócio 1 por whatsapp",
     "gera o contrato e manda o contrato do negócio 1",
+    // Verbo de gerar/editar/aprovar ANTES de uma conjunção (nada sobra ao lado de "contrato" depois de tirar o envio).
+    "gera e manda o contrato do negócio 1",
+    "edita e envia o contrato do negócio 1",
+    "altera o prazo e manda o contrato do negócio 1",
+    "gera, edita e manda o contrato",
+    "manda o contrato do negócio 1 e aprova",
+    "me manda o contrato, depois gera outro",
+    "emite e manda o contrato do negócio 1",
+    "manda o contrato do negócio 1 e cancela",
+    "atualiza e envia o contrato do negócio 1",
+    "preenche o campo e me manda o contrato do negócio 1",
   ])("com document.send: %s segue recusado, com o texto de sempre (o modelo nem é chamado)", async (frase) => {
     const r = await run(frase);
     expect(r.reply).toMatch(RECUSA_DE_CONTRATO);

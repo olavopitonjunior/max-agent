@@ -238,13 +238,28 @@ const DESTINATARIO_DE_TERCEIRO =
   /\b(?:pro|pra|pros|pras|para|ao|aos)\s+(?!(?:mim|min|eu|me|aqui)\b)\w|@|\d{8,}|\b(?:e-?mail|whatsapp|zap|telefone|celular)\b/;
 
 /**
+ * Verbo de gerar/editar/aprovar/assinar/cancelar EM QUALQUER POSIÇÃO ("gera e manda o contrato", "altera o prazo e
+ * manda o contrato", "manda o contrato e aprova"): o `ACAO_NO_CONTRATO_BASE` só vê verbo colado em "contrato", e
+ * depois de tirada a frase de envio nada sobra para ele. Radical com limite de palavra; na dúvida, recusa
+ * (falso negativo é aceito, falso positivo no pedido simples de envio não). Os particípios "assinado/aprovado"
+ * descrevem o ARQUIVO ("manda o contrato assinado") e passam.
+ */
+const VERBO_DE_ACAO_EM_QUALQUER_POSICAO = new RegExp(
+  String.raw`\b(?:ger(?:a|e|ar|am|em|ei|o|ou)|emit\w*|edit\w*|alter\w*|corrig\w*|aprov(?!ad[oa]s?\b)\w*|desaprov\w*|faz\w*|fac(?:a|o|am)|` +
+  String.raw`cri(?:a|e|ar|am|em|ei|o|ou)|mud\w*|troc\w*|ajust\w*|revis\w*|assin(?!ad[oa]s?\b)\w*|preench\w*|atualiz\w*|` +
+  String.raw`renov\w*|cancel\w*|exclu\w*|apag\w*|delet\w*|reabr\w*)\b`
+);
+
+/**
  * Só o ARQUIVO do contrato, para quem pediu: verbo de envio + contrato, e NADA mais que seja ação no contrato
- * (retiradas as frases de envio, o resto não pode ainda casar com gerar/editar/etc.), sem sinal de assinatura e
- * sem destinatário de terceiro. Na dúvida, é recusa (o texto antigo).
+ * (nenhum verbo de gerar/editar/aprovar/assinar em qualquer posição do texto; retiradas as frases de envio, o resto
+ * não pode ainda casar com a ação colada em "contrato"), sem sinal de assinatura e sem destinatário de terceiro.
+ * Na dúvida, é recusa (o texto antigo).
  */
 function pedeSoOArquivoDoContrato(t: string): boolean {
   if (!new RegExp(ENVIO_DO_ARQUIVO_DO_CONTRATO.source).test(t)) return false;
   if (SINAL_DE_ASSINATURA.test(t) || DESTINATARIO_DE_TERCEIRO.test(t)) return false;
+  if (VERBO_DE_ACAO_EM_QUALQUER_POSICAO.test(t)) return false;
   return !ACAO_NO_CONTRATO_BASE.test(t.replace(ENVIO_DO_ARQUIVO_DO_CONTRATO, " "));
 }
 
