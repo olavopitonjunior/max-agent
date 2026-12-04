@@ -92,6 +92,7 @@ describe("newtonBridgeAdapter: capacidades", () => {
       typing: false,
       interactive: false,
       reactions: false,
+      documents: false,
     });
     expect(newtonBridgeAdapter.sendTemplate).toBeUndefined();
     expect(newtonBridgeAdapter.markReadTyping).toBeUndefined();

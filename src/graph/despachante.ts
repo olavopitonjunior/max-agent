@@ -183,6 +183,11 @@ export async function despacharLeituras(params: {
   turno: string;
   agora?: number;
   /**
+   * Instante (ms) da mensagem da PESSOA que originou este turno. Só decide se o canal ainda pode anexar o
+   * documento (janela de 24 h da Meta, `transportePodeAnexar`); ausente = mensagem recém-chegada.
+   */
+  inboundEmMs?: number | null;
+  /**
    * O texto da pessoa neste turno. Só serve para achar um negócio citado pelo
    * NOME (`negocio-por-nome.ts`); o modelo continua sem escolher id nenhum.
    */
@@ -507,7 +512,7 @@ export async function despacharLeituras(params: {
       }
       const envio = renderEnvioDeDocumento(
         { items: validos, ...(motivo ? { motivo: motivo as MotivoSemEnvio } : {}) },
-        transportePodeAnexar(params.fromPhone)
+        transportePodeAnexar(params.fromPhone, params.inboundEmMs)
       );
       anexos.push(...envio.anexos);
       textosDeEnvio.push(envio.texto);

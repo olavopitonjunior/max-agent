@@ -1,4 +1,14 @@
+import { capabilities } from "../lib/transport";
+import {
+  janelaDeAnexoAbertaPorInstante,
+  LIMITE_PADRAO_DE_ANEXO_BYTES,
+  limiteDeAnexoBytes,
+  nomeDeArquivoSeguro,
+} from "../lib/transport/documento";
 import { linkSeguro, texto } from "./notificacao-projecao";
+
+// Fonte única em `lib/transport/documento.ts` (o transporte também as usa); reexportadas por quem sempre as leu daqui.
+export { LIMITE_PADRAO_DE_ANEXO_BYTES, limiteDeAnexoBytes, nomeDeArquivoSeguro };
 
 /**
  * `document.list` (PR-O4c-MA, par do contractmaker PR-O4c-CM, `docs/max.md` §19.5): os documentos
@@ -250,35 +260,46 @@ export function lerMotivoSemEnvio(v: unknown): MotivoSemEnvio | undefined | null
   return MOTIVOS_SEM_ENVIO.includes(v as MotivoSemEnvio) ? (v as MotivoSemEnvio) : null;
 }
 
-/** O teto de um anexo por este canal: 25 MB, ou `MAX_DOCUMENTO_ENVIO_MAX_BYTES` (inteiro positivo), lido a cada chamada. */
-export const LIMITE_PADRAO_DE_ANEXO_BYTES = 25 * 1024 * 1024;
-export function limiteDeAnexoBytes(): number {
-  const n = Number(process.env.MAX_DOCUMENTO_ENVIO_MAX_BYTES);
-  return Number.isSafeInteger(n) && n > 0 ? n : LIMITE_PADRAO_DE_ANEXO_BYTES;
+/**
+ * O transporte deste deploy anexa documento a ESTA conversa AGORA? Só se TODAS valem:
+ *  - o adapter ativo declara `capabilities().documents` (Meta; o bridge do Newton e o transporte `log` não);
+ *  - o kill switch `MAX_OUTBOUND_KILL` está desligado;
+ *  - a janela de 24 h da Meta está aberta para a pessoa (com 1 h de folga: 23 h, ver `JANELA_DE_ANEXO_MS`).
+ *    Numa resposta a uma mensagem que acabou de chegar a janela está aberta por definição (`inboundEmMs`
+ *    ausente). Numa linha da fila processada tarde, quem chama passa o instante da mensagem recebida
+ *    (`timestamp_ms` da linha) e mais de 23 h conta como fechada. Sem a decisão do banco aqui (síncrono): o
+ *    `sendDocument` do transporte reconfere a janela ao enviar e cai no link se ela fechou.
+ *
+ * O TAMANHO é decidido por item no `renderEnvioDeDocumento` (`tamanhoBytes <= limiteDeAnexoBytes()`): acima do
+ * teto o envio fica como link em texto.
+ */
+export function transportePodeAnexar(_telefone?: string, inboundEmMs?: number | null): boolean {
+  if (process.env.MAX_OUTBOUND_KILL === "true") return false;
+  try {
+    if (!capabilities().documents) return false;
+  } catch {
+    // Transporte mal configurado (`transport_log_em_producao`, perfil inválido): sem anexo, só o link.
+    return false;
+  }
+  return janelaDeAnexoAbertaPorInstante(inboundEmMs);
 }
 
 /**
- * O transporte deste deploy anexa documento a ESTA conversa? Hoje NÃO (PR3: só link). A Task 4 liga isto a
- * `capabilities().documents` + a janela de 24 h do telefone; até lá, toda entrega é o link assinado.
+ * O link assinado de DOWNLOAD do CM (`/api/public/max-documento/<token>`, credencial de 10 minutos) nunca vai ao
+ * banco nem à auditoria: a cópia que se grava traz este marcador no lugar. O link da página de certidões
+ * (`/s/certidoes/<token>`) é outra coisa e fica como está.
  */
-export function transportePodeAnexar(_telefone?: string): boolean {
-  return false;
+export const MARCADOR_LINK_ENVIADO = "[link enviado]";
+const LINK_DE_DOWNLOAD_NO_TEXTO = /https?:\/\/[^\s]*\/api\/public\/max-documento\/[^\s]*/gi;
+export function temLinkAssinado(texto: string): boolean {
+  return new RegExp(LINK_DE_DOWNLOAD_NO_TEXTO.source, "i").test(texto);
 }
-
-/**
- * Nome de arquivo vindo do servidor (digitado por terceiros) -> nome seguro para o anexo e para a linha de WhatsApp:
- * sem controle/bidi/quebra de linha (viram espaço), só o ÚLTIMO trecho depois de `/` ou `\` (nunca `../`), sem ponto
- * à frente nem `..`, até 120 caracteres. Vazio vira `documento`. Mantém `_` (é o nome que a pessoa vai salvar).
- */
-export function nomeDeArquivoSeguro(v: string): string {
-  const semControle = v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ");
-  const ultimo = semControle.split(/[\\/]+/).map((t) => t.trim()).filter(Boolean).pop() ?? "";
-  const nome = ultimo.replace(/\.{2,}/g, ".").replace(/\s+/g, " ").replace(/^[.\s]+/, "").slice(0, 120).trim();
-  return nome || "documento";
+export function semLinkAssinado(texto: string): string {
+  return texto.replace(LINK_DE_DOWNLOAD_NO_TEXTO, MARCADOR_LINK_ENVIADO);
 }
 
 /** O nome na linha de WhatsApp: o do arquivo, sem os marcadores que forjariam formatação (`*`, `_`, `~`, crase). */
-function nomeNaConversa(nome: string): string {
+export function nomeNaConversa(nome: string): string {
   return nomeDeArquivoSeguro(nome).replace(/[*_~`]+/g, " ").replace(/\s+/g, " ").trim() || "documento";
 }
 

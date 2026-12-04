@@ -82,6 +82,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ org1: ["queries"] }));
   vi.stubEnv("MAX_EXTENDED_QUERIES", "true");
+  // Estes testes cobrem o envio por LINK no texto (transporte sem anexo).
+  vi.stubEnv("AGENT_TRANSPORT", "log");
   profile.mockResolvedValue({ enabled: true, model: "x", maxPolicy: { byRole: { admin: ["deal.list", "document.send"] } } } as never);
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -148,6 +150,34 @@ describe("enviar_documento no grafo", () => {
   it("o anexo de um turn não vaza para o seguinte: `anexos` zera no reset do turno", async () => {
     const { RESET_DO_TURN } = await import("../graph");
     expect(RESET_DO_TURN).toHaveProperty("anexos", []);
+  });
+});
+
+describe("enviar_documento com transporte que ANEXA (Meta): o arquivo vai em `anexos`, o texto sem o link", () => {
+  it("anexos com o link assinado; a resposta não traz link nenhum", async () => {
+    vi.stubEnv("AGENT_TRANSPORT", "");
+    escopo.mockResolvedValue({ items: [itemReal()], truncated: false } as never);
+    modeloPedeEnvio();
+
+    const r = await run("me manda o contrato do negócio 1");
+
+    expect(r.anexos).toEqual([
+      expect.objectContaining({ url: LINK_REAL, nome: "Contrato de Compra e Venda.pdf", mime: "application/pdf", tamanhoBytes: 183_204 }),
+    ]);
+    expect(r.reply).not.toMatch(/https?:/);
+    expect(r.reply).not.toContain(TOKEN_REAL);
+    expect(llm).toHaveBeenCalledTimes(1);
+  });
+
+  it("arquivo acima do teto: continua link no texto, sem anexo", async () => {
+    vi.stubEnv("AGENT_TRANSPORT", "");
+    escopo.mockResolvedValue({ items: [itemReal({ tamanho_bytes: 26 * 1024 * 1024 })], truncated: false } as never);
+    modeloPedeEnvio();
+
+    const r = await run("me manda o contrato do negócio 1");
+
+    expect(r.anexos ?? []).toEqual([]);
+    expect(r.reply).toContain(LINK_REAL);
   });
 });
 
@@ -240,6 +270,31 @@ describe("o link assinado nunca vai ao modelo, e o texto do sistema sai depois d
     expect(r.reply).toMatch(/^O ZIP das certidões não consegui agora\./);
     expect(r.reply).toContain(LINK_REAL);
     expect(tudoQueFoiAoModelo()).not.toContain(TOKEN_REAL);
+  });
+
+  it("o modelo FALHA depois de um envio que deu certo: a resposta é o texto do envio, não o 'tive um problema'", async () => {
+    servidor();
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: {} }], usage: usoDe(100) } as never);
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: usoDe(100) } as never);
+    llm.mockRejectedValueOnce(new Error("modelo fora do ar"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const r = await run("me manda o contrato do meu negócio", false);
+
+    expect(r.reply).toContain(LINK_REAL);
+    expect(r.reply).toMatch(/vale por 10 minutos/);
+    expect(r.reply).not.toMatch(/Tive um problema/);
+    // O histórico guarda o marcador, não o link.
+    const historico = (r.messages as { content: string }[]).map((m) => m.content).join("\n");
+    expect(historico).not.toContain(TOKEN_REAL);
+    expect(historico).toContain("[link enviado]");
+  });
+
+  it("o modelo falha SEM nenhum envio: segue a frase de sempre", async () => {
+    llm.mockRejectedValueOnce(new Error("modelo fora do ar"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const r = await run("oi");
+    expect(r.reply).toMatch(/Tive um problema pra responder agora/);
   });
 
   it("o texto do modelo passa pelo teto de 500 caracteres; o do sistema, não: o link nunca é cortado", async () => {

@@ -1,7 +1,8 @@
 import { captureDispatchFence, DispatchFenceSchema, withCapturedPrivacy, withDeliveryFence, withTransportFence, TransportAcceptedCommitError, type DispatchFence } from "./runtime/delivery-fence";
 import { randomUUID } from "node:crypto";
 import { query } from "./db";
-import { sendText, connectionStatus, markReadTyping, type InboundMessage } from "./transport";
+import { sendText, sendDocument, connectionStatus, markReadTyping, type InboundMessage } from "./transport";
+import { MARCADOR_LINK_ENVIADO, nomeNaConversa, type AnexoDeSaida } from "@/graph/documentos";
 import { derivarInterativo, PREFIXO_OPCAO } from "./interativo";
 import { falhaDaMensagemMeta, inoperanciaDoErro } from "./transport/erro";
 import { observeConnection } from "./connection";
@@ -347,6 +348,74 @@ async function toqueEmMensagemAntiga(row: InboundRow): Promise<boolean> {
 export const TEXTO_REENVIO_SENSIVEL =
   "Tive um problema para enviar sua resposta. Mande *RESUMO* para ver a ficha de novo.";
 
+/** O que a pessoa lê no lugar do marcador `[link enviado]` quando só o texto gravado é reenviado. */
+const FRASE_LINK_NAO_REENVIADO = "(o link não é reenviado; peça o documento de novo)";
+
+/** O ruído do fim de uma entrega de anexo: o desfecho só vai ao log, nunca ao banco nem à pessoa. */
+type DesfechoDoAnexo = "anexado" | "link" | "parar";
+
+/**
+ * Anexa cada arquivo à conversa, na ordem, DEPOIS do texto da resposta (a linha já está `done`).
+ *
+ * Cada item é preparado (download + upload) FORA do cinto e só o envio da mensagem roda no seu próprio cinto de
+ * transporte (`withTransportFence`: privacidade, controle da conversa e trava da linha), igual ao `sendText`: o
+ * cinto segura uma conexão do pool e travas, e não pode durar o tempo do I/O lento. Qualquer `{ fallback: "link" }` ou exceção vira UM segundo texto curto com o link DAQUELE item. Nunca
+ * marca a linha como falha e nunca lança: a pessoa já recebeu a resposta. O segundo texto não é gravado (o link é
+ * credencial de 10 minutos) e `TransportAcceptedCommitError` conta como entregue (o provedor aceitou).
+ *
+ * O cinto recusa (`execution_revoked`/`control_conflict`) = privacidade apagada ou humano assumiu a conversa: para
+ * tudo, sem mandar link nenhum.
+ */
+async function entregarAnexos(row: InboundRow, fence: DispatchFence, anexos: AnexoDeSaida[]): Promise<void> {
+  const cinto = <T>(fn: () => Promise<T>) =>
+    withTransportFence({ table: "inbound_queue", id: row.id, phone: row.from_phone, fence }, fn);
+  const parar = (err: unknown) =>
+    err instanceof Error && ["execution_revoked", "control_conflict"].includes(err.message);
+  for (const a of anexos) {
+    let desfecho: DesfechoDoAnexo = "link";
+    // O que o envio devolveu DENTRO do cinto: se o COMMIT falhar depois, `TransportAcceptedCommitError` só vale
+    // como "anexado" quando o provedor aceitou de fato (não foi `{ fallback }`, que não entregou nada).
+    let dentro: Awaited<ReturnType<typeof sendDocument>> | undefined;
+    try {
+      // Só o ENVIO (`POST /messages`) roda no cinto: baixar e subir o arquivo levam segundos e seguram nada.
+      const r = await sendDocument(
+        {
+          to: row.from_phone,
+          url: a.url,
+          filename: a.nome,
+          mime: a.mime,
+          ...(a.legenda ? { caption: a.legenda } : {}),
+          quoteMessageId: row.message_id,
+          inboundAtMs: row.timestamp_ms == null ? null : Number(row.timestamp_ms),
+        },
+        (enviar) => cinto(async () => (dentro = await enviar()))
+      );
+      desfecho = "fallback" in r ? "link" : "anexado";
+    } catch (err) {
+      if (err instanceof TransportAcceptedCommitError) desfecho = dentro && !("fallback" in dentro) ? "anexado" : "link";
+      else if (parar(err)) desfecho = "parar";
+      // Só o tipo do erro: a mensagem pode carregar o caminho do link.
+      else log.warn("inbound.anexo_falhou", { messageId: row.message_id, rowId: row.id, motivo: err instanceof Error ? err.name : "erro" });
+    }
+    if (desfecho === "parar") return;
+    if (desfecho === "anexado") continue;
+    try {
+      await cinto(() =>
+        sendText({
+          to: row.from_phone,
+          body: `Não consegui anexar "${nomeNaConversa(a.nome)}". Aqui está o link:\n${a.url}\nO link vale por 10 minutos.`,
+          quoteMessageId: row.message_id,
+        })
+      );
+    } catch (err) {
+      if (parar(err)) return;
+      if (!(err instanceof TransportAcceptedCommitError)) {
+        log.warn("inbound.anexo_link_falhou", { messageId: row.message_id, rowId: row.id, motivo: err instanceof Error ? err.name : "erro" });
+      }
+    }
+  }
+}
+
 export async function runQueued(row: InboundRow): Promise<SettleStatus> {
   if (process.env.MAX_OUTBOUND_KILL === "true") {
     await query(`UPDATE inbound_queue SET status='pending',attempts=GREATEST(attempts-1,0),last_error='outbound_disabled: held without attempt' WHERE id=$1`,[row.id]);
@@ -366,6 +435,9 @@ export async function runQueued(row: InboundRow): Promise<SettleStatus> {
      * mesmos fatos uma segunda vez, com uma segunda chamada de modelo paga.
      */
     let afterReply: (() => Promise<void>) | undefined;
+    // Arquivos a anexar depois do texto (`enviar_documento`). SÓ existem no turno que rodou o grafo: a retentativa
+    // que reenvia `reply_text` não os tem (ver o aviso no ponto da retentativa, mais abaixo).
+    let anexos: AnexoDeSaida[] = [];
 
     if (reply == null) {
       // "Lida + digitando…" ANTES do modelo (que leva segundos). Fire-and-forget:
@@ -383,6 +455,7 @@ export async function runQueued(row: InboundRow): Promise<SettleStatus> {
       if(turn.dispatchFence){if(turn.dispatchFence.personDigest!==dispatchFence.personDigest||turn.dispatchFence.privacyEpoch!==dispatchFence.privacyEpoch)throw new Error("execution_revoked");dispatchFence=turn.dispatchFence;}
       else if(control)dispatchFence={...dispatchFence,orgId:control.orgId,controlVersion:control.controlVersion};
       afterReply = turn.afterReply;
+      anexos = turn.anexos ?? [];
       // Grava mesmo quando é null: "o grafo decidiu não responder" é resultado,
       // e sem persistir isso a retentativa rodaria o modelo de novo à toa.
       //
@@ -393,7 +466,7 @@ export async function runQueued(row: InboundRow): Promise<SettleStatus> {
       // Turno da ficha de crédito: a fala (CPF, renda) sai da fila — o texto
       // foi gravado no INSERT, antes de se saber — e a resposta vai sem valores.
       await withDeliveryFence({table:'inbound_queue',id:row.id,phone:row.from_phone,fence:dispatchFence},async(client)=>{
-        await client.query(`UPDATE inbound_queue SET text=CASE WHEN $3 THEN NULL ELSE text END,sensivel=$3,reply_text=$2,dispatch_fence=$4,control_org_id=$5,control_version=$6 WHERE id=$1`,[row.id,reply?(turn.sensivel?redigirCredito(reply):redigir(reply,CAMPOS_DA_AUDITORIA)):reply,!!turn.sensivel,JSON.stringify(dispatchFence),control?.orgId??null,control?.controlVersion??null]);
+        await client.query(`UPDATE inbound_queue SET text=CASE WHEN $3 THEN NULL ELSE text END,sensivel=$3,reply_text=$2,dispatch_fence=$4,control_org_id=$5,control_version=$6 WHERE id=$1`,[row.id,reply?(turn.replyGravado??(turn.sensivel?redigirCredito(reply):redigir(reply,CAMPOS_DA_AUDITORIA))):reply,!!turn.sensivel,JSON.stringify(dispatchFence),control?.orgId??null,control?.controlVersion??null]);
       });
     } else if (row.last_send_started_at != null) {
       /**
@@ -417,6 +490,16 @@ export async function runQueued(row: InboundRow): Promise<SettleStatus> {
     // Retentativa de turno de crédito: o `reply_text` gravado está redigido
     // ("⟨VALOR⟩") e não pode ir à pessoa. Vai a frase fixa.
     if (afterReply === undefined && row.sensivel && reply) reply = TEXTO_REENVIO_SENSIVEL;
+
+    /**
+     * LIMITAÇÃO CONHECIDA (envio de documento): a retentativa reenvia SÓ o `reply_text`. Os anexos e o link assinado
+     * não são gravados (o link é credencial de 10 minutos e a cópia gravada traz `[link enviado]` no lugar), então
+     * uma resposta que só foi reenviada chega sem o arquivo e sem o link; quem precisa pede o documento de novo. O
+     * marcador cru nunca vai à pessoa: troca-se por uma frase neutra.
+     */
+    if (afterReply === undefined && reply?.includes(MARCADOR_LINK_ENVIADO)) {
+      reply = reply.split(MARCADOR_LINK_ENVIADO).join(FRASE_LINK_NAO_REENVIADO);
+    }
 
     let replyMessageId: string | null = null;
     if (reply) {
@@ -467,6 +550,9 @@ export async function runQueued(row: InboundRow): Promise<SettleStatus> {
         WHERE id = $1`,
       [row.id, replyMessageId]
     );
+
+    // Anexos DEPOIS de a linha liquidada: nada do que acontecer aqui reenvia o texto (a falha vira link em texto).
+    if (anexos.length > 0) await entregarAnexos(row, dispatchFence, anexos);
 
     // Fecha o laço no log: quem buscar pelo messageId vê a conversa inteira,
     // do aceite no webhook até o id da resposta que saiu.
