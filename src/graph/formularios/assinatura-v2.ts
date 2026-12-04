@@ -198,6 +198,41 @@ export function textoDeTestemunhas(options: OptionsV2, marcadas: string[]): stri
   ].join("\n");
 }
 
+/**
+ * O mínimo de testemunhas da imobiliária só AVISA (decisão de 03/12/2026, §18.13.12.2): a proposta sai mesmo
+ * abaixo dele. Uma linha, só números (sem nome, CPF, e-mail nem celular); o link do cadastro vai se houver.
+ */
+export function textoDoAvisoDeMinimo(options: OptionsV2, minimo: number, atual: number): string {
+  const link = regraDeTestemunhas(options)?.linkConfiguracoes;
+  return (
+    `Aviso: esta proposta vai com ${atual} de ${minimo} testemunhas, abaixo do mínimo da imobiliária. ` +
+    `Para ter mais, cadastre em Configurações${link ? `: ${link}` : ""}.`
+  );
+}
+
+/** A pendência informativa `minimo_de_testemunhas` de um `faltando`, já em números (ou `null`). */
+export function avisoDoMinimoNoFaltando(options: OptionsV2, faltando: Pendencia[] | null | undefined): string | null {
+  const m = (faltando ?? []).find((p) => p.motivo === "minimo_de_testemunhas");
+  if (!m) return null;
+  const minimo = typeof m.minimo === "number" ? m.minimo : regraDeTestemunhas(options)?.minimo;
+  if (typeof minimo !== "number") return null;
+  return textoDoAvisoDeMinimo(options, minimo, typeof m.atual === "number" ? m.atual : 0);
+}
+
+/** `avisosEstruturados` do 200 do `proposal.send`: só o motivo conhecido com números; o resto (e a ausência do campo) é ignorado. */
+export function avisoDoMinimoNoEnvio(options: OptionsV2, body: Record<string, unknown>): string | null {
+  const lista = body.avisosEstruturados;
+  if (!Array.isArray(lista)) return null;
+  for (const item of lista) {
+    if (!item || typeof item !== "object") continue;
+    const a = item as Record<string, unknown>;
+    if (a.motivo === "minimo_de_testemunhas" && typeof a.minimo === "number" && typeof a.atual === "number") {
+      return textoDoAvisoDeMinimo(options, a.minimo, a.atual);
+    }
+  }
+  return null;
+}
+
 /** "Salvar como padrão" não grava nada: o padrão é da imobiliária e se muda nas Configurações (D5). */
 export function textoSalvarComoPadrao(options: OptionsV2): string {
   const link = regraDeTestemunhas(options)?.linkConfiguracoes;

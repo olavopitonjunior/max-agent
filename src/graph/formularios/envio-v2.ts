@@ -55,6 +55,8 @@ import {
   resolverCelular,
   type MotivoSemCaminho,
   avisoDeRegerar,
+  avisoDoMinimoNoEnvio,
+  avisoDoMinimoNoFaltando,
   comObrigatorias,
   definirTestemunhas,
   lerEscolhaDeTestemunhas,
@@ -350,9 +352,12 @@ function perguntarTestemunhas(e: E): Resposta {
   const regra = regraDeTestemunhas(e.options)!;
   const faltaMinimo = (faltandoV2(e.options) ?? []).some((p) => p.motivo === "minimo_de_testemunhas");
   if (regra.padrao.length === 0) {
-    // Sem testemunha no cadastro: só importa se o mínimo ainda falta. Aí o caminho é o cadastro (não há padrão por corretor).
-    if (!faltaMinimo) return perguntarTipo({ ...e, f: noPasso(e, { passo: "tipo", testemunhasOk: true }) });
-    return dizer(e, semAssinatura(e.f), textoDeTestemunhas(e.options, []), "assinatura_sem_testemunhas_no_cadastro");
+    // Sem testemunha no cadastro não há o que perguntar. Abaixo do mínimo da org o envio só AVISA (03/12/2026): segue
+    // para o tipo com uma linha, sem pedir confirmação extra (o SIM do resumo continua sendo o único que envia).
+    const f = noPasso(e, { passo: "tipo", testemunhasOk: true });
+    if (!faltaMinimo) return perguntarTipo({ ...e, f });
+    const aviso = avisoDoMinimoNoFaltando(e.options, faltandoV2(e.options));
+    return perguntarTipo({ ...e, f, prefixo: [e.prefixo, aviso].filter(Boolean).join("\n") || undefined });
   }
   const marcadas = e.f.assinatura?.testemunhas ?? marcadasPorPadrao(e.options);
   const reply = textoDeTestemunhas(e.options, marcadas);
@@ -583,7 +588,7 @@ function linhaDoAssinante(s: { nome: string; papel: string; canal?: string; via?
   return `   - ${s.nome}${papel ? ` (${papel})` : ""}${como ? `, ${como}` : ""}`;
 }
 
-function textoDoResumo(p: Preflight): string {
+function textoDoResumo(p: Preflight, avisoDoMinimo: string | null = null): string {
   const linhas = [
     "Antes de enviar, confira:",
     `• Instrumento: ${p.instrumento === "aceite" ? "Aceite no celular" : "envelope de assinatura digital"}`,
@@ -593,6 +598,7 @@ function textoDoResumo(p: Preflight): string {
     ...(p.consomeEnvioDoPlano ? ["• Consome 1 envio do plano da conta."] : []),
     ...(p.instrumento === "aceite" && p.custoCentavos !== undefined ? [`• Custo: ${moeda(p.custoCentavos)}${p.semLembrete ? ", sem lembrete" : ""}.`] : []),
     ...p.avisos.map((a) => `• Aviso: ${a}`),
+    ...(avisoDoMinimo ? [`• ${avisoDoMinimo}`] : []),
     "",
     "Confirma? Responda *SIM* para enviar.",
   ];
@@ -612,7 +618,8 @@ async function preflightEResumo(e: E): Promise<Resposta> {
   const bloqueio = r.body.bloqueio;
   if (bloqueio && typeof bloqueio === "object") return tratarBloqueio(e, bloqueio as Record<string, unknown>, Array.isArray(r.body.faltando) ? (r.body.faltando as Pendencia[]) : []);
   const faltando = Array.isArray(r.body.faltando) ? (r.body.faltando as Pendencia[]) : [];
-  if (faltando.length > 0) return voltarParaFicha(e, faltando);
+  // O mínimo de testemunhas é informativo (03/12/2026): só pendência de dado de verdade volta para a ficha.
+  if (faltando.some((p) => p.motivo !== "minimo_de_testemunhas")) return voltarParaFicha(e, faltando);
 
   const p = lerPreflightPronto(r.body);
   if (!p) return dizer(e, e.f, textoSemSistema(), "proposal_preflight_ilegivel");
@@ -629,14 +636,15 @@ async function preflightEResumo(e: E): Promise<Resposta> {
     );
   }
   const f = noPasso(e, { passo: "envio_cartao", mostrado: { instrumento: p.instrumento, tipoEfetivo: p.tipoEfetivo, mostradoEm: e.ctx.agora } });
-  return dizer(e, f, textoDoResumo(p), "envio_resumo");
+  return dizer(e, f, textoDoResumo(p, avisoDoMinimoNoFaltando(e.options, faltando)), "envio_resumo");
 }
 
 async function tratarBloqueio(e: E, b: Record<string, unknown>, faltando: Pendencia[]): Promise<Resposta> {
   const codigo = typeof b.codigo === "string" ? b.codigo : "";
+  // Pendência de dado de verdade: ficha. Só o mínimo de testemunhas (informativo desde 03/12/2026) não esconde o
+  // bloqueio real; o servidor antigo ainda barra o preflight por ele, e aí o texto de hoje segue valendo.
+  if (faltando.some((p) => p.motivo !== "minimo_de_testemunhas")) return voltarParaFicha(e, faltando);
   if (codigo === "preflight" && faltando.length > 0) return voltarParaFicha(e, faltando);
-  if (faltando.length > 0 && !faltando.every((p) => p.motivo === "minimo_de_testemunhas")) return voltarParaFicha(e, faltando);
-  if (faltando.length > 0) return voltarParaFicha(e, faltando);
   let texto = TEXTO_DO_BLOQUEIO_DO_PREFLIGHT[codigo];
   if (codigo === "document") texto = (typeof b.motivo === "string" ? MOTIVOS_DO_DOCUMENTO[b.motivo] : undefined) ?? "O documento desta proposta não está pronto para envio. Confira o rascunho no sistema.";
   const fim = ["nao_editavel"].includes(codigo);
@@ -761,7 +769,13 @@ async function passoEnvio(e: E, as: AssinaturaEmCurso, conf: ReturnType<typeof l
   if (r.status === 200) {
     const avisos = (Array.isArray(r.body.avisos) ? r.body.avisos : []).filter((x): x is string => typeof x === "string").slice(0, 3);
     const como = mostrado.instrumento === "aceite" ? "Aceite no celular" : "envelope de assinatura";
-    return dizer(e, null, `Proposta enviada para assinatura (${como}).${avisos.length ? `\n${avisos.map((a) => `• ${a}`).join("\n")}` : ""}`, "proposta_enviada");
+    const avisoDoMinimo = avisoDoMinimoNoEnvio(e.options, r.body);
+    return dizer(
+      e,
+      null,
+      `Proposta enviada para assinatura (${como}).${avisos.length ? `\n${avisos.map((a) => `• ${a}`).join("\n")}` : ""}${avisoDoMinimo ? `\n${avisoDoMinimo}` : ""}`,
+      "proposta_enviada"
+    );
   }
   if (r.status === 409 && erro === "instrumento_mudou") {
     // O que o corretor viu não vale mais: refaz o preflight, mostra o resumo novo e pede NOVO "sim" (chave nova).

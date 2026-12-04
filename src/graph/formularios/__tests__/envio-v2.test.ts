@@ -1024,3 +1024,117 @@ describe("R21: o Flow de assinatura entra pelo condutor, com o token/nonce do C2
     expect(p.reply).toMatch(/^1\. /m);
   });
 });
+
+// ─── O mínimo de testemunhas só AVISA (03/12/2026, max.md §18.13.12.2) ───────
+
+const PENDENCIA_MINIMO = { signatario: null, campo: "testemunhas", motivo: "minimo_de_testemunhas", minimo: 2, atual: 0 };
+const AVISO_MINIMO = "Aviso: esta proposta vai com 0 de 2 testemunhas, abaixo do mínimo da imobiliária.";
+const OBRIGATORIO_DOCUMENTO = { chave: "proposta.documento", rotulo: "CPF ou CNPJ", grupo: "Partes", esteira: "venda", tipoCampo: "cpf_cnpj" };
+
+/** Cadastro sem nenhuma testemunha e mínimo 2 da org: o servidor lista o item em `faltando` (informativo). */
+function semCadastroAbaixoDoMinimo(extra: Record<string, unknown> = {}) {
+  return optionsBody({
+    testemunhas: { minimo: 2, maximo: 4, padrao: [], linkConfiguracoes: LINK },
+    faltando: [PENDENCIA_MINIMO],
+    ...extra,
+  });
+}
+
+describe("mínimo de testemunhas: só avisa, nunca bloqueia", () => {
+  it("sem testemunha no cadastro e mínimo faltando: segue para o tipo e avisa em uma linha", async () => {
+    const t = montar({ options: semCadastroAbaixoDoMinimo() });
+    const p = await t.fala("Envie a proposta");
+    expect(p.evento).toBe("assinatura_tipo");
+    expect(t.assinatura()).toMatchObject({ passo: "tipo", testemunhasOk: true });
+    expect(p.reply).toContain(AVISO_MINIMO);
+    expect(p.reply).toContain(`Configurações: ${LINK}`);
+    expect(p.reply).not.toContain("Cadastre em Configurações");
+    expect(t.escritas()).toHaveLength(0);
+  });
+
+  it("sem testemunha no cadastro e sem item de mínimo: sem aviso (como antes)", async () => {
+    const t = montar({ options: optionsBody({ testemunhas: { minimo: 0, maximo: 4, padrao: [], linkConfiguracoes: LINK } }) });
+    const p = await t.fala("Envie a proposta");
+    expect(t.assinatura()).toMatchObject({ passo: "tipo" });
+    expect(p.reply).not.toContain("abaixo do mínimo");
+  });
+
+  it("o preflight que ainda lista só o mínimo não barra: mostra o resumo com o aviso e pede o SIM", async () => {
+    const t = montar({
+      options: semCadastroAbaixoDoMinimo(),
+      fila: { "proposal.preflight": [{ status: 200, body: { ...PRONTO_ENVELOPE, faltando: [PENDENCIA_MINIMO] } }] },
+    });
+    await t.fala("Envie a proposta");
+    const p = await t.fala("email");
+    expect(p.evento).toBe("envio_resumo");
+    expect(p.reply).toContain("Antes de enviar, confira:");
+    expect(p.reply).toContain(AVISO_MINIMO);
+    expect(p.reply).toContain("Responda *SIM* para enviar.");
+    expect(t.de("proposal.send")).toHaveLength(0);
+  });
+
+  it("o envio com 200 e avisosEstruturados cita o aviso na resposta de sucesso", async () => {
+    const t = montar({
+      options: semCadastroAbaixoDoMinimo(),
+      fila: { "proposal.send": [{ status: 200, body: { avisos: [], avisosEstruturados: [{ motivo: "minimo_de_testemunhas", minimo: 2, atual: 0 }] } }] },
+    });
+    await t.fala("Envie a proposta");
+    await t.fala("email");
+    const p = await t.fala("sim", "wamid.sim-envio");
+    expect(t.de("proposal.send")).toHaveLength(1);
+    expect(p.evento).toBe("proposta_enviada");
+    expect(p.reply).toContain("Proposta enviada para assinatura (envelope de assinatura).");
+    expect(p.reply).toContain(AVISO_MINIMO);
+    expect(p.fluxo).toBeNull();
+  });
+
+  it("200 sem avisosEstruturados (servidor antigo ou mínimo cumprido): nenhum aviso", async () => {
+    const t = montar();
+    await ateResumo(t);
+    const p = await t.fala("sim", "wamid.sim-envio");
+    expect(p.reply).toContain("Proposta enviada para assinatura");
+    expect(p.reply).not.toContain("abaixo do mínimo");
+  });
+
+  it("avisosEstruturados com motivo desconhecido ou malformado é ignorado", async () => {
+    const t = montar({
+      fila: { "proposal.send": [{ status: 200, body: { avisos: [], avisosEstruturados: [{ motivo: "outra_coisa", minimo: 2, atual: 0 }, { motivo: "minimo_de_testemunhas" }, "x", null] } }] },
+    });
+    await ateResumo(t);
+    const p = await t.fala("sim", "wamid.sim-envio");
+    expect(p.reply).toContain("Proposta enviada para assinatura");
+    expect(p.reply).not.toContain("abaixo do mínimo");
+  });
+
+  it("422 só com o mínimo (servidor antigo): mantém o bloqueio de hoje", async () => {
+    const t = montar({ fila: { "proposal.send": [{ status: 422, body: { error: "pendencias", faltando: [PENDENCIA_MINIMO] } }] } });
+    await ateResumo(t);
+    const p = await t.fala("sim", "wamid.sim-envio");
+    expect(p.evento).toBe("envio_testemunhas_insuficientes");
+    expect(p.reply).toContain("pede 2 testemunhas e só há 0");
+    expect(t.assinatura()).toBeUndefined();
+  });
+
+  it("422 com outra pendência (e o mínimo junto) volta para a ficha como antes", async () => {
+    const t = montar({
+      fila: { "proposal.send": [{ status: 422, body: { error: "pendencias", faltando: [PENDENCIA_MINIMO, falta("proposta.documento")] } }] },
+      options: optionsBody({ obrigatorios: [OBRIGATORIO_DOCUMENTO] }),
+    });
+    await ateResumo(t);
+    const p = await t.fala("sim", "wamid.sim-envio");
+    expect(p.evento).toBe("envio_pendencias");
+    expect(p.reply).toContain("Para enviar ainda falta um dado.");
+    expect((t.fluxo as FluxoFormularioV2).kind).toBe("proposta_v2");
+  });
+
+  it("preflight com outra pendência além do mínimo volta para a ficha, sem resumo", async () => {
+    const t = montar({
+      options: semCadastroAbaixoDoMinimo(),
+      fila: { "proposal.preflight": [{ status: 200, body: { ...PRONTO_ENVELOPE, faltando: [PENDENCIA_MINIMO, falta("proposta.documento")] } }] },
+    });
+    await t.fala("Envie a proposta");
+    const p = await t.fala("email");
+    expect(p.evento).toBe("envio_pendencias");
+    expect(p.reply).not.toContain("Antes de enviar, confira:");
+  });
+});
