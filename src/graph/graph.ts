@@ -124,7 +124,7 @@ import { conversationKey, phoneTag } from "@/lib/phone";
 import { registrarTurn, type ToolLogEntry } from "@/lib/turnlog";
 import { rotaDoTurn } from "./rota";
 import { nomeDeNegocioCitado, resolverNegocioPorNome, textoDeNegocioExistente } from "./negocio-por-nome";
-import { tokenizar, destokenizarResposta, destokenizarArgs, redigir, redigirProfundo, redigirCredito, type MapaPii } from "@/lib/pii";
+import { tokenizar, destokenizarResposta, destokenizarArgs, redigir, redigirProfundo, redigirCredito, CAMPOS_DA_AUDITORIA, type MapaPii } from "@/lib/pii";
 import {
   assuntoBloqueado,
   buildSystemPrompt,
@@ -146,7 +146,7 @@ import {
   type ResultadoDeTool,
 } from "./despachante";
 import { renderizarNegociosSelecionados, type MapaDeReferencias } from "./referencias";
-import type { AnexoDeSaida } from "./documentos";
+import { semLinkAssinado, temLinkAssinado, type AnexoDeSaida } from "./documentos";
 import {
   aposRetomada,
   citaOutraProposta,
@@ -2212,9 +2212,15 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     const usage = (err as { usage?: LlmUsage }).usage;
     if (usage) void reportUsage(state.identity.orgId, usage);
     console.error("[graph] modelo falhou:", err instanceof Error ? err.message : err);
+    // Um `enviar_documento` que JÁ deu certo neste turno (texto do sistema montado e, quando o canal anexa, o
+    // arquivo na fila de anexos) não pode se perder porque o modelo falhou depois: a resposta é o texto do envio,
+    // e o histórico guarda o marcador no lugar do link.
+    const envio = state.textosDeEnvio.length > 0 ? state.textosDeEnvio.join("\n\n") : null;
     return {
       ...daOferta,
-      messages: [{ role: "user", content: userText }],
+      messages: envio
+        ? [{ role: "user", content: userText }, { role: "assistant", content: semLinkNoHistorico(envio) }]
+        : [{ role: "user", content: userText }],
       // O turn que falhou também custou, e a auditoria precisa mostrar isso —
       // um agente que só erra não pode aparecer como um agente que não gasta.
       //
@@ -2229,8 +2235,9 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
       // propagar aqui ela tokenizaria de novo com numeração reiniciada.
       piiMap: mapaTurno,
       reply:
+        envio ??
         "Tive um problema pra responder agora. Tenta de novo em instantes, " +
-        "ou fala com seu corretor se for urgente.",
+          "ou fala com seu corretor se for urgente.",
     };
   }
 
@@ -2591,6 +2598,7 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     referencias: state.referencias,
     turno: state.inbound.messageId,
     texto: textoDoTurno(state),
+    inboundEmMs: state.inbound.timestampMs,
   });
   let prepared = chamadas;
   const preflightLog: ToolLogEntry[] = [];
@@ -3124,10 +3132,11 @@ export interface TurnResult {
    */
   replyGravado?: string;
   /**
-   * Arquivos a anexar à resposta (`enviar_documento`), na ordem. Ausente = nenhum. Hoje o transporte do deploy
-   * ainda não anexa (`transportePodeAnexar`): o envio sai como link no texto e esta lista fica vazia; quando
-   * o canal puder, quem envia a resposta a entrega junto (Task 4). O `url` é o link assinado do servidor:
-   * credencial de 10 minutos, nunca vai ao log nem ao modelo.
+   * Arquivos a anexar à resposta (`enviar_documento`), na ordem. Ausente = nenhum. Só há itens quando o
+   * transporte do deploy anexa (`transportePodeAnexar`: Meta, janela aberta); senão o envio sai como link no
+   * texto e esta lista fica vazia. Quem envia a resposta (`inbound.ts`) anexa cada um DEPOIS do texto e, se o
+   * anexo não sair, manda o link num segundo texto curto. O `url` é o link assinado do servidor: credencial de
+   * 10 minutos, nunca vai ao log, ao modelo nem ao banco.
    */
   anexos?: AnexoDeSaida[];
 }
@@ -3557,7 +3566,14 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
     reply,
     ...(result.anexos?.length ? { anexos: result.anexos } : {}),
     sensivel: deCredito || deFormularioV2,
-    ...(deFormularioV2 && !deCredito ? { replyGravado: MARCADOR_DOCUMENTO_LIDO } : {}),
+    ...(deFormularioV2 && !deCredito
+      ? { replyGravado: MARCADOR_DOCUMENTO_LIDO }
+      : // Resposta com o link assinado de download (envio de documento por link no texto): a cópia que vai ao
+        // banco troca o link por `[link enviado]` (a credencial de 10 minutos não fica em `inbound_queue`).
+        // A mesma redação de sempre vale por cima, porque `replyGravado` dispensa a de `inbound.ts`.
+        reply && temLinkAssinado(reply)
+        ? { replyGravado: deCredito ? redigirCredito(semLinkAssinado(reply)) : redigir(semLinkAssinado(reply), CAMPOS_DA_AUDITORIA) }
+        : {}),
     // Só vale extrair de um turn que teve as duas pontas: sem resposta não há
     // conversa da qual aprender, e um turn que falhou no modelo ensinaria o
     // erro.
@@ -3581,7 +3597,7 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
         // encheria a tabela sem acrescentar informação.
         transcript: fromMedia ? (deCorrecaoTexto ? MARCADOR_DOCUMENTO_LIDO : deCredito || deFormularioV2 ? redigirCredito(turnText) : turnText) : null,
         // I5: a ficha v2 traz valor de documento: no log vai só o marcador.
-        replyText: deFormularioV2 && reply ? MARCADOR_DOCUMENTO_LIDO : deCredito && reply ? redigirCredito(reply) : reply,
+        replyText: deFormularioV2 && reply ? MARCADOR_DOCUMENTO_LIDO : deCredito && reply ? redigirCredito(semLinkAssinado(reply)) : reply ? semLinkAssinado(reply) : reply,
         tools,
         usage,
         timings,

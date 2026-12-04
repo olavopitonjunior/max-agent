@@ -72,6 +72,8 @@ function resumoDe(r: Awaited<ReturnType<typeof despacharLeituras>>): string {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("CONTRACTMAKER_API_URL", ORIGEM_DO_VETOR);
+  // Estes testes cobrem o envio por LINK (transporte sem anexo); o anexo tem os seus em `transport-documento.test.ts`.
+  vi.stubEnv("AGENT_TRANSPORT", "log");
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -496,8 +498,16 @@ describe("transporte de anexo (Task 3: só link)", () => {
     vi.unstubAllEnvs();
   });
 
-  it("transportePodeAnexar é false até a Task 4 ligar o transporte de documento", () => {
+  it("transportePodeAnexar: só com adapter que anexa (Meta), kill switch desligado e janela de 23 h aberta", () => {
+    // Transporte `log` (estes testes) e bridge do Newton não anexam.
     expect(transportePodeAnexar()).toBe(false);
+    expect(transportePodeAnexar("+5511999990000")).toBe(false);
+    vi.stubEnv("AGENT_TRANSPORT", ""); // sem desvio = perfil padrão, Meta
+    expect(transportePodeAnexar("+5511999990000")).toBe(true);
+    // Resposta a uma mensagem recente: aberta; a linha da fila de mais de 23 h: fechada.
+    expect(transportePodeAnexar("+5511999990000", Date.now() - 60_000)).toBe(true);
+    expect(transportePodeAnexar("+5511999990000", Date.now() - 23 * 3600_000 - 1000)).toBe(false);
+    vi.stubEnv("MAX_OUTBOUND_KILL", "true");
     expect(transportePodeAnexar("+5511999990000")).toBe(false);
   });
 });
