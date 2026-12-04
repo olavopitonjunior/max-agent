@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { sendDocument } from "../transport";
+import { sendDocument, tetoDoTextoMs } from "../transport";
 import { newtonBridgeAdapter } from "../transport/adapters/newton-bridge";
 import { idDoBridge, idSintetico, textoDoBridge } from "../transport/newton-inbound";
 
@@ -83,6 +83,34 @@ describe("newtonBridgeAdapter.sendText", () => {
 });
 
 describe("newtonBridgeAdapter: capacidades", () => {
+  describe("teto do texto (reserva do link do anexo)", () => {
+    let timeouts: number[];
+    beforeEach(() => {
+      timeouts = [];
+      const original = AbortSignal.timeout.bind(AbortSignal);
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+        timeouts.push(ms);
+        return original(ms);
+      });
+      fetchMock.mockImplementation(async () => ok({ messageId: "Z" }));
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it("sem timeoutMs usa 15 s; com timeoutMs usa o menor entre ele e 15 s", async () => {
+      await newtonBridgeAdapter.sendText({ to: "5511900000001", body: "a" });
+      await newtonBridgeAdapter.sendText({ to: "5511900000001", body: "a", timeoutMs: 4_000 });
+      await newtonBridgeAdapter.sendText({ to: "5511900000001", body: "a", timeoutMs: 40_000 });
+      expect(timeouts).toEqual([15_000, 4_000, 15_000]);
+    });
+
+    it("o transporte expõe o teto do texto: 15 s no bridge do Newton, 10 s na Meta", () => {
+      vi.stubEnv("AGENT_DEPLOY_PROFILE", "newton");
+      expect(tetoDoTextoMs()).toBe(15_000);
+      vi.stubEnv("AGENT_DEPLOY_PROFILE", "");
+      expect(tetoDoTextoMs()).toBe(10_000);
+    });
+  });
+
   it("texto livre sempre: sem template, sem janela, sem mídia, sem status", () => {
     expect(newtonBridgeAdapter.capabilities).toEqual({
       templates: false,
@@ -169,6 +197,34 @@ describe("newtonBridgeAdapter: documentos", () => {
       document: { url: LINK, filename: "Contrato de Compra e Venda.pdf", mime: "application/pdf", caption: "Segue o contrato" },
       context: { message_id: "3EB0ABC" },
     });
+  });
+
+  it("playground (execução que não é live): o bridge nunca é chamado e o desfecho é o link", async () => {
+    const { withExecution } = await import("../runtime/context");
+    const contexto = (mode: string) => ({
+      orgId: "org1", subject: { kind: "user", userId: "u1" }, conversationId: "c1",
+      taskId: "00000000-0000-4000-8000-0000000000e2", mode, workflowVersion: "max-v1",
+      controlVersion: 0, deadline: Date.now() + 30_000, budgetUsd: 0.25, maxConcurrency: 1,
+    }) as never;
+    for (const mode of ["simulation", "staging"]) {
+      expect(await withExecution(contexto(mode), () => sendDocument(params()))).toEqual({ fallback: "link" });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("piloto: destinatário fora da lista LANÇA e o bridge nunca é chamado; o da lista passa", async () => {
+    vi.stubEnv("MAX_WHATSAPP_PILOT_ALLOWLIST", JSON.stringify(["5511911111111"]));
+    await expect(sendDocument(params())).rejects.toThrow("whatsapp_pilot_recipient_denied");
+    expect(fetchMock).not.toHaveBeenCalled();
+    // Lista vazia ou malformada nega tudo (mesma regra do sendText).
+    vi.stubEnv("MAX_WHATSAPP_PILOT_ALLOWLIST", "[]");
+    await expect(sendDocument(params())).rejects.toThrow("whatsapp_pilot_recipient_denied");
+    vi.stubEnv("MAX_WHATSAPP_PILOT_ALLOWLIST", "nao-e-json");
+    await expect(sendDocument(params())).rejects.toThrow("whatsapp_pilot_recipient_denied");
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValue(ok({ messageId: "Z-PILOTO" }));
+    vi.stubEnv("MAX_WHATSAPP_PILOT_ALLOWLIST", JSON.stringify([TO]));
+    expect(await sendDocument(params())).toEqual({ messageId: "Z-PILOTO" });
   });
 
   it("o pedido não leva base64 nem o arquivo (só o link, JSON pequeno)", async () => {

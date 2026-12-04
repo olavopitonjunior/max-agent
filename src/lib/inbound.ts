@@ -1,14 +1,14 @@
 import { captureDispatchFence, DispatchFenceSchema, withCapturedPrivacy, withDeliveryFence, withTransportFence, TransportAcceptedCommitError, type DispatchFence } from "./runtime/delivery-fence";
 import { randomUUID } from "node:crypto";
 import { query } from "./db";
-import { sendText, sendDocument, connectionStatus, markReadTyping, type InboundMessage } from "./transport";
+import { sendText, sendDocument, tetoDoTextoMs, connectionStatus, markReadTyping, type InboundMessage } from "./transport";
 import { MARCADOR_LINK_ENVIADO, nomeNaConversa, type AnexoDeSaida } from "@/graph/documentos";
 import { derivarInterativo, PREFIXO_OPCAO } from "./interativo";
 import { falhaDaMensagemMeta, inoperanciaDoErro } from "./transport/erro";
 import { observeConnection } from "./connection";
 import { abrirJanela } from "./janela24h";
 import { log } from "./log";
-import { PASSO_MINIMO_MS, prazoFinalDosAnexosMs, restanteAteOPrazoMs } from "./orcamento-turno";
+import { PASSO_MINIMO_MS, prazoDoPassoDoAnexoMs, prazoFinalDosAnexosMs, restanteAteOPrazoMs, tetoDoLinkMs } from "./orcamento-turno";
 import { redigir, CAMPOS_DA_AUDITORIA, redigirCredito } from "./pii";
 import { runTurn, type TurnResult } from "@/graph/graph";
 import { remetenteConhecido } from "./identity";
@@ -352,6 +352,15 @@ export const TEXTO_REENVIO_SENSIVEL =
 /** O que a pessoa lê no lugar do marcador `[link enviado]` quando só o texto gravado é reenviado. */
 const FRASE_LINK_NAO_REENVIADO = "(o link não é reenviado; peça o documento de novo)";
 
+/**
+ * O marcador e, se vier colada logo abaixo, a linha que fala da validade do link (`O link vale por 10 minutos.`
+ * do download; `Válido até <data>.` das certidões): sem o link, a promessa de validade não pode ir à pessoa.
+ */
+const LINK_GRAVADO_E_VALIDADE = new RegExp(
+  `${MARCADOR_LINK_ENVIADO.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\nO link vale por 10 minutos\\.|\\nVálido até [^\\n]*)?`,
+  "g"
+);
+
 /** O ruído do fim de uma entrega de anexo: o desfecho só vai ao log, nunca ao banco nem à pessoa. */
 type DesfechoDoAnexo = "anexado" | "link" | "parar";
 
@@ -371,8 +380,9 @@ type DesfechoDoAnexo = "anexado" | "link" | "parar";
  * tudo, sem mandar link nenhum.
  *
  * Orçamento de tempo (`orcamento-turno.ts`): os anexos saem em série dentro de uma function de 60 s. O prazo final
- * é `inicioDoTurnoMs + orçamento - margem do link`; cada passo de rede usa o menor entre o seu teto e o que resta, e
- * sem tempo útil o anexo é PULADO e o link sai na hora. Cada item recebe o arquivo ou o seu link, nunca os dois por
+ * é `inicioDoTurnoMs + orçamento - margem do commit`; o passo do ANEXO acaba antes dele, com o teto do texto do
+ * transporte + 2 s reservados ao link de fallback (que ganha prazo próprio, `timeoutMs`). Cada passo de rede usa o
+ * menor entre o seu teto e o que resta, e sem tempo útil o anexo é PULADO e o link sai na hora. Cada item recebe o arquivo ou o seu link, nunca os dois por
  * escolha nossa e nunca nenhum dos dois. `inicioDoTurnoMs` vem de quem iniciou a function (`processInboundNow`,
  * `sweepInbound`); sem ele vale o início desta chamada.
  */
@@ -383,6 +393,10 @@ async function entregarAnexos(
   inicioDoTurnoMs: number = Date.now()
 ): Promise<void> {
   const prazoFinalMs = prazoFinalDosAnexosMs(inicioDoTurnoMs);
+  // O passo do ANEXO acaba antes do prazo final: o resto é reservado ao texto do link de fallback (teto do texto do
+  // transporte + folga), senão um anexo lento deixaria a pessoa sem o arquivo E sem o link.
+  const textoMs = tetoDoTextoMs();
+  const prazoDoAnexoMs = prazoDoPassoDoAnexoMs(prazoFinalMs, textoMs);
   const cinto = <T>(fn: () => Promise<T>) =>
     withTransportFence({ table: "inbound_queue", id: row.id, phone: row.from_phone, fence }, fn);
   const parar = (err: unknown) =>
@@ -394,7 +408,7 @@ async function entregarAnexos(
     let dentro: Awaited<ReturnType<typeof sendDocument>> | undefined;
     try {
       // Sem tempo útil no orçamento do turno: nem tenta anexar, o link deste item sai agora (e os seguintes idem).
-      if (restanteAteOPrazoMs(prazoFinalMs) < PASSO_MINIMO_MS) {
+      if (restanteAteOPrazoMs(prazoDoAnexoMs) < PASSO_MINIMO_MS) {
         log.warn("inbound.anexo_sem_tempo", { messageId: row.message_id, rowId: row.id });
         desfecho = "link";
       } else {
@@ -408,7 +422,7 @@ async function entregarAnexos(
             ...(a.legenda ? { caption: a.legenda } : {}),
             quoteMessageId: row.message_id,
             inboundAtMs: row.timestamp_ms == null ? null : Number(row.timestamp_ms),
-            prazoFinalMs,
+            prazoFinalMs: prazoDoAnexoMs,
           },
           (enviar) => cinto(async () => (dentro = await enviar()))
         );
@@ -428,6 +442,8 @@ async function entregarAnexos(
           to: row.from_phone,
           body: `Não consegui anexar "${nomeNaConversa(a.nome)}". Aqui está o link:\n${a.url}\nO link vale por 10 minutos.`,
           quoteMessageId: row.message_id,
+          // Prazo próprio: o menor entre o teto do texto e o que resta até o prazo final (piso de 1 s).
+          timeoutMs: tetoDoLinkMs(textoMs, prazoFinalMs),
         })
       );
     } catch (err) {
@@ -521,7 +537,7 @@ export async function runQueued(row: InboundRow, inicioDoTurnoMs: number = Date.
      * marcador cru nunca vai à pessoa: troca-se por uma frase neutra.
      */
     if (afterReply === undefined && reply?.includes(MARCADOR_LINK_ENVIADO)) {
-      reply = reply.split(MARCADOR_LINK_ENVIADO).join(FRASE_LINK_NAO_REENVIADO);
+      reply = reply.replace(LINK_GRAVADO_E_VALIDADE, FRASE_LINK_NAO_REENVIADO);
     }
 
     let replyMessageId: string | null = null;

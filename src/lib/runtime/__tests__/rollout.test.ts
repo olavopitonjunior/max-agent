@@ -11,8 +11,9 @@ vi.mock('../../http', () => ({
   fetchWithTimeout: async (url: string) => { network.requests.push(url); return Response.json({ items: [{ id: 'fixture' }], truncated: false }); },
   imobproBase: () => 'https://fixture.test', IMOBPRO_TIMEOUT_MS: 8000,
   IMOBPRO_PROPOSAL_SEND_TIMEOUT_MS: 30000, IMOBPRO_CREDIT_REQUEST_TIMEOUT_MS: 30000,
-  IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS: 120000,
+  IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS: 30000,
   captacaoSendTimeoutMs: () => 30000,
+  META_TIMEOUT_MS: 10000, NEWTON_BRIDGE_TIMEOUT_MS: 15000,
 }));
 const enabled = JSON.stringify({ 'pilot-org': ['runtime', 'queries', 'marketing', 'handoff'] });
 const identity = (orgId: string) => ({ kind: 'user' as const, orgId, orgName: 'Synthetic', userId: 'user', userName: 'Synthetic' });

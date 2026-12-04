@@ -788,6 +788,21 @@ describe("chamadas à Graph API", () => {
     ]);
   });
 
+  it("sendText: timeoutMs reduz o teto de 10 s (reserva do link do anexo), nunca o aumenta", async () => {
+    const timeouts: number[] = [];
+    const original = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+      timeouts.push(ms);
+      return original(ms);
+    });
+    fetchMock.mockImplementation(async () => json(200, { messages: [{ id: "wamid.X" }] }));
+    await sendText({ to: "5511987654321", body: "oi" });
+    await sendText({ to: "5511987654321", body: "oi", timeoutMs: 3_000 });
+    await sendText({ to: "5511987654321", body: "oi", timeoutMs: 60_000 });
+    vi.restoreAllMocks();
+    expect(timeouts).toEqual([10_000, 3_000, 10_000]);
+  });
+
   it("sendText: erro vira MetaHttpError com o código — é ele que classifica canal × mensagem", async () => {
     fetchMock.mockResolvedValue(
       json(401, { error: { message: "Error validating access token", type: "OAuthException", code: 190 } })

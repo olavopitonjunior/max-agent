@@ -148,7 +148,8 @@ export const newtonBridgeAdapter: TransportAdapter = {
     const json = (await res.json().catch(() => ({}))) as { messageId?: unknown };
     return { messageId: typeof json.messageId === "string" && json.messageId ? json.messageId : null };
   },
-  async sendText({ to, body, quoteMessageId }) {
+  textTimeoutMs: NEWTON_BRIDGE_TIMEOUT_MS,
+  async sendText({ to, body, quoteMessageId, timeoutMs }) {
     if (!DESTINO.test(to)) throw new Error("newton_bridge_destino_invalido");
     const { url, token } = config();
     const citar = !!quoteMessageId && !quoteMessageId.startsWith(NEWTON_SYNTHETIC_PREFIX);
@@ -163,7 +164,7 @@ export const newtonBridgeAdapter: TransportAdapter = {
           ...(citar ? { context: { message_id: quoteMessageId } } : {}),
         }),
       },
-      NEWTON_BRIDGE_TIMEOUT_MS
+      timeoutMs === undefined ? NEWTON_BRIDGE_TIMEOUT_MS : Math.min(NEWTON_BRIDGE_TIMEOUT_MS, timeoutMs)
     );
     if (!res.ok) {
       // Só o status: o `error` do bridge pode ecoar o corpo da Z-API.

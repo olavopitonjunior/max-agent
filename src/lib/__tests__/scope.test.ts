@@ -326,9 +326,9 @@ describe("document.send — timeout por verbo e motivo", () => {
       args: { negocio_id: "n1", tipo: "contrato" },
     } as never);
 
-  it("document.send espera pelo menos 120 s (monta PDF/ZIP na chamada); os demais verbos seguem em 8 s", () => {
-    expect(timeoutDaLeitura("document.send")).toBeGreaterThanOrEqual(120_000);
-    expect(timeoutDaLeitura("document.send")).toBe(120_000);
+  it("document.send espera 30 s no máximo (cabe na função de 60 s); os demais verbos seguem em 8 s", () => {
+    expect(timeoutDaLeitura("document.send")).toBe(30_000);
+    expect(timeoutDaLeitura("document.send")).toBeLessThan(60_000);
     expect(timeoutDaLeitura("deal.list")).toBe(8_000);
     expect(timeoutDaLeitura("document.list")).toBe(8_000);
   });
