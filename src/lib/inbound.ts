@@ -363,6 +363,15 @@ export function textoDeReenvioSensivel(replyGravado: string | null): string {
 /** O que a pessoa lê no lugar do marcador `[link enviado]` quando só o texto gravado é reenviado. */
 const FRASE_LINK_NAO_REENVIADO = "(o link não é reenviado; peça o documento de novo)";
 
+/**
+ * O marcador e, se vier colada logo abaixo, a linha que fala da validade do link (`O link vale por 10 minutos.`
+ * do download; `Válido até <data>.` das certidões): sem o link, a promessa de validade não pode ir à pessoa.
+ */
+const LINK_GRAVADO_E_VALIDADE = new RegExp(
+  `${MARCADOR_LINK_ENVIADO.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\nO link vale por 10 minutos\\.|\\nVálido até [^\\n]*)?`,
+  "g"
+);
+
 /** O ruído do fim de uma entrega de anexo: o desfecho só vai ao log, nunca ao banco nem à pessoa. */
 type DesfechoDoAnexo = "anexado" | "link" | "parar";
 
@@ -539,7 +548,7 @@ export async function runQueued(row: InboundRow, inicioDoTurnoMs: number = Date.
      * marcador cru nunca vai à pessoa: troca-se por uma frase neutra.
      */
     if (afterReply === undefined && reply?.includes(MARCADOR_LINK_ENVIADO)) {
-      reply = reply.split(MARCADOR_LINK_ENVIADO).join(FRASE_LINK_NAO_REENVIADO);
+      reply = reply.replace(LINK_GRAVADO_E_VALIDADE, FRASE_LINK_NAO_REENVIADO);
     }
 
     let replyMessageId: string | null = null;

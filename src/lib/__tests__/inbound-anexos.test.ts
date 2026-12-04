@@ -213,6 +213,19 @@ describe("runQueued — retentativa (limitação conhecida)", () => {
     expect(textosEnviados()[0]).toContain("peça o documento de novo");
   });
 
+  it("a linha de validade some junto com o marcador: a reenvio não afirma '10 minutos' nem 'válido até' de um link que não vai", async () => {
+    const r = row({ attempts: 2, reply_text: `Aqui está "Contrato.pdf":\n[link enviado]\nO link vale por 10 minutos.` });
+    await runQueued(r as never);
+    expect(textosEnviados()[0]).toBe(`Aqui está "Contrato.pdf":\n(o link não é reenviado; peça o documento de novo)`);
+    expect(textosEnviados()[0]).not.toMatch(/10 minutos/);
+
+    sendText.mockClear();
+    const c = row({ attempts: 2, reply_text: `Link das certidões do negócio:\n[link enviado]\nVálido até 14/12/2026.` });
+    await runQueued(c as never);
+    expect(textosEnviados()[0]).toBe(`Link das certidões do negócio:\n(o link não é reenviado; peça o documento de novo)`);
+    expect(textosEnviados()[0]).not.toMatch(/Válido até|10 minutos/);
+  });
+
   it("retentativa de uma resposta comum segue idêntica", async () => {
     expect(await runQueued(row({ attempts: 2, reply_text: "Resposta pronta" }) as never)).toBe("done");
     expect(textosEnviados()).toEqual(["Resposta pronta"]);
