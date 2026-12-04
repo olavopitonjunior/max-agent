@@ -262,7 +262,8 @@ export function lerMotivoSemEnvio(v: unknown): MotivoSemEnvio | undefined | null
 
 /**
  * O transporte deste deploy anexa documento a ESTA conversa AGORA? Só se TODAS valem:
- *  - o adapter ativo declara `capabilities().documents` (Meta; o bridge do Newton e o transporte `log` não);
+ *  - o adapter ativo declara `capabilities().documents` (Meta sempre; o bridge do Newton só com
+ *    `NEWTON_BRIDGE_DOCUMENTOS=true`; o transporte `log` não);
  *  - o kill switch `MAX_OUTBOUND_KILL` está desligado;
  *  - a janela de 24 h da Meta está aberta para a pessoa (com 1 h de folga: 23 h, ver `JANELA_DE_ANEXO_MS`).
  *    Numa resposta a uma mensagem que acabou de chegar a janela está aberta por definição (`inboundEmMs`

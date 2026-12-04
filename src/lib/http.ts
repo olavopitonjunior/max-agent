@@ -28,6 +28,14 @@ export const META_DOCUMENT_TIMEOUT_MS = 15_000;
 /** Bridge do Newton: repassa para a Z-API dentro do próprio POST; 15s cobre o salto extra. */
 export const NEWTON_BRIDGE_TIMEOUT_MS = 15_000;
 
+/**
+ * Bridge do Newton, ANEXO de documento: o bridge baixa o arquivo do CM (até 20 s) e o entrega à Z-API (até 30 s)
+ * dentro do mesmo POST, e a função dele tem 60 s. 45 s cobre um download lento + envio normal sem passar do
+ * limite do bridge; estourar é fallback para o link, nunca resposta perdida. Os anexos saem em série e a função do
+ * motor tem 60 s: o pior caso de UM anexo já consome a maior parte do turno.
+ */
+export const NEWTON_BRIDGE_DOCUMENT_TIMEOUT_MS = 45_000;
+
 /** ImobPro: consultas de identidade/RAG/escrita. A transcrição é a exceção —
  * sobe até 3 MB em base64 E espera o Gemini transcrever um áudio que pode ter
  * minutos; 20s cortava exatamente as mídias que MAX_MEDIA_BYTES aceita

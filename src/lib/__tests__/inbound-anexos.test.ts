@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * `runQueued` e os ANEXOS da resposta (`enviar_documento`, PR4).
@@ -84,7 +84,7 @@ describe("runQueued — anexos da resposta", () => {
     expect(sendDocument).toHaveBeenCalledTimes(1);
     expect(sendDocument.mock.calls[0][0]).toEqual({
       to: "5511999990000", url: LINK, filename: "Contrato Final.pdf", mime: "application/pdf",
-      quoteMessageId: "wamid.in-a1", inboundAtMs: r.timestamp_ms,
+      quoteMessageId: "wamid.in-a1", inboundAtMs: r.timestamp_ms, prazoFinalMs: expect.any(Number),
     });
     expect(sendText.mock.invocationCallOrder[0]).toBeLessThan(sendDocument.mock.invocationCallOrder[0]);
   });
@@ -250,6 +250,87 @@ describe("runQueued — o cinto envolve só o envio (2º argumento do sendDocume
 
     expect(await runQueued(row() as never)).toBe("done");
 
+    expect(textosEnviados()).toHaveLength(1);
+  });
+});
+
+describe("runQueued — orçamento de tempo dos anexos (60 s do turno, 5 s de margem para o link)", () => {
+  const T0 = Date.UTC(2026, 11, 4, 12, 0, 0);
+  const PRAZO = (inicio: number) => inicio + 60_000 - 5_000;
+  const OUTRO = (n: number) => ({ ...ANEXO, url: `${LINK}-${n}`, nome: `Doc ${n}.pdf` });
+  const avanca = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(T0);
+    vi.stubEnv("MAX_TURNO_ORCAMENTO_MS", "");
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  it("(a) com folga: tenta anexar, passa o prazo final (início + 60 s - 5 s) e não manda link", async () => {
+    vi.mocked(runTurn).mockResolvedValue(turno() as never);
+    expect(await runQueued(row({ timestamp_ms: T0 - 5_000 }) as never, T0)).toBe("done");
+    expect(sendDocument).toHaveBeenCalledTimes(1);
+    expect(sendDocument.mock.calls[0][0].prazoFinalMs).toBe(PRAZO(T0));
+    expect(sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it("MAX_TURNO_ORCAMENTO_MS troca o orçamento; valor inválido cai em 60 s", async () => {
+    vi.mocked(runTurn).mockResolvedValue(turno() as never);
+    vi.stubEnv("MAX_TURNO_ORCAMENTO_MS", "30000");
+    await runQueued(row() as never, T0);
+    expect(sendDocument.mock.calls[0][0].prazoFinalMs).toBe(T0 + 30_000 - 5_000);
+    vi.stubEnv("MAX_TURNO_ORCAMENTO_MS", "abc");
+    sendDocument.mockClear();
+    await runQueued(row() as never, T0);
+    expect(sendDocument.mock.calls[0][0].prazoFinalMs).toBe(PRAZO(T0));
+  });
+
+  it("(b) pouco tempo: ainda tenta, com o prazo final apertado (o transporte reduz o teto ao que resta)", async () => {
+    vi.mocked(runTurn).mockResolvedValue(turno() as never);
+    const inicio = T0 - 40_000; // 15 s sobram até o prazo final
+    await runQueued(row() as never, inicio);
+    expect(sendDocument).toHaveBeenCalledTimes(1);
+    expect(sendDocument.mock.calls[0][0].prazoFinalMs - Date.now()).toBe(15_000);
+  });
+
+  it("(c) quase sem tempo: nem chama o envio, o link sai na hora e a linha termina done", async () => {
+    vi.mocked(runTurn).mockResolvedValue(turno() as never);
+    const inicio = T0 - 53_000; // 2 s sobram: abaixo do mínimo útil de 3 s
+    expect(await runQueued(row() as never, inicio)).toBe("done");
+    expect(sendDocument).not.toHaveBeenCalled();
+    expect(sendText).toHaveBeenCalledTimes(2);
+    expect(textosEnviados()[1]).toContain(LINK);
+    expect(statusFinal().some((s) => s.includes("failed"))).toBe(false);
+    expect(gravado()).not.toContain(TOKEN);
+  });
+
+  it("(d) o orçamento acaba no meio do loop: os restantes ganham o link, nenhum se perde nem repete", async () => {
+    const anexos = [ANEXO, OUTRO(2), OUTRO(3), OUTRO(4)];
+    vi.mocked(runTurn).mockResolvedValue(turno({ anexos }) as never);
+    // 1º anexa em 40 s (sobram 15 s); o 2º leva 20 s e estoura o prazo: devolve fallback; o 3º e o 4º nem tentam.
+    sendDocument
+      .mockImplementationOnce(async () => { avanca(40_000); return { messageId: "wamid.DOC1" }; })
+      .mockImplementationOnce(async () => { avanca(20_000); return { fallback: "link" }; });
+
+    expect(await runQueued(row() as never, T0)).toBe("done");
+
+    expect(sendDocument).toHaveBeenCalledTimes(2);
+    const textos = textosEnviados();
+    // 1 texto da resposta + links do 2º, 3º e 4º; o 1º foi anexado e NÃO ganha link.
+    expect(textos).toHaveLength(4);
+    expect(textos.some((t) => t.includes(`${LINK}\n`))).toBe(false);
+    for (const n of [2, 3, 4]) expect(textos.filter((t) => t.includes(`${LINK}-${n}`))).toHaveLength(1);
+  });
+
+  it("anexo pulado por falta de tempo não impede o seguinte de ser tentado se ainda houver prazo (nunca por ordem, só por relógio)", async () => {
+    vi.mocked(runTurn).mockResolvedValue(turno({ anexos: [ANEXO, OUTRO(2)] }) as never);
+    sendDocument.mockImplementationOnce(async () => { avanca(10_000); return { messageId: "wamid.DOC1" }; });
+    await runQueued(row() as never, T0);
+    expect(sendDocument).toHaveBeenCalledTimes(2);
     expect(textosEnviados()).toHaveLength(1);
   });
 });

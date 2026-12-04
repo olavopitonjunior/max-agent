@@ -8,6 +8,7 @@ import { falhaDaMensagemMeta, inoperanciaDoErro } from "./transport/erro";
 import { observeConnection } from "./connection";
 import { abrirJanela } from "./janela24h";
 import { log } from "./log";
+import { PASSO_MINIMO_MS, prazoFinalDosAnexosMs, restanteAteOPrazoMs } from "./orcamento-turno";
 import { redigir, CAMPOS_DA_AUDITORIA, redigirCredito } from "./pii";
 import { runTurn, type TurnResult } from "@/graph/graph";
 import { remetenteConhecido } from "./identity";
@@ -357,16 +358,31 @@ type DesfechoDoAnexo = "anexado" | "link" | "parar";
 /**
  * Anexa cada arquivo à conversa, na ordem, DEPOIS do texto da resposta (a linha já está `done`).
  *
- * Cada item é preparado (download + upload) FORA do cinto e só o envio da mensagem roda no seu próprio cinto de
- * transporte (`withTransportFence`: privacidade, controle da conversa e trava da linha), igual ao `sendText`: o
- * cinto segura uma conexão do pool e travas, e não pode durar o tempo do I/O lento. Qualquer `{ fallback: "link" }` ou exceção vira UM segundo texto curto com o link DAQUELE item. Nunca
+ * Cada item é preparado FORA do cinto e só o envio roda no seu próprio cinto de transporte (`withTransportFence`:
+ * privacidade, controle da conversa e trava da linha), igual ao `sendText`. Na Meta, preparar é download + upload
+ * (segundos de I/O fora do cinto) e o cinto segura só o `POST /messages`. No bridge do Newton o motor não baixa
+ * nada: preparar é só validar o link, e o cinto envolve o `POST /api/send` INTEIRO, que espera o bridge baixar e
+ * entregar o arquivo. Por desenho, então, o cinto do bridge segura uma conexão do pool e as travas por até
+ * `NEWTON_BRIDGE_DOCUMENT_TIMEOUT_MS` (45 s; menos se o orçamento do turno apertar). Qualquer `{ fallback: "link" }` ou exceção vira UM segundo texto curto com o link DAQUELE item. Nunca
  * marca a linha como falha e nunca lança: a pessoa já recebeu a resposta. O segundo texto não é gravado (o link é
  * credencial de 10 minutos) e `TransportAcceptedCommitError` conta como entregue (o provedor aceitou).
  *
  * O cinto recusa (`execution_revoked`/`control_conflict`) = privacidade apagada ou humano assumiu a conversa: para
  * tudo, sem mandar link nenhum.
+ *
+ * Orçamento de tempo (`orcamento-turno.ts`): os anexos saem em série dentro de uma function de 60 s. O prazo final
+ * é `inicioDoTurnoMs + orçamento - margem do link`; cada passo de rede usa o menor entre o seu teto e o que resta, e
+ * sem tempo útil o anexo é PULADO e o link sai na hora. Cada item recebe o arquivo ou o seu link, nunca os dois por
+ * escolha nossa e nunca nenhum dos dois. `inicioDoTurnoMs` vem de quem iniciou a function (`processInboundNow`,
+ * `sweepInbound`); sem ele vale o início desta chamada.
  */
-async function entregarAnexos(row: InboundRow, fence: DispatchFence, anexos: AnexoDeSaida[]): Promise<void> {
+async function entregarAnexos(
+  row: InboundRow,
+  fence: DispatchFence,
+  anexos: AnexoDeSaida[],
+  inicioDoTurnoMs: number = Date.now()
+): Promise<void> {
+  const prazoFinalMs = prazoFinalDosAnexosMs(inicioDoTurnoMs);
   const cinto = <T>(fn: () => Promise<T>) =>
     withTransportFence({ table: "inbound_queue", id: row.id, phone: row.from_phone, fence }, fn);
   const parar = (err: unknown) =>
@@ -377,20 +393,27 @@ async function entregarAnexos(row: InboundRow, fence: DispatchFence, anexos: Ane
     // como "anexado" quando o provedor aceitou de fato (não foi `{ fallback }`, que não entregou nada).
     let dentro: Awaited<ReturnType<typeof sendDocument>> | undefined;
     try {
-      // Só o ENVIO (`POST /messages`) roda no cinto: baixar e subir o arquivo levam segundos e seguram nada.
-      const r = await sendDocument(
-        {
-          to: row.from_phone,
-          url: a.url,
-          filename: a.nome,
-          mime: a.mime,
-          ...(a.legenda ? { caption: a.legenda } : {}),
-          quoteMessageId: row.message_id,
-          inboundAtMs: row.timestamp_ms == null ? null : Number(row.timestamp_ms),
-        },
-        (enviar) => cinto(async () => (dentro = await enviar()))
-      );
-      desfecho = "fallback" in r ? "link" : "anexado";
+      // Sem tempo útil no orçamento do turno: nem tenta anexar, o link deste item sai agora (e os seguintes idem).
+      if (restanteAteOPrazoMs(prazoFinalMs) < PASSO_MINIMO_MS) {
+        log.warn("inbound.anexo_sem_tempo", { messageId: row.message_id, rowId: row.id });
+        desfecho = "link";
+      } else {
+        // Meta: só o `POST /messages` roda no cinto. Bridge do Newton: o cinto envolve o POST ao bridge inteiro.
+        const r = await sendDocument(
+          {
+            to: row.from_phone,
+            url: a.url,
+            filename: a.nome,
+            mime: a.mime,
+            ...(a.legenda ? { caption: a.legenda } : {}),
+            quoteMessageId: row.message_id,
+            inboundAtMs: row.timestamp_ms == null ? null : Number(row.timestamp_ms),
+            prazoFinalMs,
+          },
+          (enviar) => cinto(async () => (dentro = await enviar()))
+        );
+        desfecho = "fallback" in r ? "link" : "anexado";
+      }
     } catch (err) {
       if (err instanceof TransportAcceptedCommitError) desfecho = dentro && !("fallback" in dentro) ? "anexado" : "link";
       else if (parar(err)) desfecho = "parar";
@@ -416,7 +439,7 @@ async function entregarAnexos(row: InboundRow, fence: DispatchFence, anexos: Ane
   }
 }
 
-export async function runQueued(row: InboundRow): Promise<SettleStatus> {
+export async function runQueued(row: InboundRow, inicioDoTurnoMs: number = Date.now()): Promise<SettleStatus> {
   if (process.env.MAX_OUTBOUND_KILL === "true") {
     await query(`UPDATE inbound_queue SET status='pending',attempts=GREATEST(attempts-1,0),last_error='outbound_disabled: held without attempt' WHERE id=$1`,[row.id]);
     return "retry";
@@ -552,7 +575,7 @@ export async function runQueued(row: InboundRow): Promise<SettleStatus> {
     );
 
     // Anexos DEPOIS de a linha liquidada: nada do que acontecer aqui reenvia o texto (a falha vira link em texto).
-    if (anexos.length > 0) await entregarAnexos(row, dispatchFence, anexos);
+    if (anexos.length > 0) await entregarAnexos(row, dispatchFence, anexos, inicioDoTurnoMs);
 
     // Fecha o laço no log: quem buscar pelo messageId vê a conversa inteira,
     // do aceite no webhook até o id da resposta que saiu.
@@ -680,12 +703,14 @@ export async function runQueued(row: InboundRow): Promise<SettleStatus> {
 const EXECUTION_BUDGET_MS = 20_000;
 
 export async function processInboundNow(id: string): Promise<void> {
-  const deadline = Date.now() + EXECUTION_BUDGET_MS;
+  // Início da function: é a referência do orçamento de 60 s dos anexos (`orcamento-turno.ts`).
+  const inicioMs = Date.now();
+  const deadline = inicioMs + EXECUTION_BUDGET_MS;
   try {
     if (!(await podeResponder())) return; // a linha fica pending; o cron retoma
     const row = await claimById(id);
     if (!row) return; // o cron chegou primeiro, ou há outro turn deste telefone
-    const resultado = await runQueued(row);
+    const resultado = await runQueued(row, inicioMs);
 
     /**
      * Drena o que ficou represado DESTE telefone — só se ESTE turn fechou.
@@ -709,7 +734,7 @@ export async function processInboundNow(id: string): Promise<void> {
      * a serialização que acabou de ser criada. Só até o deadline: o que sobrar
      * é atraso de até um minuto (cron), nunca perda.
      */
-    await drenarTelefone(row.from_phone, deadline);
+    await drenarTelefone(row.from_phone, deadline, inicioMs);
   } catch (err) {
     console.error(
       "[inbound] caminho rápido falhou:",
@@ -727,7 +752,7 @@ export async function processInboundNow(id: string): Promise<void> {
  */
 const DRENO_MAX = 5;
 
-async function drenarTelefone(phone: string, deadline: number): Promise<void> {
+async function drenarTelefone(phone: string, deadline: number, inicioMs: number): Promise<void> {
   for (let i = 0; i < DRENO_MAX; i++) {
     // Antes de REIVINDICAR, nunca no meio: sem tempo para mais um turn, o que
     // resta fica `pending` para o cron.
@@ -763,7 +788,7 @@ async function drenarTelefone(phone: string, deadline: number): Promise<void> {
     // Falhou → para de drenar. A linha voltou a `pending` (com ou sem
     // tentativa contada) e o cron a retoma; insistir aqui — sobretudo quando
     // o canal acabou de recusar — só repetiria o mesmo erro cinco vezes.
-    if ((await runQueued(row)) !== "done") return;
+    if ((await runQueued(row, inicioMs)) !== "done") return;
   }
   log.warn("inbound.dreno_estourou", { phone, limite: DRENO_MAX });
 }
@@ -789,7 +814,8 @@ export interface InboundTotals {
  * o que não coube fica `pending` e a próxima varredura (1 min) continua.
  */
 export async function sweepInbound(limit = 20): Promise<InboundTotals> {
-  const deadline = Date.now() + EXECUTION_BUDGET_MS;
+  const inicioMs = Date.now();
+  const deadline = inicioMs + EXECUTION_BUDGET_MS;
   const totals: InboundTotals = {
     claimed: 0,
     done: 0,
@@ -820,11 +846,11 @@ export async function sweepInbound(limit = 20): Promise<InboundTotals> {
     const row = await claimById(id);
     if (!row) continue;
     totals.claimed += 1;
-    const r = await runQueued(row);
+    const r = await runQueued(row, inicioMs);
     totals[r] += 1;
     // O caminho rápido pode ter morrido antes de drenar: a rajada deste
     // telefone também é responsabilidade da varredura.
-    if (r === "done") await drenarTelefone(row.from_phone, deadline);
+    if (r === "done") await drenarTelefone(row.from_phone, deadline, inicioMs);
   }
   return totals;
 }

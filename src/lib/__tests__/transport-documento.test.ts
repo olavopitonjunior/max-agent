@@ -376,3 +376,67 @@ describe("sendDocument — instante da mensagem inválido cai no banco", () => {
     expect(janelaDeAnexoAbertaPorInstante(Date.now() - 1000)).toBe(true);
   });
 });
+
+describe("sendDocument (Meta): orçamento do turno (prazoFinalMs)", () => {
+  const T0 = Date.UTC(2026, 11, 4, 12, 0, 0);
+  let timeouts: number[];
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(T0);
+    timeouts = [];
+    const original = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+      timeouts.push(ms);
+      return original(ms);
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("(a) com folga: os três passos usam os tetos de sempre (15 s, 15 s, 10 s)", async () => {
+    await expect(sendDocument(params({ prazoFinalMs: T0 + 55_000 }))).resolves.toEqual({ messageId: "wamid.DOC" });
+    expect(timeouts).toEqual([15_000, 15_000, 10_000]);
+  });
+
+  it("sem prazo: comportamento de antes (tetos de sempre)", async () => {
+    await expect(sendDocument(params())).resolves.toEqual({ messageId: "wamid.DOC" });
+    expect(timeouts).toEqual([15_000, 15_000, 10_000]);
+  });
+
+  it("(b) pouco tempo: cada passo cai para o que resta", async () => {
+    await expect(sendDocument(params({ prazoFinalMs: T0 + 7_000 }))).resolves.toEqual({ messageId: "wamid.DOC" });
+    expect(timeouts).toEqual([7_000, 7_000, 7_000]);
+  });
+
+  it("(c) quase sem tempo: nenhuma chamada de rede, vira o link", async () => {
+    await expect(sendDocument(params({ prazoFinalMs: T0 + 2_000 }))).resolves.toEqual({ fallback: "link" });
+    expect(chamadas).toEqual([]);
+  });
+
+  it("o download consome o orçamento: sem tempo para o upload, vira o link e nada é entregue", async () => {
+    stubFetch({
+      download: () => {
+        vi.setSystemTime(Date.now() + 8_000); // sobram 2 s: abaixo do mínimo útil
+        return new Response(PDF, { headers: { "content-length": String(PDF.length) } });
+      },
+    });
+    await expect(sendDocument(params({ prazoFinalMs: T0 + 10_000 }))).resolves.toEqual({ fallback: "link" });
+    expect(falou("/media")).toHaveLength(0);
+    expect(falou("/messages")).toHaveLength(0);
+  });
+
+  it("o upload consome o orçamento: a mensagem não sai (fallback dentro do cinto) e o link é o desfecho", async () => {
+    stubFetch({
+      upload: () => {
+        vi.setSystemTime(Date.now() + 8_000);
+        return Response.json({ id: "MEDIA1" });
+      },
+    });
+    const comCinto = async (enviar: () => Promise<unknown>) => enviar();
+    await expect(sendDocument(params({ prazoFinalMs: T0 + 10_000 }), comCinto as never)).resolves.toEqual({ fallback: "link" });
+    expect(falou("/messages")).toHaveLength(0);
+  });
+});
