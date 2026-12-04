@@ -1,6 +1,7 @@
 import { fetchWithTimeout, NEWTON_BRIDGE_DOCUMENT_TIMEOUT_MS, NEWTON_BRIDGE_TIMEOUT_MS, NEWTON_MEDIA_TIMEOUT_MS } from "../../http";
 import { log } from "../../log";
 import { MAX_MEDIA_BYTES } from "../../meta";
+import { tetoDoPassoMs } from "../../orcamento-turno";
 import { nomeDeArquivoSeguro, urlDeDocumentoPermitida } from "../documento";
 import { sniffMime, urlDeMidiaPermitida, ZAPI_MEDIA_PREFIX } from "../newton-media";
 import type {
@@ -33,7 +34,8 @@ import type {
  * download) e `sendPreparedDocument` faz UM `POST /api/send` com
  * `{to, document: {url, filename, mime, caption?}, context?}`; o bridge baixa e
  * entrega à Z-API em base64. O link é credencial (10 min): nunca vai a log nem a
- * erro. Qualquer falha vira `{fallback: "link"}` em `transport/index.ts`.
+ * erro. Qualquer falha vira `{fallback: "link"}` em `transport/index.ts`. O teto do POST é o menor entre
+ * `NEWTON_BRIDGE_DOCUMENT_TIMEOUT_MS` e o que resta do orçamento do turno (`orcamento-turno.ts`); sem tempo, não chama.
  */
 
 /** Teto do bridge (ele mesmo corta em 4096 antes de mandar). */
@@ -89,7 +91,7 @@ export const newtonBridgeAdapter: TransportAdapter = {
       documents: documentosLigados(),
     };
   },
-  async prepareDocument({ to, url, filename, mime, caption, quoteMessageId }): Promise<DocumentoPreparado | DocumentoFallback> {
+  async prepareDocument({ to, url, filename, mime, caption, quoteMessageId, prazoFinalMs }): Promise<DocumentoPreparado | DocumentoFallback> {
     const fallback = (motivo: string): DocumentoFallback => {
       log.warn("newton_bridge.documento_fallback", { motivo });
       return { fallback: "link" };
@@ -106,7 +108,8 @@ export const newtonBridgeAdapter: TransportAdapter = {
     } catch {
       return fallback("nao_configurado");
     }
-    const legenda = caption ? caption.slice(0, MAX_CAPTION_CHARS) : "";
+    // Corta em code points: `slice` por unidade UTF-16 podia partir um par substituto (emoji) ao meio.
+    const legenda = caption ? Array.from(caption).slice(0, MAX_CAPTION_CHARS).join("") : "";
     const citar = !!quoteMessageId && !quoteMessageId.startsWith(NEWTON_SYNTHETIC_PREFIX);
     return {
       to,
@@ -115,12 +118,16 @@ export const newtonBridgeAdapter: TransportAdapter = {
       filename: nomeDeArquivoSeguro(filename),
       ...(legenda ? { caption: legenda } : {}),
       ...(citar ? { quoteMessageId } : {}),
+      ...(prazoFinalMs !== undefined ? { prazoFinalMs } : {}),
     };
   },
   /** O ÚNICO passo dentro do cinto: um POST ao bridge. Qualquer falha lança só o motivo (o chamador cai no link). */
   async sendPreparedDocument(prepared) {
     if (!prepared.url || !prepared.mime) throw new NewtonBridgeDocumentoError("preparo_incompleto");
     const { url, token } = config();
+    // Orçamento do turno: o menor entre os 45 s do anexo e o que resta. Sem tempo, nem chama (o link sai).
+    const teto = tetoDoPassoMs(NEWTON_BRIDGE_DOCUMENT_TIMEOUT_MS, prepared.prazoFinalMs);
+    if (teto === null) throw new NewtonBridgeDocumentoError("sem_tempo");
     let res: Response;
     try {
       res = await fetchWithTimeout(
@@ -139,7 +146,7 @@ export const newtonBridgeAdapter: TransportAdapter = {
             ...(prepared.quoteMessageId ? { context: { message_id: prepared.quoteMessageId } } : {}),
           }),
         },
-        NEWTON_BRIDGE_DOCUMENT_TIMEOUT_MS
+        teto
       );
     } catch (err) {
       // A mensagem do wrapper de timeout leva host e caminho; aqui só o motivo.

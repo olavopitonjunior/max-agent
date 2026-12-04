@@ -248,6 +248,8 @@ export async function sendDocument(
     quoteMessageId?: string;
     /** Instante da mensagem da PESSOA que originou esta resposta (ms). Não vai ao provedor. */
     inboundAtMs?: number | null;
+    /** Instante (epoch ms) em que o anexo deve ter acabado (orçamento do turno); limita o teto de cada passo de rede. */
+    prazoFinalMs?: number;
   },
   comCinto?: (enviar: () => Promise<SendResult | DocumentoFallback>) => Promise<SendResult | DocumentoFallback>
 ): Promise<SendResult | DocumentoFallback> {

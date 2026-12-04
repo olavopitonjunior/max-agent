@@ -143,6 +143,8 @@ export interface DocumentoPreparado {
   url?: string;
   /** newton-bridge: tipo declarado (pdf ou zip). */
   mime?: string;
+  /** Instante (epoch ms) até o qual o envio deve terminar (orçamento do turno); cada passo de rede se limita a ele. */
+  prazoFinalMs?: number;
   filename: string;
   caption?: string;
   quoteMessageId?: string;
@@ -210,6 +212,8 @@ export interface TransportAdapter {
     mime: string;
     caption?: string;
     quoteMessageId?: string;
+    /** Instante (epoch ms) em que o anexo deve ter acabado; cada passo de rede usa o menor entre o seu teto e o que resta. */
+    prazoFinalMs?: number;
   }): Promise<DocumentoPreparado | DocumentoFallback>;
   /** 2º passo: entrega o documento preparado. É o único que roda DENTRO do cinto. Ausente junto com `prepareDocument`. */
   sendPreparedDocument?(prepared: DocumentoPreparado): Promise<SendResult>;

@@ -300,6 +300,53 @@ describe("newtonBridgeAdapter: documentos", () => {
     }
   });
 
+  describe("orçamento do turno (prazoFinalMs)", () => {
+    const T0 = Date.UTC(2026, 11, 4, 12, 0, 0);
+    let timeouts: number[];
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      timeouts = [];
+      const original = AbortSignal.timeout.bind(AbortSignal);
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+        timeouts.push(ms);
+        return original(ms);
+      });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it("(a) com folga (ou sem prazo): usa o teto do anexo, 45 s", async () => {
+      fetchMock.mockImplementation(async () => ok({ messageId: "Z" }));
+      await sendDocument(params());
+      await sendDocument(params({ prazoFinalMs: T0 + 55_000 }));
+      expect(timeouts).toEqual([45_000, 45_000]);
+    });
+
+    it("(b) pouco tempo: o teto cai para o que resta até o prazo final", async () => {
+      fetchMock.mockImplementation(async () => ok({ messageId: "Z" }));
+      expect(await sendDocument(params({ prazoFinalMs: T0 + 12_000 }))).toEqual({ messageId: "Z" });
+      expect(timeouts).toEqual([12_000]);
+    });
+
+    it("(c) quase sem tempo: nenhum POST ao bridge, vira o link", async () => {
+      expect(await sendDocument(params({ prazoFinalMs: T0 + 2_000 }))).toEqual({ fallback: "link" });
+      expect(await sendDocument(params({ prazoFinalMs: T0 - 1_000 }))).toEqual({ fallback: "link" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it("legenda é cortada em code points: um emoji na posição 1024 não é partido ao meio", async () => {
+    fetchMock.mockImplementation(async () => ok({ messageId: "Z" }));
+    await sendDocument(params({ caption: `${"a".repeat(1023)}😀 resto` }));
+    const { caption } = JSON.parse(fetchMock.mock.calls[0][1].body).document;
+    expect(Array.from(caption)).toHaveLength(1024);
+    expect(caption.endsWith("😀")).toBe(true);
+    expect(caption).not.toMatch(/[\uD800-\uDBFF]$/);
+  });
+
   it("o timeout do anexo cobre download + envio no bridge (maior que o do texto, menor que o orçamento de 60 s)", async () => {
     const { NEWTON_BRIDGE_DOCUMENT_TIMEOUT_MS, NEWTON_BRIDGE_TIMEOUT_MS } = await import("../http");
     expect(NEWTON_BRIDGE_DOCUMENT_TIMEOUT_MS).toBeGreaterThan(NEWTON_BRIDGE_TIMEOUT_MS);
