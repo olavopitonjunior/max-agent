@@ -167,6 +167,72 @@ describe("persistência do link assinado (runTurn)", () => {
     expect(log.replyText).toContain("[link enviado]");
   });
 
+  describe("checkpoint (T4-M6 / I3): o link assinado não vai para o checkpointer", () => {
+    /** Tudo o que o saver guardou (checkpoints e escritas pendentes), com os bytes decodificados em texto. */
+    async function tudoQueOCheckpointerGuardou(): Promise<string> {
+      const { getCheckpointer } = await import("../graph");
+      const saver = (await getCheckpointer()) as unknown as { storage: unknown; writes: unknown };
+      const dec = new TextDecoder();
+      const visitar = (v: unknown): unknown => {
+        if (v instanceof Uint8Array) return dec.decode(v);
+        if (Array.isArray(v)) return v.map(visitar);
+        if (v && typeof v === "object") return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, visitar(x)]));
+        return v;
+      };
+      return JSON.stringify([visitar(saver.storage), visitar(saver.writes)]);
+    }
+
+    it("envio por LINK no texto: nem a resposta, nem `textosDeEnvio` guardam o token; a pessoa o recebe", async () => {
+      vi.stubEnv("AGENT_TRANSPORT", "log");
+      const r = await turno("me manda o contrato do meu negócio");
+      expect(r.reply).toContain(LINK);
+      const guardado = await tudoQueOCheckpointerGuardou();
+      expect(guardado.includes("Pronto, é o contrato da Rua A.")).toBe(true); // o dump enxerga o estado de verdade
+      expect(guardado.includes(TOKEN)).toBe(false);
+      expect(/max-documento/.test(guardado)).toBe(false);
+    });
+
+    it("com o transporte que anexa: `anexos[].url` não vai ao checkpointer, mas o anexo chega inteiro a quem entrega", async () => {
+      vi.stubEnv("AGENT_TRANSPORT", "");
+      const r = await turno("me manda o contrato do meu negócio");
+      expect(r.anexos).toEqual([expect.objectContaining({ url: LINK, nome: "Contrato de Compra e Venda.pdf" })]);
+      const guardado = await tudoQueOCheckpointerGuardou();
+      expect(guardado.includes("Pronto, é o contrato da Rua A.")).toBe(true);
+      expect(guardado.includes(TOKEN)).toBe(false);
+      expect(/max-documento/.test(guardado)).toBe(false);
+    });
+
+    it("o modelo falha DEPOIS do envio: a resposta é o texto real do envio (com link) e o checkpointer segue sem o token", async () => {
+      vi.stubEnv("AGENT_TRANSPORT", "log");
+      llm.mockReset();
+      llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: {} }], usage: uso } as never);
+      llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: uso } as never);
+      llm.mockRejectedValue(new Error("modelo fora do ar"));
+      const r = await turno("me manda o contrato do meu negócio");
+      expect(r.reply).toContain(LINK);
+      const guardado = await tudoQueOCheckpointerGuardou();
+      expect(guardado.includes(TOKEN)).toBe(false);
+    });
+
+    it("certidoes_link: o token de compartilhamento também fica fora do checkpointer", async () => {
+      vi.stubEnv("AGENT_TRANSPORT", "log");
+      const COMPARTILHA = "TokenDeCompartilhamentoDasCertidoes9";
+      const LINK_CERT = `https://staging.imobpro.ia.br/s/certidoes/${COMPARTILHA}`;
+      escopo.mockImplementation((async (p: { verb: string }) =>
+        p.verb === "document.send"
+          ? { items: [{ tipo: "certidoes_link", nome: "Certidões do negócio", mime: "text/html", tamanho_bytes: 0, versao: null, link_assinado: LINK_CERT, expira_em: "2026-12-14T20:10:00.000Z" }], truncated: false }
+          : { items: [{ id: "negocio-id-1", etapa: "Documentação", nome: "Venda da Rua A" }], truncated: false }) as never);
+      llm.mockReset();
+      llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: {} }], usage: uso } as never);
+      llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "certidoes_link" } }], usage: uso } as never);
+      llm.mockResolvedValue({ text: "Pronto, é o link das certidões.", toolCalls: [], usage: uso } as never);
+      const r = await turno("me manda o link das certidões do meu negócio");
+      expect(r.reply).toContain(LINK_CERT);
+      const guardado = await tudoQueOCheckpointerGuardou();
+      expect(guardado.includes(COMPARTILHA)).toBe(false);
+    });
+  });
+
   it("turno SEM link assinado: nada muda (sem replyGravado, texto igual)", async () => {
     vi.stubEnv("AGENT_TRANSPORT", "log");
     llm.mockReset();
