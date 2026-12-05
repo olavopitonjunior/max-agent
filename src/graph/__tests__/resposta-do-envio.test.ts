@@ -11,6 +11,7 @@ import {
   instrucaoDaPergunta,
   linhasDeOpcoes,
   respostaDoEnvioDoTurno,
+  reservaSemTextoDoModelo,
   perguntaDoEnvioParaAPessoa,
   temInstrucaoInterna,
 } from "../resposta-do-envio";
@@ -89,40 +90,59 @@ describe("Round 7 fix — a resposta do turno de envio sai SEMPRE do servidor, p
   const log = (outcome: string) => ({ name: "enviar_documento", args: {}, outcome });
 
   it("turno sem enviar_documento -> null (o texto do modelo segue como sempre)", () => {
-    expect(respostaDoEnvioDoTurno({ resultados: [{ tool: "listar_documentos", items: [], truncated: false }], trilha: [], podeEnviar: true })).toBeNull();
-    expect(respostaDoEnvioDoTurno({ resultados: [], trilha: [], podeEnviar: true })).toBeNull();
+    expect(respostaDoEnvioDoTurno({ resultados: [{ tool: "listar_documentos", items: [], truncated: false }], trilha: [] })).toBeNull();
+    expect(respostaDoEnvioDoTurno({ resultados: [], trilha: [] })).toBeNull();
   });
 
   it("envio que chegou ao CM (ok, limite, sem link, link de fallback) -> '' : o texto é o do sistema (textosDeEnvio)", () => {
-    expect(respostaDoEnvioDoTurno({ resultados: [ok], trilha: [log("ok")], podeEnviar: true })).toBe("");
+    expect(respostaDoEnvioDoTurno({ resultados: [ok], trilha: [log("ok")] })).toBe("");
   });
 
   it("falha na consulta -> modelo fixo de erro", () => {
-    expect(respostaDoEnvioDoTurno({ resultados: [envio({})], trilha: [log("falha_na_consulta")], podeEnviar: true })).toBe(ENVIO_FALHOU);
+    expect(respostaDoEnvioDoTurno({ resultados: [envio({})], trilha: [log("falha_na_consulta")] })).toBe(ENVIO_FALHOU);
   });
 
   it.each(["capability_negada", "identidade_nao_le"])("recusa %s -> modelo fixo de não autorizado", (outcome) => {
-    expect(respostaDoEnvioDoTurno({ resultados: [envio({})], trilha: [log(outcome)], podeEnviar: true })).toBe(ENVIO_NAO_AUTORIZADO);
+    expect(respostaDoEnvioDoTurno({ resultados: [envio({})], trilha: [log(outcome)] })).toBe(ENVIO_NAO_AUTORIZADO);
   });
 
-  it("não oferecida: sem document.send na política -> não autorizado; com ela -> 'não enviei'", () => {
-    expect(respostaDoEnvioDoTurno({ resultados: [envio({})], trilha: [log("nao_oferecida")], podeEnviar: false })).toBe(ENVIO_NAO_AUTORIZADO);
-    expect(respostaDoEnvioDoTurno({ resultados: [envio({})], trilha: [log("nao_oferecida")], podeEnviar: true })).toBe(ENVIO_NAO_FEITO);
+  it("Round 7 fix 2: SÓ chamadas não oferecidas -> null (não é turno de documento; o texto do modelo fica)", () => {
+    const nao = envio({ naoOferecida: true });
+    expect(respostaDoEnvioDoTurno({ resultados: [nao], trilha: [log("nao_oferecida")] })).toBeNull();
+    expect(respostaDoEnvioDoTurno({ resultados: [{ tool: "listar_documentos", items: [], truncated: false }, nao], trilha: [log("nao_oferecida")] })).toBeNull();
+  });
+
+  it("Round 7 fix 2: não oferecida DEPOIS de um resultado real nunca decide (envio, limite, pergunta, falha)", () => {
+    const nao = envio({ naoOferecida: true });
+    expect(respostaDoEnvioDoTurno({ resultados: [ok, nao], trilha: [log("ok"), log("nao_oferecida")] })).toBe("");
+    const pergunta = envio({ motivo: "documento_pergunta", pergunta: "contrato_ou_anexo", documentos: [] });
+    expect(respostaDoEnvioDoTurno({ resultados: [pergunta, nao], trilha: [log("documento_pergunta"), log("nao_oferecida")] }))
+      .toBe("Você citou o contrato e outro documento. Qual deles você quer receber agora?");
+    expect(respostaDoEnvioDoTurno({ resultados: [envio({}), nao], trilha: [log("falha_na_consulta"), log("nao_oferecida")] })).toBe(ENVIO_FALHOU);
+    expect(respostaDoEnvioDoTurno({ resultados: [envio({}), nao], trilha: [log("capability_negada"), log("nao_oferecida")] })).toBe(ENVIO_NAO_AUTORIZADO);
+  });
+
+  it("Round 7 fix 2: ENVIO_NAO_FEITO só como reserva para turno de chamadas não oferecidas com texto do modelo VAZIO", () => {
+    const nao = envio({ naoOferecida: true });
+    expect(reservaSemTextoDoModelo([nao], "")).toBe(ENVIO_NAO_FEITO);
+    expect(reservaSemTextoDoModelo([nao], "   ")).toBe(ENVIO_NAO_FEITO);
+    expect(reservaSemTextoDoModelo([nao], "O negócio da Paula está em Documentação.")).toBeNull();
+    expect(reservaSemTextoDoModelo([{ tool: "listar_documentos", items: [], truncated: false }], "")).toBeNull();
   });
 
   it("referência inválida -> modelo fixo; documento inválido -> 'não encontrei' com as opções", () => {
-    expect(respostaDoEnvioDoTurno({ resultados: [envio({ motivo: "referencia_invalida" })], trilha: [log("referencia_invalida")], podeEnviar: true })).toBe(ENVIO_REFERENCIA_INVALIDA);
+    expect(respostaDoEnvioDoTurno({ resultados: [envio({ motivo: "referencia_invalida" })], trilha: [log("referencia_invalida")] })).toBe(ENVIO_REFERENCIA_INVALIDA);
     const t = respostaDoEnvioDoTurno({
-      resultados: [envio({ motivo: "documento_invalido", documentos: [{ nome: "laudo.pdf", ref: "arq-abcd" }] })], trilha: [log("documento_invalido")], podeEnviar: true,
+      resultados: [envio({ motivo: "documento_invalido", documentos: [{ nome: "laudo.pdf", ref: "arq-abcd" }] })], trilha: [log("documento_invalido")],
     });
     expect(t).toBe("Não encontrei esse documento na pasta. Qual destes você quer?\n- laudo.pdf");
   });
 
   it("vários resultados: vale o ÚLTIMO de documento (falha e depois pergunta -> a pergunta; pergunta e depois envio -> o envio)", () => {
     const pergunta = envio({ motivo: "documento_pergunta", pergunta: "contrato_ou_anexo", documentos: [] });
-    expect(respostaDoEnvioDoTurno({ resultados: [envio({}), pergunta], trilha: [log("falha_na_consulta"), log("documento_pergunta")], podeEnviar: true }))
+    expect(respostaDoEnvioDoTurno({ resultados: [envio({}), pergunta], trilha: [log("falha_na_consulta"), log("documento_pergunta")] }))
       .toBe("Você citou o contrato e outro documento. Qual deles você quer receber agora?");
-    expect(respostaDoEnvioDoTurno({ resultados: [pergunta, ok], trilha: [log("documento_pergunta"), log("ok")], podeEnviar: true })).toBe("");
+    expect(respostaDoEnvioDoTurno({ resultados: [pergunta, ok], trilha: [log("documento_pergunta"), log("ok")] })).toBe("");
   });
 
   it("todo modelo fixo terminal é PT-BR sem instrução interna, sem link e sem código", () => {

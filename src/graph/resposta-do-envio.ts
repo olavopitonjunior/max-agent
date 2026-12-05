@@ -147,7 +147,7 @@ export const ENVIO_REFERENCIA_INVALIDA = "Não consegui identificar de qual neg�
 
 const RECUSAS_DE_AUTORIZACAO = new Set(["capability_negada", "identidade_nao_le", "identidade_nao_escreve"]);
 
-type ResultadoDoTurno = { tool: string; items: unknown[] | null; truncated?: boolean; motivo?: string; pergunta?: PerguntaDoEnvio; documentos?: readonly Opcao[] };
+type ResultadoDoTurno = { tool: string; items: unknown[] | null; truncated?: boolean; motivo?: string; pergunta?: PerguntaDoEnvio; documentos?: readonly Opcao[]; naoOferecida?: true };
 
 /**
  * Round 7 fix (staging rodada 7): em TODO turno em que `enviar_documento` foi chamado, a pessoa lê só o SERVIDOR. O
@@ -159,21 +159,35 @@ type ResultadoDoTurno = { tool: string; items: unknown[] | null; truncated?: boo
  * - `""`: o envio chegou ao CM; o texto é o do sistema (`textosDeEnvio`: arquivo, link, limite, sem link ativo);
  * - senão o modelo fixo em PT-BR da pergunta, da recusa ou da falha. Nunca vazio.
  *
- * `trilha` é o `toolLog` do turno (o desfecho da chamada: falha × recusa); `podeEnviar` = `document.send` na política.
+ * `trilha` é o `toolLog` do turno (o desfecho da chamada: falha × recusa).
+ *
+ * Round 7 fix 2: a chamada NÃO oferecida (`naoOferecida`, marcada pelo despachante) fica abaixo de todo resultado
+ * real: nunca decide. Um envio que saiu, um limite, uma pergunta, uma falha ou uma recusa de autorização anteriores
+ * continuam sendo a resposta; um turno cujas únicas chamadas de envio foram não oferecidas NÃO é turno de documento
+ * (`null`: o texto do modelo fica, com o saneamento de sempre; ver `reservaSemTextoDoModelo`).
  */
 export function respostaDoEnvioDoTurno(p: {
   resultados: readonly ResultadoDoTurno[];
   trilha: readonly { name: string; outcome: string }[];
-  podeEnviar: boolean;
 }): string | null {
-  const r = [...p.resultados].reverse().find((x) => x.tool === "enviar_documento");
+  const r = [...p.resultados].reverse().find((x) => x.tool === "enviar_documento" && x.naoOferecida !== true);
   if (!r) return null;
   if (r.items !== null) return "";
   if (r.motivo === "documento_pergunta") return perguntaDoEnvioParaAPessoa(r.pergunta ?? "sem_nome", r.documentos ?? []);
   if (r.motivo === "documento_invalido") return perguntaDoEnvioParaAPessoa("nenhum", r.documentos ?? []);
   if (r.motivo === "referencia_invalida" || r.motivo === "negocio_nao_encontrado") return ENVIO_REFERENCIA_INVALIDA;
-  const desfecho = [...p.trilha].reverse().find((t) => t.name === "enviar_documento")?.outcome;
+  // O desfecho é o da chamada real: as não oferecidas saem da trilha antes (a última delas não é este resultado).
+  const desfecho = [...p.trilha].reverse().find((t) => t.name === "enviar_documento" && t.outcome !== "nao_oferecida")?.outcome;
   if (desfecho === "falha_na_consulta" || desfecho === undefined) return ENVIO_FALHOU;
-  if (RECUSAS_DE_AUTORIZACAO.has(desfecho) || !p.podeEnviar) return ENVIO_NAO_AUTORIZADO;
+  if (RECUSAS_DE_AUTORIZACAO.has(desfecho)) return ENVIO_NAO_AUTORIZADO;
   return ENVIO_NAO_FEITO;
+}
+
+/**
+ * Round 7 fix 2: turno cujas chamadas de `enviar_documento` foram TODAS não oferecidas e em que o modelo não escreveu
+ * nada: a reserva `ENVIO_NAO_FEITO` (nunca resposta vazia). Com texto do modelo, `null`: o texto fica, nunca é trocado.
+ */
+export function reservaSemTextoDoModelo(resultados: readonly ResultadoDoTurno[], textoDoModelo: string): string | null {
+  if (textoDoModelo.trim()) return null;
+  return resultados.some((x) => x.tool === "enviar_documento" && x.naoOferecida === true) ? ENVIO_NAO_FEITO : null;
 }

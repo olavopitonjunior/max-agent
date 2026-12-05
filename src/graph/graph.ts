@@ -19,7 +19,7 @@ import { iniciarAtividade, textoDeOcupado, textoAtividadeNaoLiberada, type Opera
 import { iniciarPreferencias, preferenciasPermitidas, TEXTO_PREFS_NAO_LIBERADO } from "./preferencias";
 import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
 import { respostaAoEnvioEmAberto } from "./ancora-do-envio";
-import { ENVIO_FALHOU, linhasDeOpcoes, respostaDoEnvioDoTurno } from "./resposta-do-envio";
+import { ENVIO_FALHOU, linhasDeOpcoes, reservaSemTextoDoModelo, respostaDoEnvioDoTurno } from "./resposta-do-envio";
 
 /**
  * A pergunta de envio que o Max deixou em aberto ("qual arquivo primeiro?", fix round 2). ATRAVESSA turnos (fora do
@@ -2927,11 +2927,12 @@ async function compose(state: MaxStateType): Promise<MaxUpdate> {
   // Round 7 fix: em TODO turno que chamou `enviar_documento` (pergunta, envio, link, limite, sem link ativo, falha,
   // recusa) a pessoa lê só o SERVIDOR; o texto livre do modelo desse turno é descartado sempre. Decide o último
   // resultado de documento do turno (`resposta-do-envio.ts`). Turno sem documento: nada muda.
+  // Round 7 fix 2: chamada não oferecida nunca decide; turno só com elas não é de documento (o texto do modelo fica,
+  // saneado). Só quando o modelo não escreveu nada entra a reserva fixa (nunca resposta vazia).
   const doServidor = respostaDoEnvioDoTurno({
     resultados: state.toolResults ?? [],
     trilha: state.toolLog ?? [],
-    podeEnviar: state.policy.includes("document.send"),
-  });
+  }) ?? reservaSemTextoDoModelo(state.toolResults ?? [], limitado.texto);
   const turnoDeEnvio = doServidor !== null || state.textosDeEnvio.length > 0;
   if (turnoDeEnvio && trava.texto.trim()) {
     console.warn(`[compose] texto do modelo descartado em turno de envio de documento em ${state.identity.orgId}`);
