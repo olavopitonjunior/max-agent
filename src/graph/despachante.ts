@@ -467,10 +467,17 @@ export async function despacharLeituras(params: {
           : chamadas.filter(ehEnvio).map((c) => decidirDaChamada(c, agora)).find((d) => d?.acao === "perguntar") ?? null;
       }
       const decisaoDoTexto = tipoPedido ? decidirDaChamada(chamada, agora) : null;
-      if (respondendo && tipoPedido && tipoPedido !== "anexo" && decisaoDoTexto?.acao === "enviar" && decisaoDoTexto.tipo === "anexo") {
-        // A resposta apontou um arquivo listado: sai ESSE arquivo, nunca o ZIP/contrato do negócio que o modelo pediu.
-        console.warn("[despachante] enviar_documento ancora_corrigiu_tipo", JSON.stringify({ de: tipoPedido, para: "anexo" }));
-        tipoPedido = "anexo";
+      // O texto manda no TIPO (o anexo -> contrato segue o caminho próprio, abaixo): a resposta apontou um arquivo
+      // listado, ou o texto traz o NOME EXATO de um anexo (rodada 5): sai ESSE arquivo, nunca o ZIP/relatório/link que o
+      // modelo pediu. O relatório da pasta nunca nasce de um tipo anexo (fix round 1, I1): só do tipo do modelo.
+      // Fix round 2: entre os tipos de certidões (relatório, ZIP, link), o texto escolhe; de anexo/contrato, nunca.
+      const ehCertidoes = (t: string | undefined): boolean => !!t && t.startsWith("certidoes_");
+      const trocaDeTipo = tipoPedido && decisaoDoTexto?.acao === "enviar" && decisaoDoTexto.tipo !== tipoPedido && (
+        (decisaoDoTexto.tipo === "anexo" && (respondendo || tipoPedido !== "contrato")) ||
+        (ehCertidoes(tipoPedido) && ehCertidoes(decisaoDoTexto.tipo)));
+      if (trocaDeTipo && decisaoDoTexto?.acao === "enviar") {
+        console.warn("[despachante] enviar_documento ancora_corrigiu_tipo", JSON.stringify({ de: tipoPedido, para: decisaoDoTexto.tipo }));
+        tipoPedido = decisaoDoTexto.tipo;
       }
       const pessoaCitou = negocioDoTextoPeloNome(agora);
       // Vale para o contrato e as certidões (o anexo já casa o negócio pelas palavras do rótulo, na âncora).

@@ -58,7 +58,11 @@ const base = { fromPhone: "+5511999990000", identity: gerente, turno: "t1", agor
  * por vez (fix round 1). Cada chamada leva o texto que pede o seu tipo, para os casos abaixo testarem o resto do caminho.
  */
 const textoDoTipo = (tipo: unknown): string =>
-  tipo === "anexo" ? "manda o RG" : typeof tipo === "string" && tipo.startsWith("certidoes_") ? "manda as certidões" : "manda o contrato";
+  tipo === "anexo" ? "manda o RG"
+    // Fix round 2: o texto escolhe entre relatório, ZIP e link; o texto de cada tipo o nomeia.
+    : tipo === "certidoes_relatorio" ? "manda o relatório das certidões"
+    : tipo === "certidoes_link" ? "manda o link das certidões"
+    : typeof tipo === "string" && tipo.startsWith("certidoes_") ? "manda as certidões" : "manda o contrato";
 const env = { ...base, oferecidas: ["enviar_documento"], policy: ["document.send"] as never, referencias: mapa() };
 /** `chamadas` + o `texto` que pede o tipo da chamada. */
 const comTexto = (args: Record<string, unknown>) => ({ texto: textoDoTipo(args.tipo), chamadas: [{ name: "enviar_documento", args }] });

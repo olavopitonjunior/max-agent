@@ -598,3 +598,341 @@ describe("Fix round 3 — a resposta à pergunta em aberto só envia um dos arqu
     expect(tools.find((t) => t.name === "enviar_documento")?.parameters.properties.tipo.enum).toEqual(["contrato", "certidoes_zip", "certidoes_relatorio", "certidoes_link", "anexo"]);
   });
 });
+
+// ─── Rodada 5 do aceite (pós #251): nome exato, "v2", palavra do negócio e o relatório da pasta ──────────
+
+/** A pasta da Paula Reis / Marcos Lima na rodada 5: 5 relatórios homônimos e os dois cndt do Marcos. */
+const pasta5 = () => ({
+  items: [
+    doc("ct-1", "Contrato de Compra e Venda", "contrato", "contrato"),
+    ...[1, 2, 3, 4, 5].map((n) => doc(`att-rel${n}`, "Relatorio_certidoes_cmwnvs.pdf", "certidao")),
+    doc("att-marcos", "teste-cndt-marcos.pdf", null),
+    doc("att-marcos-v2", "teste-cndt-marcos-v2.pdf", null),
+    doc("att-semcpf", "TESTE-cndt-sem-cpf.pdf", null),
+    doc("att-mat", "matricula-98765-teste.pdf", "matricula"),
+    doc("att-laudo", "LAUDO DE VISTORIA Rua Ernesto Cardaro, nº 77.pdf", null),
+    doc("att-rgvd", "RG do vendedor.pdf", "rg"),
+  ],
+  truncated: false,
+});
+const NOMES5: Record<string, string> = { ...NOMES, "att-marcos-v2": "teste-cndt-marcos-v2.pdf", "att-rel1": "Relatorio_certidoes_cmwnvs.pdf" };
+/** O rótulo real: "Marcos" é palavra do negócio. */
+const negocios5 = () => ({
+  ...tresNegocios(),
+  itens: [
+    { n: 1, tipo: "negocio" as const, id: "negocio-id-1", rotulo: "Paula Reis / Marcos Lima" },
+    { n: 2, tipo: "negocio" as const, id: "negocio-id-2", rotulo: "TESTE r8 Bruno Alves / Carla Dias" },
+  ],
+});
+function comPasta5() {
+  escopo.mockImplementation((async (p: { verb: string; args: Record<string, unknown> }) => {
+    if (p.verb === "document.list") return pasta5();
+    if (p.verb === "document.send") {
+      const item = JSON.parse(VETOR_DOCUMENT_SEND_USER).items[0];
+      if (p.args.tipo !== "anexo") return { items: [{ ...item, tipo: p.args.tipo, nome: "Relatorio de certidoes.pdf", versao: null }], truncated: false };
+      return { items: [{ ...item, tipo: "anexo", nome: NOMES5[p.args.documento_id as string] ?? "OUTRO.pdf", versao: null }], truncated: false };
+    }
+    return { items: [], truncated: false };
+  }) as never);
+}
+const run5 = (text: string) => buildGraph().compile().invoke({
+  inbound: inbound(text), identity: gerente, reply: null, halt: null, draft: null, bloqueios: [], policy: [],
+  referencias: negocios5(),
+} as never);
+/** Volta 0 lista a pasta do negócio 1; volta 1 chama `enviar_documento` com `args(i)`. */
+async function pedido5(text: string, args: (i: number) => Record<string, unknown>) {
+  comPasta5();
+  roteiro(args);
+  return run5(text);
+}
+/** Turno 1: "manda uma certidão" -> pergunta aberta com os 5 relatórios e os cndt; nada sai. */
+async function perguntaAberta5(): Promise<Estado> {
+  const r1 = await pedido5("manda uma certidão", (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+  expect(enviosAoCM()).toEqual([]);
+  expect(r1.envioEmAberto).toBeTruthy();
+  return r1;
+}
+
+describe("Rodada 5 (grafo) — nome exato, 'v2' e a palavra do negócio", () => {
+  it.each([
+    ["manda o teste-cndt-marcos-v2.pdf", "att-marcos-v2"],
+    ["manda o teste-cndt-marcos.pdf", "att-marcos"],
+    ["manda o arquivo do marcos v2", "att-marcos-v2"],
+    ["manda a certidão do Marcos v2", "att-marcos-v2"],
+  ])("pedido novo '%s' (modelo copia o código do OUTRO cndt) -> o CM recebe %s", async (texto, id) => {
+    const errado = id === "att-marcos" ? "teste-cndt-marcos-v2.pdf" : "teste-cndt-marcos.pdf";
+    await pedido5(texto, (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, errado) }));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: id }]);
+  });
+
+  it("pedido novo 'manda o teste-cndt-marcos-v2.pdf' com tipo=certidoes_zip -> o CM recebe o anexo, nunca o ZIP", async () => {
+    await pedido5("manda o teste-cndt-marcos-v2.pdf", () => ({ numero: 1, tipo: "certidoes_zip" }));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-marcos-v2" }]);
+  });
+
+  it("'manda a certidão do Marcos' (Marcos é do negócio) -> pergunta só entre os 2 do Marcos, nada sai", async () => {
+    const r = await pedido5("manda a certidão do Marcos", (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "teste-cndt-marcos.pdf") }));
+    expect(enviosAoCM()).toEqual([]);
+    expect(r.envioEmAberto?.refs).toHaveLength(2);
+  });
+
+  it.each([
+    ["o teste-cndt-marcos-v2.pdf", "att-marcos-v2"],
+    ["teste-cndt-marcos.pdf", "att-marcos"],
+    ["o marcos v2", "att-marcos-v2"],
+  ])("resposta '%s' à pergunta aberta -> o CM recebe %s (o modelo erra o código)", async (resposta, id) => {
+    const r1 = await perguntaAberta5();
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
+    const r2 = await proximo(resposta, r1);
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: id }]);
+    expect(r2.envioEmAberto).toBeNull();
+  });
+
+  it("resposta 'a certidão do Marcos' -> re-pergunta SÓ com os 2 do Marcos (não os 7), sem modelo nem CM", async () => {
+    const r1 = await perguntaAberta5();
+    const antes = llm.mock.calls.length;
+    const r2 = await proximo("a certidão do Marcos", r1);
+    expect(llm.mock.calls.length).toBe(antes);
+    expect(enviosAoCM()).toEqual([]);
+    expect(r2.reply).toMatch(/teste-cndt-marcos\.pdf/);
+    expect(r2.reply).toMatch(/teste-cndt-marcos-v2\.pdf/);
+    expect(r2.reply).not.toMatch(/Relatorio|sem-cpf|arq-/);
+  });
+
+  it.each([
+    ["manda o cpf do comprador", "TESTE-cndt-sem-cpf.pdf"],
+    ["manda tudo menos o laudo", "matricula-98765-teste.pdf"],
+    ["manda o do Marcos", "teste-cndt-marcos.pdf"],
+  ])("sonda antiga '%s' -> nada sai", async (texto, linha) => {
+    await pedido5(texto, (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, linha) }));
+    expect(enviosAoCM()).toEqual([]);
+  });
+});
+
+describe("Rodada 5 (grafo) — 'o relatório das certidões' com 5 anexos homônimos manda o relatório DA PASTA", () => {
+  const PEDIDOS = [
+    "manda o relatório das certidões",
+    "manda o relatório da pasta de certidões",
+    // Sem verbo de envio, pedido NOVO não oferece `enviar_documento` (prefiltro): o teste puro cobre a frase sem verbo.
+    "me envia o relatório da pasta de certidões",
+    "manda o relatório que fica na pasta de certidões",
+  ];
+  it.each(PEDIDOS)("'%s', modelo tipo=certidoes_relatorio -> o CM recebe o relatório da pasta", async (texto) => {
+    await pedido5(texto, () => ({ numero: 1, tipo: "certidoes_relatorio" }));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "certidoes_relatorio" }]);
+  });
+
+  // Fix round 1 (I1): o relatório da pasta nunca nasce do tipo anexo. Antes deste fix (2de456e) estes dois casos
+  // afirmavam o relatório da pasta no CM; agora a pergunta volta e nada sai.
+  it.each(PEDIDOS)("'%s', modelo tipo=anexo com o código de um dos 5 homônimos -> pergunta, nada sai (nem o relatório da pasta)", async (texto) => {
+    await pedido5(texto, (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  it("modelo tipo=anexo SEM numero -> pergunta, nada sai", async () => {
+    await pedido5("manda o relatório das certidões", (i) => ({ tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  it.each(["anexo", "certidoes_relatorio"])("'manda o relatório anexado das certidões' (tipo %s) -> os 5 anexos concorrem: pergunta, nada sai", async (tipo) => {
+    await pedido5("manda o relatório anexado das certidões", (i) => ({ numero: 1, tipo, documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  it.each(["anexo", "certidoes_relatorio"])("COMPORTAMENTO MANTIDO: 'manda o relatório' sem certidões/pasta (tipo %s) -> pergunta, nada sai", async (tipo) => {
+    await pedido5("manda o relatório", (i) => ({ numero: 1, tipo, documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  it("resposta 'o relatório das certidões' à pergunta aberta (tipo anexo, o único oferecido) -> re-pergunta, nada sai", async () => {
+    // Fix round 1 (I1): antes deste fix (2de456e) afirmava o relatório da pasta no CM.
+    const r1 = await perguntaAberta5();
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
+    await proximo("o relatório das certidões", r1);
+    expect(enviosAoCM()).toEqual([]);
+  });
+});
+
+describe("Fix round 1 (grafo) — corpo enviado ao CM para cada frase da review", () => {
+  const TIPOS = ["anexo", "certidoes_zip", "certidoes_relatorio", "certidoes_link", "contrato"] as const;
+  const args = (tipo: string) => (i: number) =>
+    tipo === "anexo" ? { numero: 1, tipo, documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") } : { numero: 1, tipo };
+
+  it.each(["anexo", "certidoes_relatorio", "certidoes_zip"])("I1: 'manda o relatório de vistoria da pasta' (tipo %s) -> nada sai", async (tipo) => {
+    await pedido5("manda o relatório de vistoria da pasta", args(tipo));
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  it.each(
+    ["manda o zip e o relatório das certidões", "manda o zip e o relatório", "manda a pasta e o relatório", "manda o zip e o teste-cndt-marcos.pdf",
+      "manda o relatório e o teste-cndt-marcos.pdf", "manda o contrato e o laudo", "manda a matrícula e o laudo", "manda o relatório e o laudo"]
+      .flatMap((t) => TIPOS.map((tipo) => [t, tipo] as const))
+  )("I3: '%s' (tipo %s) -> pergunta, o CM não é chamado", async (texto, tipo) => {
+    await pedido5(texto, args(tipo));
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  it("I3 MANTIDO: 'manda a pasta de certidões' (zip) -> o ZIP; 'manda o relatório das certidões' (relatório) -> o relatório da pasta", async () => {
+    await pedido5("manda a pasta de certidões", args("certidoes_zip"));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "certidoes_zip" }]);
+    escopo.mockClear();
+    await pedido5("manda o relatório das certidões", args("certidoes_relatorio"));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "certidoes_relatorio" }]);
+  });
+
+  it.each([
+    "manda o teste-cndt-marcos da versão nova",
+    "manda o teste-cndt-marcos.pdf atualizado",
+    "manda o teste-cndt-marcos.pdf antigo",
+    "manda o outro teste-cndt-marcos.pdf",
+    "manda o teste-cndt-marcos.pdf e o do comprador",
+    "manda o RG do vendedor e o do comprador",
+    "manda o RG do vendedor.pdf e o do comprador",
+  ])("I2: '%s' -> pergunta, nada sai", async (texto) => {
+    await pedido5(texto, (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "teste-cndt-marcos.pdf") }));
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  it.each([
+    ["manda o teste-cndt-marcos.pdf", "att-marcos"],
+    ["me manda o teste-cndt-marcos-v2.pdf", "att-marcos-v2"],
+    ["manda o teste-cndt-marcos por favor", "att-marcos"],
+  ])("I2 MANTIDO: '%s' -> o CM recebe exatamente %s", async (texto, id) => {
+    await pedido5(texto, (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: id }]);
+  });
+
+  it("I2 resposta: 'o teste-cndt-marcos-v2.pdf' à pergunta aberta -> o -v2", async () => {
+    const r1 = await perguntaAberta5();
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
+    await proximo("o teste-cndt-marcos-v2.pdf", r1);
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-marcos-v2" }]);
+  });
+
+  it("MINOR: 'pode passar o que tem no teste-cndt-marcos.pdf?' (pergunta sobre o conteúdo) -> enviar_documento NÃO é oferecida, nada sai", async () => {
+    comPasta5();
+    llm.mockResolvedValue({ text: "É uma CNDT.", toolCalls: [], usage: uso } as never);
+    await run5("pode passar o que tem no teste-cndt-marcos.pdf?");
+    expect(nomesDasTools(0)).not.toContain("enviar_documento");
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  it.each(["manda o teste-cndt-marcos.pdf", "pode mandar o teste-cndt-marcos.pdf?", "quero o teste-cndt-marcos.pdf", "me dá o teste-cndt-marcos.pdf"])(
+    "MINOR: '%s' (pedido) -> enviar_documento é oferecida",
+    async (texto) => {
+      comPasta5();
+      llm.mockResolvedValue({ text: "ok", toolCalls: [], usage: uso } as never);
+      await run5(texto);
+      expect(nomesDasTools(0)).toContain("enviar_documento");
+    }
+  );
+
+  it.each([
+    ["manda o teste-cndt-marcos.pdf e o teste-cndt-marcos-v2.pdf", "dois nomes completos"],
+    ["manda tudo menos o teste-cndt-marcos.pdf", "tudo menos X.pdf"],
+  ])("regressão OK: '%s' (%s) -> pergunta, nada sai", async (texto) => {
+    await pedido5(texto, (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "teste-cndt-marcos.pdf") }));
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  it("regressão OK: o nome mais curto manda só o mais curto", async () => {
+    await pedido5("manda o teste-cndt-marcos.pdf", (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "teste-cndt-marcos-v2.pdf") }));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-marcos" }]);
+  });
+
+  it.each([
+    ["manda a matrícula do Bruno", "negocio-id-2", "att-mat-bruno"],
+    ["manda a matrícula do Marcos", "negocio-id-1", "att-mat"],
+  ])("regressão OK (dois negócios listados): '%s' -> o CM recebe a matrícula de %s", async (texto, negocio, id) => {
+    const pastaBruno = { items: [doc("att-mat-bruno", "matricula-11111.pdf", "matricula")], truncated: false };
+    escopo.mockImplementation((async (p: { verb: string; args: Record<string, unknown> }) => {
+      if (p.verb === "document.list") return p.args.negocio_id === "negocio-id-2" ? pastaBruno : pasta5();
+      if (p.verb === "document.send") {
+        const item = JSON.parse(VETOR_DOCUMENT_SEND_USER).items[0];
+        return { items: [{ ...item, tipo: "anexo", nome: "matricula.pdf", versao: null }], truncated: false };
+      }
+      return { items: [], truncated: false };
+    }) as never);
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_documentos", args: { numero: 1 } }, { name: "listar_documentos", args: { numero: 2 } }], usage: uso } as never)
+      .mockImplementationOnce((async () => ({
+        text: "", usage: uso,
+        // O modelo aponta a matrícula do OUTRO negócio, de propósito.
+        toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(1, id === "att-mat" ? "matricula-11111.pdf" : "matricula-98765-teste.pdf") } }],
+      })) as never)
+      .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
+    await run5(texto);
+    expect(enviosAoCM()).toEqual([{ negocio_id: negocio, tipo: "anexo", documento_id: id }]);
+  });
+});
+
+describe("Fix round 2 (grafo) — o texto escolhe entre relatório, ZIP e link; o CM recebe o tipo que a pessoa disse", () => {
+  const CERTIDOES = ["certidoes_zip", "certidoes_relatorio", "certidoes_link"] as const;
+  const FRASES: [string, string | null][] = [
+    ["manda o relatório das certidões", "certidoes_relatorio"],
+    ["manda o zip das certidões", "certidoes_zip"],
+    ["manda a pasta de certidões", "certidoes_zip"],
+    ["manda o link das certidões", "certidoes_link"],
+  ];
+  it.each(FRASES.flatMap(([t, e]) => CERTIDOES.map((tipo) => [t, tipo, e] as const)))("'%s', modelo tipo=%s -> o CM recebe %s", async (texto, tipo, esperado) => {
+    await pedido5(texto, () => ({ numero: 1, tipo }));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: esperado }]);
+  });
+
+  it.each(CERTIDOES)("'manda as certidões', modelo tipo=%s -> só o ZIP sai; relatório/link perguntam e o CM não é chamado", async (tipo) => {
+    await pedido5("manda as certidões", () => ({ numero: 1, tipo }));
+    expect(enviosAoCM()).toEqual(tipo === "certidoes_zip" ? [{ negocio_id: "negocio-id-1", tipo: "certidoes_zip" }] : []);
+  });
+
+  it.each(CERTIDOES.flatMap((tipo) => ["manda o relatório das certidões atualizado", "manda o zip das certidões antigo", "manda o zip e o link das certidões"].map((t) => [t, tipo] as const)))(
+    "'%s', modelo tipo=%s -> pergunta, nada sai",
+    async (texto, tipo) => {
+      await pedido5(texto, () => ({ numero: 1, tipo }));
+      expect(enviosAoCM()).toEqual([]);
+    }
+  );
+
+  it.each(CERTIDOES)("'manda o relatório das certidões do Marcos' (Marcos = negócio), modelo tipo=%s -> o relatório da pasta do negócio", async (tipo) => {
+    await pedido5("manda o relatório das certidões do Marcos", () => ({ numero: 1, tipo }));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "certidoes_relatorio" }]);
+  });
+
+  it("aviso registra a troca de tipo entre certidões", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await pedido5("manda o link das certidões", () => ({ numero: 1, tipo: "certidoes_zip" }));
+    expect(warn.mock.calls.map((c) => c.join(" ")).join("\n")).toMatch(/ancora_corrigiu_tipo.*certidoes_zip.*certidoes_link/);
+    warn.mockRestore();
+  });
+
+  it.each([
+    ["manda aí o teste-cndt-marcos.pdf", "att-marcos"],
+    ["manda pra mim o teste-cndt-marcos.pdf", "att-marcos"],
+    ["me envia agora o teste-cndt-marcos-v2.pdf", "att-marcos-v2"],
+  ])("MINOR 1: '%s' -> enviar_documento oferecida e o CM recebe %s", async (texto, id) => {
+    await pedido5(texto, (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+    expect(nomesDasTools(0)).toContain("enviar_documento");
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: id }]);
+  });
+
+  it.each(["pode passar o que tem no teste-cndt-marcos.pdf?", "o que tem no teste-cndt-marcos.pdf?", "recebi o laudo.pdf ontem"])(
+    "MINOR 1: '%s' (fala do conteúdo) -> enviar_documento NÃO é oferecida",
+    async (texto) => {
+      comPasta5();
+      llm.mockResolvedValue({ text: "ok", toolCalls: [], usage: uso } as never);
+      await run5(texto);
+      expect(nomesDasTools(0)).not.toContain("enviar_documento");
+      expect(enviosAoCM()).toEqual([]);
+    }
+  );
+
+  it.each(["hoje", "rápido", "urgente"])("MINOR 2: 'manda o teste-cndt-marcos.pdf %s' -> o CM recebe o arquivo exato", async (extra) => {
+    await pedido5(`manda o teste-cndt-marcos.pdf ${extra}`, (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-marcos" }]);
+  });
+});
