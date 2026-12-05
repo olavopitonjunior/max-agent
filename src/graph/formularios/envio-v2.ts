@@ -235,7 +235,7 @@ export async function conduzirAssinatura(a: {
   const e: E = { f: f0, options: a.options, obrigatorios: a.obrigatorios, ctx, deps: a.deps };
   const conf = lerConfirmacao(ctx.texto);
   const as = f0.assinatura;
-  const pedeOEnvio = pedeEnvio(ctx.texto);
+  const pedeOEnvio = pedeEnvio(ctx.texto, ctx);
 
   if (!as) {
     if (!pedeOEnvio || !f0.proposalId || f0.chave || a.temPendencia || !ctx.policy.includes("proposal.send")) return null;

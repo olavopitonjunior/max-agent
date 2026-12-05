@@ -7,6 +7,7 @@ import { ESTADOS_DE_PROPOSTA, PERIODOS_DE_METRICA, QUEBRAS_DE_METRICA } from "./
 import { ALIAS_DE_TIPO_DE_AVISO } from "./preferencias-contract";
 import { TIPOS_DE_ENVIO, REGRA_DO_CODIGO_DE_ENVIO } from "./documentos";
 import { NOMES_DE_ANEXO } from "./ancora-do-envio";
+import { SUBSTANTIVO_DE_DOCUMENTO, pedeDocumento } from "./pedido-de-documento";
 import type { Candidate } from "@/lib/identity";
 import { captacaoLigada } from "./captacao-flags";
 import { normalizarParaIntencao, PEDE_CRIACAO, PEDE_CRIACAO_SEM_VERBO, toleranteNaOrg } from "./formularios/intencao";
@@ -554,8 +555,8 @@ export const PROPOR_CRIACAO: EntradaDeEscrita = {
  * Teto do catálogo de LEITURA por chamada. A `propor_criacao` é somada por
  * fora, em `graph.ts`. Além dela, a `listar_documentos` pode ser pareada
  * depois do corte do catálogo (quando `enviar_documento` é oferecida e a
- * política tem `document.list`): em turno que nomeia um documento, com a
- * capability ligada, as leituras podem chegar a TETO_DE_TOOLS + 1. Rever
+ * política tem `document.list`), e a `listar_negocios` (quando a política tem `deal.list`): em turno
+ * que pede um documento, com a capability ligada, as leituras podem chegar a TETO_DE_TOOLS + 2. Rever
  * antes de somar outra tool por fora.
  *
  * Acima disso a precisão do nano cai — é a mesma medição que fez `propor_criacao`
@@ -937,7 +938,6 @@ const COBRANCA_DESCRICAO =
  * identidade e o servidor, e o texto da tool diz que é só para a própria pessoa.
  */
 const VERBO_DE_ENVIO = "(?:mand(?:a|e|ar)|envi(?:a|e|ar)|pass(?:a|e|ar)|baix(?:a|e|ar))";
-const SUBSTANTIVO_DE_DOCUMENTO = `(?:contrato|certid|relat[oó]rio|\\bzip\\b|pasta|documento|anexo|arquivo|\\bpdf\\b|${NOMES_DE_ANEXO})`;
 /**
  * Rodada 5 + fix round 1 (MINOR): o NOME de um arquivo ("teste-cndt-marcos-v2.pdf", "teste-cndt-marcos") é pedido de
  * envio só como OBJETO DIRETO de um verbo de envio ou de pedido ("manda o X", "pode mandar o X", "quero o X", "me dá o
@@ -951,10 +951,91 @@ const PEDE_PELO_NOME = `\\b(?:${VERBO_DE_ENVIO}|quero|queria|preciso|precisava|m
 // Round 6 fix: a mensagem INTEIRA é o pedido do relatório da pasta sem verbo ("o relatório que está na pasta de
 // certidões"). Só a frase toda, sem pergunta; a âncora decide se sai.
 const RELATORIO_DA_PASTA_SEM_VERBO = "^\\s*(?:o|os)\\s+relat[oó]rios?\\b[^.?!]{0,60}\\b(?:pasta|certid\\w*|cnds?|downloads?)\\b[^?]*$";
+/**
+ * Verbo de PEDIDO (aceite em produção, 05/12/2026: "Quero o pdf deste contrato" não oferecia a tool). Perto de um
+ * substantivo de documento, em qualquer ordem, até 80 caracteres. "Quero/preciso SABER/CONFIRMAR…" é consulta.
+ */
+const VERBO_DE_PEDIDO = "(?:quero|queria|preciso|precisava|me\\s+d[aáê])(?=\\s|$)(?!\\s+(?:saber|entender|confirmar|verificar|checar|conferir|perguntar|ver\\s+se))";
 const ENVIO_NA_FRASE = new RegExp(
-  `\\b${VERBO_DE_ENVIO}\\b[^.?!]{0,80}${SUBSTANTIVO_DE_DOCUMENTO}|${SUBSTANTIVO_DE_DOCUMENTO}[^.?!]{0,80}\\b${VERBO_DE_ENVIO}\\b|^\\s*(?:me\\s+)?${VERBO_DE_ENVIO}\\s+(?:o|a)?\\s*(?:n[uú]mero\\s*)?\\d+\\b|${PEDE_PELO_NOME}|${RELATORIO_DA_PASTA_SEM_VERBO}`,
+  `\\b${VERBO_DE_ENVIO}\\b[^.?!]{0,80}${SUBSTANTIVO_DE_DOCUMENTO}|${SUBSTANTIVO_DE_DOCUMENTO}[^.?!]{0,80}\\b${VERBO_DE_ENVIO}\\b|\\b${VERBO_DE_PEDIDO}[^.?!]{0,80}${SUBSTANTIVO_DE_DOCUMENTO}|${SUBSTANTIVO_DE_DOCUMENTO}[^.?!]{0,80}\\b${VERBO_DE_PEDIDO}|^\\s*(?:me\\s+)?${VERBO_DE_ENVIO}\\s+(?:o|a)?\\s*(?:n[uú]mero\\s*)?\\d+\\b|${PEDE_PELO_NOME}|${RELATORIO_DA_PASTA_SEM_VERBO}`,
   "i"
 );
+/**
+ * Confirmação CURTA (a mensagem inteira): "sim", "si", "s", "pode", "pode mandar", "manda", "quero", "isso", "ok",
+ * "por favor". Lista fechada de palavras, até quatro; qualquer outra palavra a desfaz ("sim, mas manda só a matrícula").
+ */
+const PALAVRA_DE_CONFIRMACAO = "(?:sim|si|s|ss|ok|okay|isso|claro|quero|pode|manda|mandar|envia|enviar|por\\s+favor|pf|pfv|favor)";
+const CONFIRMACAO_CURTA = new RegExp(`^(?:${PALAVRA_DE_CONFIRMACAO}[\\s,.!]*){1,4}$`);
+export function ehConfirmacaoCurta(texto: string): boolean {
+  return CONFIRMACAO_CURTA.test(normalizar(texto));
+}
+
+/**
+ * A última fala do Max terminou perguntando se manda o documento ("quer o PDF do contrato desse negócio?",
+ * "posso enviar a matrícula?"). A PERGUNTA é o último trecho (depois do último ponto final, quebra de linha ou
+ * "!"), com um substantivo de documento e um verbo de oferta. Só o último trecho: um "?" lá atrás não vale.
+ */
+const OFERTA_NA_PERGUNTA = /\b(?:quer|queres|gostaria|deseja|posso|devo|mand|envi|pass|baix|puxar|te\s+envio|te\s+mando)/i;
+export function perguntaDeEnvio(falaDoMax: string | null | undefined): boolean {
+  if (!falaDoMax) return false;
+  const fala = falaDoMax.trim();
+  if (!fala.endsWith("?")) return false;
+  const trechos = fala.split(/[\n.!]+/).map((t) => t.trim()).filter((t) => t !== "");
+  const ultimo = trechos[trechos.length - 1] ?? "";
+  return new RegExp(SUBSTANTIVO_DE_DOCUMENTO, "i").test(ultimo) && OFERTA_NA_PERGUNTA.test(ultimo);
+}
+
+/**
+ * A mensagem CONTINUA um envio de documento (aceite em produção, 05/12/2026: "Si" depois de "quer o PDF…?" não
+ * oferecia a tool). Só com confirmação curta E um destes: o turno anterior ofereceu `enviar_documento` (e a oferta é
+ * recente) ou a última fala do Max perguntou se manda o documento. Pura: quem chama decide se `document.send` vale.
+ */
+export function continuaOEnvio(params: {
+  texto: string;
+  ofertadoEm: number | null | undefined;
+  falaDoMax: string | null | undefined;
+  agora: number;
+  ttlMs: number;
+}): boolean {
+  if (!ehConfirmacaoCurta(params.texto)) return false;
+  const recente = typeof params.ofertadoEm === "number" && params.ofertadoEm <= params.agora && params.agora - params.ofertadoEm <= params.ttlMs;
+  return recente || perguntaDeEnvio(params.falaDoMax);
+}
+
+/**
+ * O pedido que ABRE um envio, a ponto de a confirmação seguinte ("Si") poder usá-lo como âncora do despachante: pede o
+ * ARQUIVO (verbo de envio ou de pedido + substantivo de documento, não proposta) E é só para a própria pessoa, sem
+ * gerar, alterar, aprovar, assinar nem mandar a outro. Pergunta sobre o documento ("já foi assinado?") nunca passa:
+ * a confirmação dela não é pedido de arquivo. Falha para o lado de não enviar.
+ */
+const ACAO_QUE_NAO_E_ENVIO = "(?:ger(?:a|ar|e|em)|cri(?:a|ar|e|em)|alter(?:a|ar|e|em)|edit(?:a|ar|e|em)|mud(?:a|ar|e|em)|troc(?:a|ar|e|em)|corrig(?:e|ir|ia)|aprov(?:a|ar|e|em)|assin(?:a|ar|e|em)|cancel(?:a|ar|e|em)|exclu(?:i|ir|a|am)|apag(?:a|ar|ue|uem)|reenvi(?:a|ar|e|em))";
+const OUTRA_ACAO_OU_DESTINATARIO = new RegExp(
+  `\\b${ACAO_QUE_NAO_E_ENVIO}\\b` +
+    "|\\b(?:pra|para|pro|ao)\\s+(?:(?:o|a|os|as|um|uma)\\s+)?(?!(?:mim|me|eu|negocio|contrato|assinatura|pasta|imovel|este|esse|esta|essa|ver|conferir)\\b)[a-z]{2,}",
+  "i"
+);
+export function pedidoQueAbreOEnvio(texto: string): boolean {
+  const t = normalizar(texto);
+  return ENVIO_NA_FRASE.test(t) && pedeDocumento(t) && !OUTRA_ACAO_OU_DESTINATARIO.test(t);
+}
+
+/**
+ * O texto contra o qual o despachante confere o envio. Na confirmação curta ("Si") logo depois de um turno que ofereceu
+ * o envio por um PEDIDO de arquivo, vale o pedido guardado junto com a confirmação; em qualquer outro turno, o texto
+ * da própria mensagem, como sempre. O pedido guardado só existe se ele passou por `pedidoQueAbreOEnvio`.
+ */
+export function textoDoPedidoDeEnvio(params: {
+  texto: string;
+  anterior: { em: number; pedido: string | null } | null | undefined;
+  agora: number;
+  ttlMs: number;
+}): string {
+  const { anterior } = params;
+  if (!anterior?.pedido || !ehConfirmacaoCurta(params.texto)) return params.texto;
+  if (anterior.em > params.agora || params.agora - anterior.em > params.ttlMs) return params.texto;
+  return `${anterior.pedido} ${params.texto}`;
+}
+
 const ENVIO_DESCRICAO =
   "Manda UM documento de um negócio que já apareceu numa lista para o WhatsApp DESTA conversa (de quem pediu), escolhido pelo número " +
   "(o \"n\" da lista anterior). tipo: contrato (SÓ o contrato do próprio negócio, a última versão aprovada; qualquer documento citado pelo nome, como contrato social, matrícula, RG ou escritura, é anexo), certidoes_zip (a pasta de certidões em ZIP), " +
@@ -1444,10 +1525,21 @@ export function ferramentasDoTurno(params: {
     params.policy.includes(lista.capability)
       ? [...leitura.tools, lista]
       : leitura.tools;
+  // Oferecido o envio, `listar_negocios` vai junto (se a política a concede): o modelo precisa achar o negócio pelo
+  // código ("21624") ou pelo nome ("Costa e Cancilleri") antes de enviar (aceite em produção, 05/12/2026). Antes da
+  // ordem por prioridade, e só quando entra: sem `document.send` esta linha não muda nada.
+  const negocios = catalogoDeLeitura.find((e) => e.verb === "deal.list");
+  const comNegocios =
+    negocios &&
+    leituraComLista.some((t) => t.verb === "document.send") &&
+    !leituraComLista.some((t) => t.verb === "deal.list") &&
+    params.policy.includes(negocios.capability)
+      ? [...leituraComLista, negocios].sort((a, b) => a.prioridade - b.prioridade)
+      : leituraComLista;
   return {
     entradas: [
       ...escrita.map((e) => comDataDeHoje(e, params.agora)),
-      ...leituraComLista.map((e) => comFiltroDeAvisos(e, params.policy, params.identity)),
+      ...comNegocios.map((e) => comFiltroDeAvisos(e, params.policy, params.identity)),
     ],
     cortadas: leitura.cortadas,
   };

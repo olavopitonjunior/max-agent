@@ -39,6 +39,7 @@ import { nomeDoAgente } from "@/lib/deploy-profile";
 import { featureEnabled } from "@/lib/runtime/rollout";
 import type { Capability } from "./policy";
 import { corrigirProposta, lerConfirmacao, normalizar, TEXTO_PARA_CONFIRMAR } from "./tools";
+import { pedeDocumento } from "./pedido-de-documento";
 import { noTexto, nomeComoEscrito, semAcento, semRotuloNoNome } from "./texto-ditado";
 import {
   lerCatalogoDeMidias, lerMidia, lerMidias, midiaNoTexto, rotuloDaMidia, soPalavras, textoPerguntaMidia,
@@ -318,6 +319,11 @@ export interface ContextoDoTurno {
    * o condutor da revisão só aceita a resposta se o token for o do último envio.
    */
   botao?: string | null;
+  /**
+   * `document.send` na política, identidade de usuário e a feature `queries` da org: o pedido de ARQUIVO ("me manda o
+   * PDF do contrato") não é envio de proposta (`pedeEnvio`). Ausente/false = o de sempre.
+   */
+  envioDeDocumento?: boolean;
 }
 
 /**
@@ -1356,9 +1362,12 @@ const NEGACAO = /\bnao\s+(re)?(envi|mand|dispar|encaminh)/;
  * lado oposto (code review): "me manda o telefone dela", "ainda não envie a
  * proposta" não podem sequestrar o turn.
  */
-export function pedeEnvio(texto: string): boolean {
+export function pedeEnvio(texto: string, opcoes?: { envioDeDocumento?: boolean }): boolean {
   if (texto.includes("?")) return false;
   const t = corrigirProposta(normalizar(texto));
+  // Com `document.send` na política, "me manda o PDF do último contrato enviado para assinatura" é pedido do ARQUIVO
+  // (aceite em produção, 05/12/2026: caía no envio de proposta). Sem a capability: exatamente o de sempre.
+  if (opcoes?.envioDeDocumento && pedeDocumento(t)) return false;
   if (NEGACAO.test(t) || PERGUNTA_DE_PROCESSO.test(t) || E_CRIACAO.test(t)) return false;
   if (PEDE_ENVIO.test(t) || SO_ENVIO.test(t)) return true;
   if (RELATO.test(t)) return false;
@@ -2333,10 +2342,10 @@ async function conduzirPropostaBase(f: FluxoProposta, ctx: ContextoDoTurno, deps
     }
   }
 
-  if (f.etapa === "metodo" && !lerMetodo(ctx.texto, f.metodos ?? []) && pedeEnvio(ctx.texto)) {
+  if (f.etapa === "metodo" && !lerMetodo(ctx.texto, f.metodos ?? []) && pedeEnvio(ctx.texto, ctx)) {
     return { reply: textoMetodos(f.metodos ?? []), fluxo: { ...f, atualizadoEm: agora }, evento: "metodo_repetido" };
   }
-  if (f.etapa === "envio" && resposta !== "sim" && pedeEnvio(ctx.texto)) {
+  if (f.etapa === "envio" && resposta !== "sim" && pedeEnvio(ctx.texto, ctx)) {
     // Pedido de envio NÃO é o "sim": mostra de novo quem assina.
     return { reply: textoEnvio(f), fluxo: { ...f, atualizadoEm: agora }, evento: "envio_repetido" };
   }
@@ -2368,7 +2377,7 @@ async function conduzirPropostaBase(f: FluxoProposta, ctx: ContextoDoTurno, deps
   // (pendência, status, agenda) encerra o fluxo em vez de prender o turno.
   if (f.etapa === "ajustes" && f.propostaId && !f.ajustePendente && !f.aguardaCampo && !f.pendenciaCpf && resposta === "nenhum" &&
       !temDadoDeProposta(ctx.texto)) {
-    if (pedeEnvio(ctx.texto)) return oferecerMetodos(f, ctx, deps);
+    if (pedeEnvio(ctx.texto, ctx)) return oferecerMetodos(f, ctx, deps);
     if (eTrocaDeAssunto(ctx.texto)) return { liberar: true, fluxo: null, evento: "proposta_encerrada_por_assunto" };
   }
 
@@ -2394,7 +2403,7 @@ async function conduzirPropostaBase(f: FluxoProposta, ctx: ContextoDoTurno, deps
       if (frase.includes("cpf")) {
         return { reply: "Preciso do CPF do proponente desta proposta. Me mande apenas esse CPF.", fluxo: f, evento: "cpf_de_outra_pessoa" };
       }
-      if (pedeEnvio(ctx.texto)) {
+      if (pedeEnvio(ctx.texto, ctx)) {
         return f.ajustePendente
           ? { reply: resumoDoAjuste(f), fluxo: { ...f, etapa: "revisao_ajuste", atualizadoEm: agora }, evento: "proposta_revisao_ajuste" }
           : { reply: "Ainda preciso de um CPF válido do proponente. Me mande o CPF correto para ajustar o rascunho.", fluxo: f, evento: "cpf_pendente" };
@@ -2406,7 +2415,7 @@ async function conduzirPropostaBase(f: FluxoProposta, ctx: ContextoDoTurno, deps
     // Com dado novo, o ajuste vem ANTES do envio: "corrige o e-mail e manda
     // pra assinatura" não pode mandar a versão velha (review 09/10). Sem dado,
     // a extração não acha nada e o pedido de envio segue lá embaixo.
-    if (!pareceAjuste && pedeEnvio(ctx.texto)) return oferecerMetodos(f, ctx, deps);
+    if (!pareceAjuste && pedeEnvio(ctx.texto, ctx)) return oferecerMetodos(f, ctx, deps);
     if (!pareceAjuste) return { liberar: true, fluxo: f, evento: "ajuste_retomado_liberado" };
     // Segue para a extração: o ajuste PARCIAL (só os campos ditos) é aplicado
     // pelo PATCH do servidor, que conhece a natureza e o resto da proposta.
@@ -2515,7 +2524,7 @@ async function conduzirPropostaBase(f: FluxoProposta, ctx: ContextoDoTurno, deps
     }
     // Mensagem sem dado novo: aí sim um pedido de envio vale (com dado novo, o
     // ajuste vem antes — "corrige o e-mail dela e manda" não perde a correção).
-    if (pedeEnvio(ctx.texto)) {
+    if (pedeEnvio(ctx.texto, ctx)) {
       if (f.propostaId) {
         return f.ajustePendente
           ? { reply: resumoDoAjuste(f), fluxo: { ...f, etapa: "revisao_ajuste", atualizadoEm: agora }, evento: "proposta_revisao_ajuste" }
