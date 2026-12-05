@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LINK_DE_DOWNLOAD_DO_CM, TOKEN_DE_DOWNLOAD_DO_CM } from "../../graph/__tests__/documentos-envio-vectors";
 import { sendDocument, tetoDoTextoMs } from "../transport";
 import { newtonBridgeAdapter } from "../transport/adapters/newton-bridge";
 import { idDoBridge, idSintetico, textoDoBridge } from "../transport/newton-inbound";
@@ -139,9 +140,10 @@ describe("newtonBridgeAdapter: capacidades", () => {
  * bridge, que baixa e manda à Z-API; atrás de `NEWTON_BRIDGE_DOCUMENTOS=true` (padrão desligado).
  */
 describe("newtonBridgeAdapter: documentos", () => {
-  const BASE_CM = "https://imobpro.ia.br";
-  const SEGREDO = "abcdefgh12345678.k3J-9_xQmT7vB2nLw0aYpZ4cR8dFhS1uE6gXoKiN5Vs";
-  const LINK = `${BASE_CM}/api/public/max-documento/${SEGREDO}`;
+  // O literal EXATO que o CM emite (vetor de paridade; ver `documentos-envio-vectors.ts`).
+  const BASE_CM = "https://staging.imobpro.ia.br";
+  const SEGREDO = TOKEN_DE_DOWNLOAD_DO_CM;
+  const LINK = LINK_DE_DOWNLOAD_DO_CM;
   const TO = "5511900000001";
   const params = (sobrescrever: Record<string, unknown> = {}) => ({
     to: TO,
@@ -257,15 +259,32 @@ describe("newtonBridgeAdapter: documentos", () => {
   });
 
   it("url fora da allowlist é recusada (fallback, nenhuma chamada ao bridge)", async () => {
+    const CAM = "/api/public/max-documento";
     const recusadas = [
-      "https://evil.example/api/public/max-documento/abc",
-      `http://imobpro.ia.br/api/public/max-documento/${SEGREDO}`,
-      `https://imobpro.ia.br/api/outra/rota/${SEGREDO}`,
-      `https://imobpro.ia.br:8443/api/public/max-documento/${SEGREDO}`,
-      `https://user:pass@imobpro.ia.br/api/public/max-documento/${SEGREDO}`,
-      `https://imobpro.ia.br/api/public/max-documento/${SEGREDO}?x=1`,
-      `https://127.0.0.1/api/public/max-documento/${SEGREDO}`,
-      "https://bridge.example/api/public/max-documento/abc", // o próprio bridge não é origem de documento
+      "https://evil.example/api/public/max-documento?t=abc",
+      `https://evil.example${CAM}?t=${SEGREDO}`,
+      `http://staging.imobpro.ia.br${CAM}?t=${SEGREDO}`,
+      `${BASE_CM}/api/outra/rota/${SEGREDO}`,
+      `https://staging.imobpro.ia.br:8443${CAM}?t=${SEGREDO}`,
+      `https://user:pass@staging.imobpro.ia.br${CAM}?t=${SEGREDO}`,
+      `https://127.0.0.1${CAM}?t=${SEGREDO}`,
+      `https://203.0.113.9${CAM}?t=${SEGREDO}`,
+      "https://bridge.example/api/public/max-documento?t=abc", // o próprio bridge não é origem de documento
+      `${BASE_CM}${CAM}/${SEGREDO}`, // forma ANTIGA em path: nunca esteve no ar, sem compatibilidade
+      `${BASE_CM}${CAM}?t=${SEGREDO}&x=1`,
+      `${BASE_CM}${CAM}?x=1&t=${SEGREDO}`,
+      `${BASE_CM}${CAM}?t=${SEGREDO}&t=${SEGREDO}`,
+      `${BASE_CM}${CAM}?t=${SEGREDO}?x=1`,
+      `${BASE_CM}${CAM}?`,
+      `${BASE_CM}${CAM}`,
+      `${BASE_CM}${CAM}?t=`,
+      `${BASE_CM}${CAM}?t=abc.def`,
+      `${BASE_CM}${CAM}?t=${SEGREDO}#x`,
+      `${BASE_CM}${CAM}?t=${SEGREDO}#`,
+      `${BASE_CM}${CAM}/?t=${SEGREDO}`,
+      `${BASE_CM}${CAM}x?t=${SEGREDO}`,
+      `${BASE_CM}${CAM}s?t=${SEGREDO}`,
+      `${LINK}\n`,
       "não é url",
     ];
     for (const url of recusadas) {
@@ -277,7 +296,7 @@ describe("newtonBridgeAdapter: documentos", () => {
 
   it("MAX_DOCUMENTO_ORIGENS acrescenta o subdomínio de rede à mesma trava", async () => {
     fetchMock.mockResolvedValue(ok({ messageId: "Z" }));
-    const url = `https://rede.exemplo.com.br/api/public/max-documento/${SEGREDO}`;
+    const url = `https://rede.exemplo.com.br/api/public/max-documento?t=${SEGREDO}`;
     expect(await sendDocument(params({ url }))).toEqual({ fallback: "link" });
     vi.stubEnv("MAX_DOCUMENTO_ORIGENS", "rede.exemplo.com.br");
     expect(await sendDocument(params({ url }))).toEqual({ messageId: "Z" });
@@ -311,7 +330,7 @@ describe("newtonBridgeAdapter: documentos", () => {
     expect(comCinto).toHaveBeenCalledTimes(1);
 
     comCinto.mockClear();
-    expect(await sendDocument(params({ url: "https://evil.example/api/public/max-documento/x" }), comCinto as never)).toEqual({ fallback: "link" });
+    expect(await sendDocument(params({ url: `https://evil.example/api/public/max-documento?t=${SEGREDO}` }), comCinto as never)).toEqual({ fallback: "link" });
     expect(comCinto).not.toHaveBeenCalled(); // URL recusada não toca no cinto
   });
 
@@ -331,7 +350,7 @@ describe("newtonBridgeAdapter: documentos", () => {
       await sendDocument(params());
       fetchMock.mockRejectedValueOnce(new TypeError(`fetch failed ${LINK}`));
       await sendDocument(params());
-      await sendDocument(params({ url: `https://evil.example/api/public/max-documento/${SEGREDO}` }));
+      await sendDocument(params({ url: `https://evil.example/api/public/max-documento?t=${SEGREDO}` }));
 
       // Chamada direta ao adapter: o que ele LANÇA também não leva o link.
       const prep = await newtonBridgeAdapter.prepareDocument!(params());

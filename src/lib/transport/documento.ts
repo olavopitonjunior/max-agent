@@ -50,8 +50,25 @@ export function janelaDeAnexoAbertaPorInstante(inboundAtMs: number | null | unde
 
 // ─── O link do arquivo (SSRF) ───────────────────────────────────────────────
 
-/** O download assinado do CM mora só aqui. */
-export const PREFIXO_DO_DOWNLOAD = "/api/public/max-documento/";
+/**
+ * O download assinado do CM mora só aqui, como `GET <origem>/api/public/max-documento?t=<token>` (rota ESTÁTICA, por
+ * causa do teto de 2048 rotas da Vercel). O token é `base64url(payload).base64url(mac)`. A forma antiga em path
+ * (`/api/public/max-documento/<token>`) nunca esteve no ar e é RECUSADA de propósito (sem compatibilidade).
+ *
+ * Vetor de paridade com o CM (`apps/web/src/lib/max/documento-link.ts` + `__tests__/documento-link.test.ts`, que
+ * afirma `/api/public/max-documento?t=` e o token `<b64url>.<b64url>`): o mesmo literal está nos testes do bridge.
+ */
+export const CAMINHO_DO_DOWNLOAD = "/api/public/max-documento";
+// O token real do CM é base64url(payload) + "." + base64url(mac): DOIS segmentos não vazios (nada de `t=........`, `a.b.c`).
+const QUERY_DO_DOWNLOAD = /^\?t=(?=.{8,}$)[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+/**
+ * A FORMA do link de download (sem olhar o host): `pathname` exato, sem barra final, e a query composta SÓ do
+ * parâmetro `t` (um, com o alfabeto do token). Sem fragmento. Parâmetro extra, `t` duplicado/vazio/curto: recusado.
+ */
+export function formaDoLinkDeDownloadValida(url: URL): boolean {
+  return url.pathname === CAMINHO_DO_DOWNLOAD && QUERY_DO_DOWNLOAD.test(url.search) && url.hash === "";
+}
 
 function hostLimpo(h: string): string {
   return h.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
@@ -96,9 +113,11 @@ export function origensDeDocumento(): Set<string> {
 
 /**
  * Antes de QUALQUER download do lado do servidor: a URL do anexo vem de uma resposta de rede e o motor a busca
- * com a própria rede. Só passa `https`, sem credencial, sem porta, sem query nem fragmento, com host da lista
- * (`origensDeDocumento`, e nunca loopback/IP/nome interno) e caminho `/api/public/max-documento/...` sem
- * `.`/`%2e`/`%2f` disfarçados. `null` = recusada (quem chama devolve o fallback e NÃO busca).
+ * com a própria rede. Só passa `https`, sem credencial, sem porta, sem fragmento, com host da lista
+ * (`origensDeDocumento`, e nunca loopback/IP/nome interno) e a forma EXATA `/api/public/max-documento?t=<token>`
+ * (`formaDoLinkDeDownloadValida`). O literal recebido tem de ser o que o `URL` serializa (nada de espaço/quebra de
+ * linha que o parser engoliria, nem `#` vazio). `null` = recusada (quem chama devolve o fallback e NÃO busca);
+ * quem recusa NUNCA registra a URL nem a query (é o token).
  */
 export function urlDeDocumentoPermitida(bruta: unknown): URL | null {
   if (typeof bruta !== "string" || bruta.length > 2048) return null;
@@ -110,12 +129,13 @@ export function urlDeDocumentoPermitida(bruta: unknown): URL | null {
   }
   if (url.protocol !== "https:") return null;
   if (url.username || url.password || url.port) return null;
-  if (url.search || url.hash) return null;
+  // Host com ponto final (`host.`) é outro nome para o mesmo host: o CM nunca o emite, recusa.
+  if (url.hostname.endsWith(".")) return null;
+  if (bruta.includes("#") || url.href !== bruta) return null;
   const host = hostLimpo(url.hostname);
   if (hostInterno(host)) return null;
   if (!origensDeDocumento().has(host)) return null;
-  if (!url.pathname.startsWith(PREFIXO_DO_DOWNLOAD) || url.pathname.length === PREFIXO_DO_DOWNLOAD.length) return null;
-  if (/%2e|%2f|%5c|\/\.{1,2}(\/|$)/i.test(url.pathname)) return null;
+  if (!formaDoLinkDeDownloadValida(url)) return null;
   return url;
 }
 
