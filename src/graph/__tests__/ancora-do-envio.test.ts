@@ -575,14 +575,16 @@ describe("Rodada 5 (2) — 'o relatório das certidões' é o relatório DA PAST
     expect(decidir5(texto, "certidoes_relatorio")).toEqual({ acao: "enviar", tipo: "certidoes_relatorio", corrigiuOModelo: false });
   });
 
-  // Fix round 1 (review de 2de456e, I1): o relatório da pasta só sai quando o MODELO escolheu certidoes_relatorio. Com
-  // tipo anexo e 5 homônimos, a pergunta volta (antes deste fix: virava o relatório da pasta).
-  it.each(PEDIDOS)("tipo anexo com 5 homônimos: %s -> pergunta, nunca o relatório da pasta", (texto) => {
-    expect(decidir5(texto, "anexo", "arq-rela").acao).toBe("perguntar");
+  // Round 6 fix (P1.2 do aceite em staging): com tipo anexo, o texto que pede o relatório DA PASTA (relatório +
+  // certidões/pasta/CND, sem sobra, sem "anexo", sem nome exato de anexo) vira certidoes_relatorio. Antes (fix round 1,
+  // I1) a pergunta voltava: "me manda o relatório que fica na pasta de certidões" não enviava nada em 0/2.
+  it.each(PEDIDOS)("tipo anexo com 5 homônimos: %s -> o relatório da pasta (o texto vence o tipo anexo)", (texto) => {
+    expect(decidir5(texto, "anexo", "arq-rela")).toEqual({ acao: "enviar", tipo: "certidoes_relatorio", corrigiuOModelo: true });
   });
 
-  it("tipo anexo e o texto casa UM só relatório anexado -> sai o anexo", () => {
-    expect(decidir("manda o relatório das certidões", "anexo", "arq-rela")).toMatchObject({ acao: "enviar", tipo: "anexo", ref: "arq-rela" });
+  it("tipo anexo e UM só relatório anexado: 'manda o relatório das certidões' -> o relatório da pasta; o NOME do anexo -> o anexo", () => {
+    expect(decidir("manda o relatório das certidões", "anexo", "arq-rela")).toEqual({ acao: "enviar", tipo: "certidoes_relatorio", corrigiuOModelo: true });
+    expect(decidir("manda o Relatorio_certidoes_cmwnvs.pdf", "anexo", "arq-rela")).toMatchObject({ acao: "enviar", tipo: "anexo" });
   });
 
   it.each(["manda o relatório anexado das certidões", "manda o anexo do relatório das certidões"])(
@@ -599,6 +601,63 @@ describe("Rodada 5 (2) — 'o relatório das certidões' é o relatório DA PAST
     expect(decidir5("manda o relatório", "certidoes_relatorio")).toMatchObject({ acao: "perguntar", pergunta: "certidoes_nao_pedidas" });
     expect(decidir5("manda o relatório", "anexo")).toMatchObject({ acao: "perguntar", pergunta: "varios" });
     expect(decidir5("manda o relatório de vistoria", "certidoes_relatorio").acao).toBe("perguntar");
+  });
+
+  it.each([
+    "manda o relatório de vistoria da pasta",
+    "manda o zip e o relatório das certidões",
+    "manda o relatório anexado das certidões",
+    "manda o relatório das certidões atualizado",
+    "manda o Relatorio_certidoes_cmwnvs.pdf",
+  ])("Round 6: '%s' com tipo anexo -> nunca o relatório da pasta", (texto) => {
+    const d = decidir5(texto, "anexo", "arq-rela");
+    expect(d.acao === "enviar" && d.tipo === "certidoes_relatorio").toBe(false);
+  });
+
+  it.each(PEDIDOS)("Round 6: tipo contrato nunca vira o relatório da pasta: %s", (texto) => {
+    const d = decidir5(texto, "contrato");
+    expect(d.acao === "enviar" && d.tipo === "certidoes_relatorio").toBe(false);
+  });
+
+  // Round 6 fix 2 (I1): texto com FORMA de nome de arquivo (`_`/`-` unindo palavras ou extensão) nunca vira o relatório
+  // da pasta: segue a resolução de anexo (casa o arquivo ou pergunta).
+  it.each([
+    ["manda o Relatorio_certidoes_1.pdf"],
+    ["manda o relatorio_certidoes_cmwnvs.pdf"],
+    ["manda o relatorio-certidoes"],
+    ["manda o relatorio das certidoes.pdf"],
+  ])("Round 6 fix 2: '%s' (forma de nome de arquivo) com 5 homônimos e com 1, tipo anexo ou relatório -> nunca o relatório da pasta", (texto) => {
+    for (const tipo of ["anexo", "certidoes_relatorio"] as const) {
+      for (const d of [decidir5(texto, tipo, "arq-rela"), decidir(texto, tipo, "arq-rela")]) {
+        expect(d.acao === "enviar" && d.tipo === "certidoes_relatorio").toBe(false);
+      }
+    }
+  });
+
+  it("Round 6 fix 2: 'manda o relatorio_certidoes_cmwnvs.pdf' -> com 1 sai o anexo; com 5 homônimos pergunta qual", () => {
+    expect(decidir("manda o relatorio_certidoes_cmwnvs.pdf", "anexo", "arq-rela")).toMatchObject({ acao: "enviar", tipo: "anexo", ref: "arq-rela" });
+    expect(decidir5("manda o relatorio_certidoes_cmwnvs.pdf", "anexo", "arq-rela")).toMatchObject({ acao: "perguntar", pergunta: "varios" });
+  });
+
+  it("Round 6 fix 2: 'manda o Relatorio_certidoes_1.pdf' (nome que não existe) -> pergunta, nada sai", () => {
+    expect(decidir5("manda o Relatorio_certidoes_1.pdf", "anexo", "arq-rela").acao).toBe("perguntar");
+    // Com 1 só relatório anexado o nome aproximado casa esse anexo: sai o anexo (nunca a pasta).
+    expect(decidir("manda o Relatorio_certidoes_1.pdf", "anexo", "arq-rela")).toMatchObject({ acao: "enviar", tipo: "anexo", ref: "arq-rela" });
+  });
+
+  // Round 6 fix 2 (MINOR c): "downloads" é a pasta.
+  it.each([
+    ["o relatório que fica na pasta de downloads", "anexo"],
+    ["o relatório que fica na pasta de downloads", "certidoes_relatorio"],
+    ["o relatório na pasta de downloads", "anexo"],
+    ["o relatório na pasta de downloads", "certidoes_relatorio"],
+    ["manda o relatório dos downloads", "certidoes_relatorio"],
+  ] as const)("Round 6 fix 2: '%s' com tipo %s -> o relatório da pasta", (texto, tipo) => {
+    expect(decidir5(texto, tipo, "arq-rela")).toMatchObject({ acao: "enviar", tipo: "certidoes_relatorio" });
+  });
+
+  it("Round 6 fix 2: 'o zip da pasta de downloads' com tipo certidoes_zip -> o ZIP", () => {
+    expect(decidir5("o zip da pasta de downloads", "certidoes_zip")).toEqual({ acao: "enviar", tipo: "certidoes_zip", corrigiuOModelo: false });
   });
 
   it("resposta à pergunta aberta 'o relatório das certidões': só certidoes_relatorio do modelo manda o relatório da pasta; anexo e contrato perguntam", () => {

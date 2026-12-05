@@ -724,16 +724,39 @@ describe("Rodada 5 (grafo) — 'o relatório das certidões' com 5 anexos homôn
     expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "certidoes_relatorio" }]);
   });
 
-  // Fix round 1 (I1): o relatório da pasta nunca nasce do tipo anexo. Antes deste fix (2de456e) estes dois casos
-  // afirmavam o relatório da pasta no CM; agora a pergunta volta e nada sai.
-  it.each(PEDIDOS)("'%s', modelo tipo=anexo com o código de um dos 5 homônimos -> pergunta, nada sai (nem o relatório da pasta)", async (texto) => {
+  // Round 6 fix (P1.2 em staging, 0/2): com tipo anexo, o texto que pede o relatório DA PASTA vira certidoes_relatorio.
+  // Antes (fix round 1, I1) estes casos perguntavam e nada saía.
+  it.each([
+    ...PEDIDOS,
+    "o relatório que está na pasta de certidões",
+    "me manda o relatório que fica na pasta de certidões",
+  ])("'%s', modelo tipo=anexo com o código de um dos 5 homônimos -> o CM recebe o relatório da pasta", async (texto) => {
+    await pedido5(texto, (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "certidoes_relatorio" }]);
+  });
+
+  it("modelo tipo=anexo SEM numero -> o negócio é o dono do arquivo que o modelo apontou: o relatório da pasta dele", async () => {
+    await pedido5("manda o relatório das certidões", (i) => ({ tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "certidoes_relatorio" }]);
+  });
+
+  it.each([
+    "manda o relatório de vistoria da pasta",
+    "manda o zip e o relatório das certidões",
+    "manda o relatório anexado das certidões",
+  ])("Round 6: '%s', modelo tipo=anexo -> pergunta, nada sai", async (texto) => {
     await pedido5(texto, (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
     expect(enviosAoCM()).toEqual([]);
   });
 
-  it("modelo tipo=anexo SEM numero -> pergunta, nada sai", async () => {
-    await pedido5("manda o relatório das certidões", (i) => ({ tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
-    expect(enviosAoCM()).toEqual([]);
+  it("Round 6: 'manda o teste-cndt-marcos.pdf' (nome exato), modelo tipo=anexo -> o anexo, nunca o relatório da pasta", async () => {
+    await pedido5("manda o teste-cndt-marcos.pdf", (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-marcos" }]);
+  });
+
+  it("Round 6: modelo tipo=contrato com 'manda o relatório das certidões' -> nunca o relatório da pasta", async () => {
+    await pedido5("manda o relatório das certidões", () => ({ numero: 1, tipo: "contrato" }));
+    expect(enviosAoCM().some((b) => (b as { tipo: string }).tipo === "certidoes_relatorio")).toBe(false);
   });
 
   it.each(["anexo", "certidoes_relatorio"])("'manda o relatório anexado das certidões' (tipo %s) -> os 5 anexos concorrem: pergunta, nada sai", async (tipo) => {
@@ -934,5 +957,151 @@ describe("Fix round 2 (grafo) — o texto escolhe entre relatório, ZIP e link; 
   it.each(["hoje", "rápido", "urgente"])("MINOR 2: 'manda o teste-cndt-marcos.pdf %s' -> o CM recebe o arquivo exato", async (extra) => {
     await pedido5(`manda o teste-cndt-marcos.pdf ${extra}`, (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
     expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-marcos" }]);
+  });
+});
+
+describe("Round 6 fix 2 (grafo) — forma de nome de arquivo nunca vira o relatório da pasta; 'downloads' é a pasta", () => {
+  const comPastaDemo = () => {
+    escopo.mockImplementation((async (p: { verb: string; args: Record<string, unknown> }) => {
+      if (p.verb === "document.list") return pastaDemo();
+      if (p.verb === "document.send") {
+        const item = JSON.parse(VETOR_DOCUMENT_SEND_USER).items[0];
+        if (p.args.tipo !== "anexo") return { items: [{ ...item, tipo: p.args.tipo, nome: "Relatorio de certidoes.pdf", versao: null }], truncated: false };
+        return { items: [{ ...item, tipo: "anexo", nome: NOMES[p.args.documento_id as string] ?? "OUTRO.pdf", versao: null }], truncated: false };
+      }
+      return { items: [], truncated: false };
+    }) as never);
+  };
+  const REL = (i: number) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") });
+  const semRelatorioDaPasta = () => expect(enviosAoCM().some((b) => (b as { tipo: string }).tipo === "certidoes_relatorio")).toBe(false);
+
+  it.each(["manda o Relatorio_certidoes_1.pdf", "manda o relatorio_certidoes_cmwnvs.pdf"])("5 homônimos, '%s' tipo=anexo -> pergunta, nada sai (nunca o relatório da pasta)", async (texto) => {
+    await pedido5(texto, REL);
+    semRelatorioDaPasta();
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  it("1 relatório anexado, 'manda o relatorio_certidoes_cmwnvs.pdf' tipo=anexo -> o CM recebe ESSE anexo", async () => {
+    comPastaDemo();
+    roteiro(REL);
+    await run("manda o relatorio_certidoes_cmwnvs.pdf");
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-rel" }]);
+  });
+
+  it("1 relatório anexado, 'manda o Relatorio_certidoes_1.pdf' tipo=anexo -> nunca o relatório da pasta", async () => {
+    comPastaDemo();
+    roteiro(REL);
+    await run("manda o Relatorio_certidoes_1.pdf");
+    semRelatorioDaPasta();
+  });
+
+  it.each(["o relatório que fica na pasta de downloads", "o relatório na pasta de downloads"])("'%s' tipo=anexo -> o CM recebe o relatório da pasta", async (texto) => {
+    await pedido5(texto, REL);
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "certidoes_relatorio" }]);
+  });
+});
+
+// ─── Round 6 fix: a resposta do turno de envio é do SERVIDOR (vazamento de instrução, pergunta contraditória) ──────
+
+/** Volta 0 lista, volta 1 chama `enviar_documento`, e depois do resultado o modelo escreve `fala`. */
+async function envioComFala(text: string, args: (i: number) => Record<string, unknown>, fala: string) {
+  llm
+    .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_documentos", args: { numero: 1 } }], usage: uso } as never)
+    .mockImplementationOnce((async () => ({ text: "", usage: uso, toolCalls: [{ name: "enviar_documento", args: args(1) }] })) as never)
+    .mockResolvedValue({ text: fala, toolCalls: [], usage: uso } as never);
+  return run5(text);
+}
+
+const FALAS_DO_MODELO: [string, string][] = [
+  ["ecoa a instrução da pergunta (P3.6)", "A pessoa citou o contrato do negócio e outro documento. Pergunte qual documento ela quer receber agora, pelo nome."],
+  ["ecoa a instrução do envio (P3.9)", 'Enviado pelo sistema: "teste-cndt-marcos.pdf". O sistema acrescenta o arquivo ou o link ao fim da sua resposta: não escreva link nem repita o nome e a versão.'],
+  ["pergunta contraditória (P1.4/P2.1)", "Você quer o v2 mesmo ou algum teste-cndt-marcos*.pdf? É do item 2 ou do item 3?"],
+  ["não diz nada", ""],
+];
+
+describe("Round 6 fix (grafo) — no turno de envio a resposta é do servidor; o texto do modelo só fica sem pergunta e sem instrução", () => {
+  const ERRADO = (i: number) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") });
+
+  it.each(FALAS_DO_MODELO)("ENVIOU o arquivo exato, modelo '%s' -> a resposta é só o bloco do servidor", async (_caso, fala) => {
+    comPasta5();
+    const r = await envioComFala("manda o teste-cndt-marcos.pdf", ERRADO, fala);
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-marcos" }]);
+    const reply = r.reply as string;
+    expect(reply.startsWith('Aqui está "teste-cndt-marcos.pdf"')).toBe(true);
+    expect(reply.endsWith("O link vale por 10 minutos.")).toBe(true);
+    // O link assinado tem "?t=": confere o texto FORA dele.
+    expect(reply.split("\n").filter((l) => !/^https:\/\//.test(l))).toEqual(['Aqui está "teste-cndt-marcos.pdf":', "O link vale por 10 minutos."]);
+    expect(reply).not.toMatch(/não escreva|acrescenta|Pergunte|A pessoa/);
+  });
+
+  it("ENVIOU, modelo escreve uma frase curta sem pergunta -> ela fica, antes do bloco do servidor", async () => {
+    comPasta5();
+    const r = await envioComFala("manda o teste-cndt-marcos.pdf", ERRADO, "Certo.");
+    expect((r.reply as string).startsWith('Certo.\n\nAqui está "teste-cndt-marcos.pdf"')).toBe(true);
+  });
+
+  it.each(FALAS_DO_MODELO)("PERGUNTOU ('já recebi o contrato, manda a matrícula'), modelo '%s' -> o modelo fixo do servidor", async (_caso, fala) => {
+    comPasta5();
+    const r = await envioComFala("já recebi o contrato, manda a matrícula", () => ({ numero: 1, tipo: "contrato" }), fala);
+    expect(enviosAoCM()).toEqual([]);
+    expect(r.reply).toBe("Você citou o contrato e outro documento. Qual deles você quer receber agora?");
+  });
+
+  it.each(FALAS_DO_MODELO)("PERGUNTOU ('manda a matrícula e o laudo'), modelo '%s' -> um por vez com as opções, do servidor", async (_caso, fala) => {
+    comPasta5();
+    const r = await envioComFala("manda a matrícula e o laudo", (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "matricula-98765-teste.pdf") }), fala);
+    expect(enviosAoCM()).toEqual([]);
+    const reply = r.reply as string;
+    expect(reply.startsWith("Envio um arquivo por vez. Qual você quer primeiro?\n- ")).toBe(true);
+    expect(reply).toContain("- matricula-98765-teste.pdf");
+    expect(reply.endsWith("Depois é só pedir o próximo.")).toBe(true);
+    expect(reply).not.toMatch(/A pessoa|Pergunte|item 2|arq-/);
+  });
+
+  it.each(FALAS_DO_MODELO)("SEM LINK ATIVO ('manda o link das certidões'), modelo '%s' -> só a frase do servidor", async (_caso, fala) => {
+    comPasta5();
+    escopo.mockImplementation((async (p: { verb: string }) => {
+      if (p.verb === "document.list") return pasta5();
+      if (p.verb === "document.send") return { items: [], truncated: false, motivo: "sem_link_ativo" };
+      return { items: [], truncated: false };
+    }) as never);
+    const r = await envioComFala("manda o link das certidões", () => ({ numero: 1, tipo: "certidoes_link" }), fala);
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "certidoes_link" }]);
+    const reply = r.reply as string;
+    expect(reply).not.toMatch(/\?|não escreva|acrescenta|A pessoa|Pergunte|qual item/i);
+    expect(reply.split("\n").filter((l) => l.trim())).toHaveLength(1);
+  });
+
+  it.each([["Pronto, enviado."], ["Me diga qual você quer primeiro"], ["Certo."]])(
+    "Round 6 fix 2 (I2): PERGUNTOU e o modelo diz '%s' (passa no filtro) -> a resposta é SÓ o modelo fixo do servidor",
+    async (fala) => {
+      comPasta5();
+      const r = await envioComFala("já recebi o contrato, manda a matrícula", () => ({ numero: 1, tipo: "contrato" }), fala);
+      expect(enviosAoCM()).toEqual([]);
+      expect(r.reply).toBe("Você citou o contrato e outro documento. Qual deles você quer receber agora?");
+    }
+  );
+
+  it("Round 6 fix 2 (a): ENVIOU e o modelo cita o código 'arq-xxxx' -> a resposta é só o bloco do servidor", async () => {
+    comPasta5();
+    const r = await envioComFala("manda o teste-cndt-marcos.pdf", ERRADO, "Mandei o arq-kpqz.");
+    expect((r.reply as string).startsWith('Aqui está "teste-cndt-marcos.pdf"')).toBe(true);
+    expect(r.reply).not.toMatch(/arq-/);
+  });
+
+  it("turno SEM envio não muda: a pergunta do modelo segue intacta", async () => {
+    comPasta5();
+    llm.mockResolvedValue({ text: "Oi! Em que posso ajudar hoje?", toolCalls: [], usage: uso } as never);
+    const r = await run5("oi");
+    expect(r.reply).toBe("Oi! Em que posso ajudar hoje?");
+  });
+
+  it("turno só de LISTAR documentos não muda: a pergunta do modelo segue intacta", async () => {
+    comPasta5();
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_documentos", args: { numero: 1 } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Encontrei 11 arquivos. Qual você quer?", toolCalls: [], usage: uso } as never);
+    const r = await run5("lista os documentos do negócio 1");
+    expect(r.reply).toBe("Encontrei 11 arquivos. Qual você quer?");
   });
 });
