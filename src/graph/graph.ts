@@ -74,6 +74,7 @@ import {
   MUDAR_MINHAS_NOTIFICACOES,
   MINHAS_PENDENCIAS,
   leiturasDeSegundaVolta,
+  envioDeAnexoDaVolta,
   type PendingAction,
 } from "./tools";
 import { respostaDePendencias } from "./resumo-pendencias";
@@ -1686,14 +1687,27 @@ async function answer(state: MaxStateType): Promise<MaxUpdate> {
  * Volta 1, e SÓ ela: a leitura que consome o número da lista que a volta 0 acabou de montar (ver
  * `leiturasDeSegundaVolta`). Na volta 2 em diante nada é oferecido: o modelo tem de responder em texto —
  * sem esse teto, `situacao_certidoes` (que não monta lista nova) seguia oferecida até `TOOL_MAX_ROUNDS` e o
- * turno acabava sem resposta (review #192).
+ * turno acabava sem resposta (review #192). Única exceção, em qualquer volta: o `enviar_documento` depois de
+ * um `listar_documentos` do turno, que ainda não foi tentado (`envioDeAnexoDaVolta`).
  */
 function leiturasDaVolta(state: MaxStateType) {
-  if (state.toolRounds !== 1) return [];
-  return leiturasDeSegundaVolta({
-    oferecidas: state.toolsOferecidas, referencias: state.referencias, turno: state.inbound.messageId,
-    policy: state.policy, identity: state.identity,
-  });
+  if (state.toolRounds < 1) return [];
+  const segunda = state.toolRounds === 1
+    ? leiturasDeSegundaVolta({
+        oferecidas: state.toolsOferecidas, referencias: state.referencias, turno: state.inbound.messageId,
+        policy: state.policy, identity: state.identity,
+      })
+    : [];
+  // Envio de UM anexo: o `enviar_documento` volta depois de um `listar_documentos` deste turno, em qualquer volta
+  // (ver `envioDeAnexoDaVolta`). Nunca duplica o que a segunda volta já reoferece.
+  // Na última volta (`TOOL_MAX_ROUNDS`) uma chamada não roda mais (`afterAnswer`): então a ferramenta nem é oferecida.
+  const envio = state.toolRounds < TOOL_MAX_ROUNDS
+    ? envioDeAnexoDaVolta({
+        oferecidas: state.toolsOferecidas, toolLog: state.toolLog, referencias: state.referencias,
+        policy: state.policy, identity: state.identity,
+      }).filter((e) => !segunda.some((s) => s.nome === e.nome))
+    : [];
+  return [...segunda, ...envio];
 }
 
 /**
