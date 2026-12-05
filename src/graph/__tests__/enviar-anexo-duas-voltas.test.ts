@@ -125,6 +125,22 @@ describe("enviar_documento tipo anexo: a volta seguinte à lista de documentos T
     for (let i = 2; i < llm.mock.calls.length; i++) expect(nomesDasTools(i)).not.toContain("enviar_documento");
   });
 
+  it("na última volta (teto de voltas) enviar_documento NÃO é oferecido, porque a chamada não rodaria", async () => {
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: { busca: "Rua A" } }], usage: uso } as never)
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_documentos", args: { numero: 1 } }], usage: uso } as never)
+      // Volta 2 ainda tem a ferramenta; o modelo gasta a volta com outra chamada e chega à volta 3 (a do teto).
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: { busca: "Rua B" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Não consegui enviar.", toolCalls: [], usage: uso } as never);
+
+    await run("manda o documento do RG do negócio Rua A", false);
+
+    expect(nomesDasTools(2)).toContain("enviar_documento");
+    expect(llm.mock.calls.length).toBe(4);
+    expect(nomesDasTools(3)).not.toContain("enviar_documento");
+    expect(verbos()).not.toContain("document.send");
+  });
+
   it("sem listar documentos neste turno, a volta seguinte continua sem ferramentas", async () => {
     llm
       .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: uso } as never)

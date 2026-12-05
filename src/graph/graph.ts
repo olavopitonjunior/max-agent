@@ -2009,10 +2009,13 @@ function leiturasDaVolta(state: MaxStateType) {
     : [];
   // Envio de UM anexo: o `enviar_documento` volta depois de um `listar_documentos` deste turno, em qualquer volta
   // (ver `envioDeAnexoDaVolta`). Nunca duplica o que a segunda volta já reoferece.
-  const envio = envioDeAnexoDaVolta({
-    oferecidas: state.toolsOferecidas, toolLog: state.toolLog, referencias: state.referencias,
-    policy: state.policy, identity: state.identity,
-  }).filter((e) => !segunda.some((s) => s.nome === e.nome));
+  // Na última volta (`TOOL_MAX_ROUNDS`) uma chamada não roda mais (`afterAnswer`): então a ferramenta nem é oferecida.
+  const envio = state.toolRounds < TOOL_MAX_ROUNDS
+    ? envioDeAnexoDaVolta({
+        oferecidas: state.toolsOferecidas, toolLog: state.toolLog, referencias: state.referencias,
+        policy: state.policy, identity: state.identity,
+      }).filter((e) => !segunda.some((s) => s.nome === e.nome))
+    : [];
   return [...segunda, ...envio];
 }
 
