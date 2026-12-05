@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LINK_DE_DOWNLOAD_DO_CM, TOKEN_DE_DOWNLOAD_DO_CM } from "../../graph/__tests__/documentos-envio-vectors";
 
 /**
  * `sendDocument` do transporte (PR4 do envio de documentos): anexar o arquivo à conversa do WhatsApp, com o
@@ -16,9 +17,12 @@ vi.mock("../runtime/context", async (orig) => ({
 }));
 
 const { sendDocument, capabilities } = await import("../transport");
+const { urlDeDocumentoPermitida } = await import("../transport/documento");
 
-const BASE = "https://imobpro.ia.br";
-const LINK = `${BASE}/api/public/max-documento/abcdefgh12345678.k3J-9_xQmT7vB2nLw0aYpZ4cR8dFhS1uE6gXoKiN5Vs`;
+// O link é o literal EXATO que o CM emite (vetor de paridade; ver `documentos-envio-vectors.ts`).
+const BASE = "https://staging.imobpro.ia.br";
+const LINK = LINK_DE_DOWNLOAD_DO_CM;
+const TOKEN = TOKEN_DE_DOWNLOAD_DO_CM;
 const TO = "5511999990000";
 const PDF = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 1, 2, 3, 4, 5, 6, 7, 8]);
 
@@ -151,24 +155,57 @@ describe("sendDocument (transporte)", () => {
     for (const m of ["log", "info", "warn", "error"] as const) vi.spyOn(console, m).mockImplementation((...a: unknown[]) => void saidas.push(a.map(String).join(" ")));
     stubFetch({ upload: () => new Response("tok-secreto " + LINK, { status: 500 }) });
     await sendDocument(params());
-    await sendDocument(params({ url: "http://imobpro.ia.br/api/public/max-documento/abcdefgh12345678" }));
+    await sendDocument(params({ url: LINK.replace("https:", "http:") }));
+    await sendDocument(params({ url: `${BASE}/api/public/max-documento?t=${TOKEN}&x=1` }));
     const tudo = saidas.join("\n");
     expect(tudo).not.toContain("tok-secreto");
-    expect(tudo).not.toContain("abcdefgh12345678");
+    expect(tudo).not.toContain(TOKEN);
+    expect(tudo).not.toContain(TOKEN.split(".")[0]!);
+    expect(tudo).not.toContain("?t=");
+    expect(tudo).not.toContain("max-documento");
     vi.restoreAllMocks();
   });
 });
 
 describe("sendDocument — o link do arquivo é fixado (SSRF)", () => {
+  const CAM = "/api/public/max-documento";
   const recusados: Array<[string, string]> = [
-    ["http (sem TLS)", "http://imobpro.ia.br/api/public/max-documento/abcdefgh12345678"],
-    ["outro host", "https://evil.example.com/api/public/max-documento/abcdefgh12345678"],
-    ["host que só termina igual", "https://evilimobpro.ia.br/api/public/max-documento/abcdefgh12345678"],
-    ["credencial na URL", "https://user:pass@imobpro.ia.br/api/public/max-documento/abcdefgh12345678"],
-    ["porta fora do padrão", "https://imobpro.ia.br:8443/api/public/max-documento/abcdefgh12345678"],
-    ["caminho de outra rota", "https://imobpro.ia.br/api/agents/scope-query"],
-    ["caminho que só começa parecido", "https://imobpro.ia.br/api/public/max-documentos/abcdefgh12345678"],
-    ["caminho com ponto-ponto codificado", "https://imobpro.ia.br/api/public/max-documento/%2e%2e/%2e%2e/admin"],
+    ["http (sem TLS)", `http://staging.imobpro.ia.br${CAM}?t=${TOKEN}`],
+    ["outro host", `https://evil.example.com${CAM}?t=${TOKEN}`],
+    ["host que só termina igual", `https://evilstaging.imobpro.ia.br${CAM}?t=${TOKEN}`],
+    ["credencial na URL", `https://user:pass@staging.imobpro.ia.br${CAM}?t=${TOKEN}`],
+    ["só usuário na URL", `https://user@staging.imobpro.ia.br${CAM}?t=${TOKEN}`],
+    ["porta fora do padrão", `https://staging.imobpro.ia.br:8443${CAM}?t=${TOKEN}`],
+    ["porta padrão explícita", `https://staging.imobpro.ia.br:443${CAM}?t=${TOKEN}`],
+    ["IP literal", `https://203.0.113.9${CAM}?t=${TOKEN}`],
+    ["FORMA ANTIGA em path (nunca esteve no ar, sem compatibilidade)", `${BASE}${CAM}/${TOKEN}`],
+    ["parâmetro extra depois do t", `${BASE}${CAM}?t=${TOKEN}&x=1`],
+    ["parâmetro extra antes do t", `${BASE}${CAM}?x=1&t=${TOKEN}`],
+    ["t duplicado", `${BASE}${CAM}?t=${TOKEN}&t=${TOKEN}`],
+    ["t ausente (query vazia)", `${BASE}${CAM}?`],
+    ["sem query", `${BASE}${CAM}`],
+    ["t vazio", `${BASE}${CAM}?t=`],
+    ["t curto demais", `${BASE}${CAM}?t=abc.def`],
+    ["t só pontos", `${BASE}${CAM}?t=........`],
+    ["t com três segmentos", `${BASE}${CAM}?t=a.b.c`],
+    ["t com três segmentos longos", `${BASE}${CAM}?t=abcdefgh.ijklmnop.qrstuvwx`],
+    ["t sem o 1º segmento", `${BASE}${CAM}?t=.abcdefgh`],
+    ["t sem o 2º segmento", `${BASE}${CAM}?t=abcdefgh.`],
+    ["t sem ponto", `${BASE}${CAM}?t=abcdefgh12345678`],
+    ["host com ponto final", `https://staging.imobpro.ia.br.${CAM}?t=${TOKEN}`],
+    ["outro nome de parâmetro", `${BASE}${CAM}?token=${TOKEN}`],
+    ["fragmento", `${BASE}${CAM}?t=${TOKEN}#x`],
+    ["fragmento vazio", `${BASE}${CAM}?t=${TOKEN}#`],
+    ["barra final", `${BASE}${CAM}/?t=${TOKEN}`],
+    ["caminho que só começa parecido (max-documentox)", `${BASE}${CAM}x?t=${TOKEN}`],
+    ["caminho que só começa parecido (max-documentos)", `${BASE}${CAM}s?t=${TOKEN}`],
+    ["caminho prefixado", `${BASE}/x${CAM}?t=${TOKEN}`],
+    ["ponto-ponto no caminho", `${BASE}/api/public/x/..${"/max-documento"}?t=${TOKEN}`],
+    ["ponto-ponto codificado no caminho", `${BASE}/api/public/%2e%2e/api/public/max-documento?t=${TOKEN}`],
+    ["quebra de linha no meio da URL", `${BASE}${CAM}?t=${TOKEN.slice(0, 20)}\n${TOKEN.slice(20)}`],
+    ["espaço antes da URL", ` ${LINK}`],
+    ["quebra de linha no fim", `${LINK}\n`],
+    ["caminho de outra rota", `${BASE}/api/agents/scope-query`],
     ["não é URL", "isto não é uma url"],
   ];
 
@@ -177,17 +214,48 @@ describe("sendDocument — o link do arquivo é fixado (SSRF)", () => {
     expect(chamadas).toEqual([]);
   });
 
+  it("download que estoura o tempo ou falha na rede: o log leva só o motivo, nunca a URL nem o token", async () => {
+    const saidas: string[] = [];
+    for (const m of ["log", "info", "warn", "error"] as const) vi.spyOn(console, m).mockImplementation((...a: unknown[]) => void saidas.push(a.map(String).join(" ")));
+    for (const erro of [Object.assign(new Error(`timeout ${LINK}`), { name: "TimeoutError" }), new TypeError(`fetch failed ${LINK}`)]) {
+      vi.stubGlobal("fetch", vi.fn(async () => { throw erro; }));
+      await expect(sendDocument(params())).resolves.toEqual({ fallback: "link" });
+    }
+    const tudo = saidas.join("\n");
+    expect(tudo).toContain("download_");
+    expect(tudo).not.toContain(TOKEN);
+    expect(tudo).not.toContain("?t=");
+    vi.restoreAllMocks();
+  });
+
+  it("o link EXATO do CM passa pelo pino e sai com o mesmo literal", () => {
+    expect(urlDeDocumentoPermitida(LINK)?.href).toBe(LINK);
+  });
+
+  it("tudo o que o pino recusa é recusado sem registrar a URL nem o token (só o motivo)", async () => {
+    const saidas: string[] = [];
+    for (const m of ["log", "info", "warn", "error"] as const) vi.spyOn(console, m).mockImplementation((...a: unknown[]) => void saidas.push(a.map(String).join(" ")));
+    for (const [, url] of recusados) await sendDocument(params({ url }));
+    const tudo = saidas.join("\n");
+    expect(tudo).toContain("url_recusada");
+    expect(tudo).not.toContain(TOKEN);
+    expect(tudo).not.toContain("?t=");
+    expect(tudo).not.toContain("max-documento");
+    expect(tudo).not.toContain("staging.imobpro");
+    vi.restoreAllMocks();
+  });
+
   it("localhost e IP (privado, loopback, link-local, v6) são recusados mesmo se estiverem na lista de origens", async () => {
     vi.stubEnv("MAX_DOCUMENTO_ORIGENS", "localhost, 127.0.0.1, 10.0.0.5, 169.254.169.254, [::1], app.localhost");
     for (const host of ["localhost", "127.0.0.1", "10.0.0.5", "169.254.169.254", "[::1]", "app.localhost"]) {
-      await expect(sendDocument(params({ url: `https://${host}/api/public/max-documento/abcdefgh12345678` }))).resolves.toEqual({ fallback: "link" });
+      await expect(sendDocument(params({ url: `https://${host}/api/public/max-documento?t=${TOKEN}` }))).resolves.toEqual({ fallback: "link" });
     }
     expect(chamadas).toEqual([]);
   });
 
   it("MAX_DOCUMENTO_ORIGENS acrescenta hosts à lista (a base do CM continua valendo)", async () => {
     vi.stubEnv("MAX_DOCUMENTO_ORIGENS", "staging.imobpro.ia.br, https://rede.exemplo.com.br");
-    const nova = "https://rede.exemplo.com.br/api/public/max-documento/abcdefgh12345678";
+    const nova = `https://rede.exemplo.com.br/api/public/max-documento?t=${TOKEN}`;
     stubFetch({ download: () => new Response(PDF, { headers: { "content-length": String(PDF.length) } }) });
     // O stub só reconhece a base: ajusta para aceitar o host novo.
     vi.stubGlobal(
@@ -313,7 +381,7 @@ describe("sendDocument — o cinto envolve SÓ o envio da mensagem", () => {
     const eventos: string[] = [];
     const cinto = comCinto(eventos);
 
-    await expect(sendDocument(params({ url: "http://evil.example/api/public/max-documento/x" }), cinto)).resolves.toEqual({ fallback: "link" });
+    await expect(sendDocument(params({ url: `http://evil.example/api/public/max-documento?t=${TOKEN}` }), cinto)).resolves.toEqual({ fallback: "link" });
 
     stubFetch({ download: () => new Response("gone", { status: 410 }) });
     await expect(sendDocument(params(), cinto)).resolves.toEqual({ fallback: "link" });

@@ -44,7 +44,7 @@ const { runQueued } = await import("../inbound");
 const { runTurn } = await import("@/graph/graph");
 
 const TOKEN = "TOKEN.ASSINATURA-SECRETA";
-const LINK = `https://staging.imobpro.ia.br/api/public/max-documento/${TOKEN}`;
+const LINK = `https://staging.imobpro.ia.br/api/public/max-documento?t=${TOKEN}`;
 const ANEXO = { url: LINK, nome: "Contrato Final.pdf", mime: "application/pdf", tamanhoBytes: 183_204 };
 const TEXTO = "Pronto, é o contrato.\n\nAqui está \"Contrato Final.pdf\" (versão 2).";
 const GRAVADO = "Pronto, é o contrato.\n\nAqui está \"Contrato Final.pdf\" (versão 2).";

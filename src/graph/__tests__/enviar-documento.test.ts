@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { VETOR_DOCUMENT_SEND_USER, ORIGEM_DO_VETOR } from "./documentos-envio-vectors";
+import { VETOR_DOCUMENT_SEND_USER, ORIGEM_DO_VETOR, LINK_DE_DOWNLOAD_DO_CM, TOKEN_DE_DOWNLOAD_DO_CM } from "./documentos-envio-vectors";
 import { VETOR_DOCUMENT_LIST_USER } from "./documentos-vectors";
 
 /**
@@ -225,7 +225,7 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
     const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
     expect(r.trilha[0].outcome).toBe("ok");
     const texto = textoDoEnvio(r);
-    expect(texto).toContain(`${ORIGEM_DO_VETOR}/api/public/max-documento/TOKEN.ASSINATURA`);
+    expect(texto).toContain(`${ORIGEM_DO_VETOR}/api/public/max-documento?t=TOKEN.ASSINATURA`);
     expect(texto).toMatch(/vale por 10 minutos/);
     expect(texto).toContain("Contrato de Compra e Venda.pdf");
     expect(texto).toMatch(/vers[aã]o 2/);
@@ -305,7 +305,7 @@ describe("enviar_documento — parse estrito do item (R54)", () => {
       mime: "application/pdf",
       tamanhoBytes: 183204,
       versao: 2,
-      linkAssinado: `${ORIGEM_DO_VETOR}/api/public/max-documento/TOKEN.ASSINATURA`,
+      linkAssinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=TOKEN.ASSINATURA`,
       expiraEm: "2026-12-04T12:10:00.000Z",
     });
   });
@@ -322,21 +322,49 @@ describe("enviar_documento — parse estrito do item (R54)", () => {
     ["versão zero", { versao: 0 }],
     ["expira_em que não é instante", { expira_em: "amanhã" }],
     ["link que é URL de storage (Blob)", { link_assinado: "https://abc.public.blob.vercel-storage.com/max-envio/x.zip" }],
-    ["link em http", { link_assinado: `${ORIGEM_DO_VETOR.replace("https", "http")}/api/public/max-documento/T` }],
-    ["link com credencial", { link_assinado: "https://u:p@app.example.test/api/public/max-documento/T" }],
-    ["link com query", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento/T?x=1` }],
-    ["link com fragmento", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento/T#x` }],
+    ["link em http", { link_assinado: `${ORIGEM_DO_VETOR.replace("https", "http")}/api/public/max-documento?t=TOKEN.ASSINATURA` }],
+    ["link com credencial", { link_assinado: "https://u:p@app.example.test/api/public/max-documento?t=TOKEN.ASSINATURA" }],
+    ["link com porta", { link_assinado: "https://app.example.test:8443/api/public/max-documento?t=TOKEN.ASSINATURA" }],
+    ["link com a porta padrão explícita", { link_assinado: "https://app.example.test:443/api/public/max-documento?t=TOKEN.ASSINATURA" }],
+    ["forma ANTIGA em path (nunca esteve no ar, sem compatibilidade)", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento/TOKEN.ASSINATURA` }],
+    ["forma antiga em path com o token do CM", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento/${TOKEN_DE_DOWNLOAD_DO_CM}` }],
+    ["parâmetro extra depois do t", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=TOKEN.ASSINATURA&x=1` }],
+    ["parâmetro extra antes do t", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?x=1&t=TOKEN.ASSINATURA` }],
+    ["t duplicado", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=TOKEN.ASSINATURA&t=OUTRO.TOKEN12` }],
+    ["t ausente (query vazia)", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?` }],
+    ["sem query nenhuma", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento` }],
+    ["t vazio", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=` }],
+    ["t curto demais", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=abc.def` }],
+    ["t só pontos", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=........` }],
+    ["t com três segmentos", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=a.b.c` }],
+    ["t com três segmentos longos", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=abcdefgh.ijklmnop.qrstuvwx` }],
+    ["t sem o 1º segmento", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=.abcdefgh` }],
+    ["t sem o 2º segmento", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=abcdefgh.` }],
+    ["host com ponto final", { link_assinado: `${ORIGEM_DO_VETOR.replace(/(\/\/[^/]+)/, "$1.")}/api/public/max-documento?t=TOKEN.ASSINATURA` }],
+    ["outro nome de parâmetro", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?token=TOKEN.ASSINATURA` }],
+    ["t com caractere fora do alfabeto", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=TOKEN.ASSIN%41TURA` }],
+    ["fragmento", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=TOKEN.ASSINATURA#x` }],
+    ["fragmento vazio", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=TOKEN.ASSINATURA#` }],
+    ["barra final", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento/?t=TOKEN.ASSINATURA` }],
+    ["caminho que só começa parecido", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documentox?t=TOKEN.ASSINATURA` }],
+    ["caminho prefixado", { link_assinado: `${ORIGEM_DO_VETOR}/x/api/public/max-documento?t=TOKEN.ASSINATURA` }],
     ["link de outra rota da plataforma", { link_assinado: `${ORIGEM_DO_VETOR}/deals/x` }],
-    ["link com ../ no caminho", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento/../x/TOKEN.ASSINATURA` }],
-    ["link com quebra de linha", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento/T\nhttps://evil.example` }],
-    ["link relativo", { link_assinado: "/api/public/max-documento/T" }],
+    ["../ no caminho", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/x/../max-documento?t=TOKEN.ASSINATURA` }],
+    ["quebra de linha no meio", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=TOKEN.ASSINATURA\nhttps://evil.example` }],
+    ["quebra de linha no fim", { link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=TOKEN.ASSINATURA\n` }],
+    ["link relativo", { link_assinado: "/api/public/max-documento?t=TOKEN.ASSINATURA" }],
   ])("fora do contrato: %s", (_t, mudanca) => {
     expect(lerDocumentoParaEnviar({ ...itemDoVetor(), ...mudanca })).toBeNull();
   });
 
+  it("o link EXATO que o CM emite (vetor de paridade) é aceito, com o token inteiro preservado", () => {
+    const real = { ...itemDoVetor(), link_assinado: LINK_DE_DOWNLOAD_DO_CM };
+    expect(lerDocumentoParaEnviar(real)).toMatchObject({ linkAssinado: LINK_DE_DOWNLOAD_DO_CM });
+  });
+
   it("a origem do link NÃO é fixada na do CONTRACTMAKER_API_URL: o CM usa a URL pública dele (NEXTAUTH_URL), que pode diferir", () => {
-    const outra = { ...itemDoVetor(), link_assinado: "https://rede.example.test/api/public/max-documento/TOKEN.ASSINATURA" };
-    expect(lerDocumentoParaEnviar(outra)).toMatchObject({ linkAssinado: "https://rede.example.test/api/public/max-documento/TOKEN.ASSINATURA" });
+    const outra = { ...itemDoVetor(), link_assinado: "https://rede.example.test/api/public/max-documento?t=TOKEN.ASSINATURA" };
+    expect(lerDocumentoParaEnviar(outra)).toMatchObject({ linkAssinado: "https://rede.example.test/api/public/max-documento?t=TOKEN.ASSINATURA" });
     // Mas só https e só o caminho do CM: outra rota do mesmo host continua fora.
     expect(lerDocumentoParaEnviar({ ...outra, link_assinado: "https://rede.example.test/qualquer/coisa/TOKEN.ASSINATURA" })).toBeNull();
   });
@@ -351,7 +379,10 @@ describe("enviar_documento — parse estrito do item (R54)", () => {
   it("certidoes_link: o link é a página da plataforma (/s/certidoes/<token>), não o do download", () => {
     const ok = { ...itemDoVetor(), tipo: "certidoes_link", mime: "text/uri-list", tamanho_bytes: 0, versao: null, link_assinado: `${ORIGEM_DO_VETOR}/s/certidoes/TOK123` };
     expect(lerDocumentoParaEnviar(ok)).toMatchObject({ tipo: "certidoes_link", tamanhoBytes: 0 });
-    expect(lerDocumentoParaEnviar({ ...ok, link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento/T` })).toBeNull();
+    expect(lerDocumentoParaEnviar({ ...ok, link_assinado: `${ORIGEM_DO_VETOR}/api/public/max-documento?t=TOKEN.ASSINATURA` })).toBeNull();
+    // A página de certidões não aceita query (nem fragmento).
+    expect(lerDocumentoParaEnviar({ ...ok, link_assinado: `${ORIGEM_DO_VETOR}/s/certidoes/TOK123?t=TOKEN.ASSINATURA` })).toBeNull();
+    expect(lerDocumentoParaEnviar({ ...ok, link_assinado: `${ORIGEM_DO_VETOR}/s/certidoes/TOK123#` })).toBeNull();
     // E o inverso: o download assinado não pode apontar para a página pública.
     expect(lerDocumentoParaEnviar({ ...itemDoVetor(), link_assinado: `${ORIGEM_DO_VETOR}/s/certidoes/TOK123` })).toBeNull();
   });
@@ -552,7 +583,7 @@ describe("listar_documentos — numeração dos documentos só com document.send
 });
 
 describe("semLinkAssinado / temLinkAssinado — o que nunca vai ao banco nem à auditoria", () => {
-  const DOWNLOAD = "https://imobpro.ia.br/api/public/max-documento/abcdefgh12345678.k3J-9_xQmT7vB2nLw0aYpZ4cR8dFhS1uE6gXoKiN5Vs";
+  const DOWNLOAD = LINK_DE_DOWNLOAD_DO_CM;
   const CERTIDOES = "https://imobpro.ia.br/s/certidoes/Tok3n_Compartilhamento-Longo9";
 
   it("troca o link de DOWNLOAD pelo marcador", () => {
@@ -569,6 +600,48 @@ describe("semLinkAssinado / temLinkAssinado — o que nunca vai ao banco nem à 
     expect(gravado).toBe("Link das certidões do negócio:\n[link enviado]\nVálido até 14/12/2026.");
     expect(gravado).not.toContain("Tok3n_Compartilhamento-Longo9");
     expect(gravado).not.toMatch(/\/s\/certidoes\//);
+  });
+
+  it("o token do link do CM some INTEIRO do texto gravado (ele está na query); o link completo segue indo à pessoa", () => {
+    const enviado = `Aqui está "Contrato.pdf" (versão 2):\n${LINK_DE_DOWNLOAD_DO_CM}\nO link vale por 10 minutos.`;
+    const gravado = documentos.semLinkAssinado(enviado);
+    expect(gravado).toBe('Aqui está "Contrato.pdf" (versão 2):\n[link enviado]\nO link vale por 10 minutos.');
+    for (const pedaco of [TOKEN_DE_DOWNLOAD_DO_CM, TOKEN_DE_DOWNLOAD_DO_CM.split(".")[0]!, TOKEN_DE_DOWNLOAD_DO_CM.split(".")[1]!, "?t=", "max-documento"]) {
+      expect(gravado).not.toContain(pedaco);
+    }
+    // O original (o que vai à pessoa) não foi tocado.
+    expect(enviado).toContain(LINK_DE_DOWNLOAD_DO_CM);
+  });
+
+  it("cobre a forma nova, a antiga (defesa), pontuação e esquema em maiúsculas; para no espaço", () => {
+    const novo = LINK_DE_DOWNLOAD_DO_CM;
+    const antigo = `https://imobpro.ia.br/api/public/max-documento/${TOKEN_DE_DOWNLOAD_DO_CM}`;
+    for (const [texto, esperado] of [
+      [`veja ${novo}.`, "veja [link enviado]"],
+      [`veja (${novo}) ok`, "veja ([link enviado] ok"],
+      [`veja ${antigo} ok`, "veja [link enviado] ok"],
+      [`veja HTTPS://IMOBPRO.IA.BR/API/PUBLIC/MAX-DOCUMENTO?t=${TOKEN_DE_DOWNLOAD_DO_CM} ok`, "veja [link enviado] ok"],
+      [`${novo}\n${novo}`, "[link enviado]\n[link enviado]"],
+      // Sem esquema: o token na query nunca fica no texto, mesmo se o modelo tirar o `https://`.
+      [`veja imobpro.ia.br/api/public/max-documento?t=${TOKEN_DE_DOWNLOAD_DO_CM} ok`, "veja imobpro.ia.br[link enviado] ok"],
+    ] as const) {
+      const gravado = documentos.semLinkAssinado(texto);
+      expect(gravado).toBe(esperado);
+      expect(gravado).not.toContain(TOKEN_DE_DOWNLOAD_DO_CM.slice(0, 20));
+      expect(documentos.temLinkAssinado(texto)).toBe(true);
+    }
+  });
+
+  it("texto comum que só cita o nome do caminho, ou um caminho parecido, passa intacto", () => {
+    for (const texto of [
+      "O endpoint max-documento existe.",
+      "Veja https://imobpro.ia.br/api/public/max-documentos/lista",
+      "https://imobpro.ia.br/api/public/max-documentox?t=abcdefgh12345678",
+      "https://imobpro.ia.br/deals/x?t=abcdefgh12345678",
+    ]) {
+      expect(documentos.temLinkAssinado(texto)).toBe(false);
+      expect(documentos.semLinkAssinado(texto)).toBe(texto);
+    }
   });
 
   it("as duas formas no mesmo texto, em qualquer origem, são trocadas; texto sem link passa intacto", () => {

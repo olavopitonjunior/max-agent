@@ -65,7 +65,7 @@ const TOKEN_REAL =
   Buffer.from(
     JSON.stringify({ oid: "cmnt1ldo4000111bw4yo517k0", uid: "cmq2x9k0a0001abcd1234wxyz", did: "cmr7p3m1b0002efgh5678stuv", t: "contrato", aid: "att:cmr8q4n2c0003ijkl9012opqr", v: 2, exp: 1_797_000_000, pad: "x".repeat(140) })
   ).toString("base64url") + ".k3J-9_xQmT7vB2nLw0aYpZ4cR8dFhS1uE6gXoKiN5Vs";
-const LINK_REAL = `https://staging.imobpro.ia.br/api/public/max-documento/${TOKEN_REAL}`;
+const LINK_REAL = `https://staging.imobpro.ia.br/api/public/max-documento?t=${TOKEN_REAL}`;
 
 const itemReal = (sobrescrever: Record<string, unknown> = {}) => ({
   tipo: "contrato",

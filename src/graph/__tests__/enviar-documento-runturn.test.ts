@@ -5,7 +5,7 @@ import { withExecution } from "@/lib/runtime/context";
 /**
  * `enviar_documento` atravessando o `runTurn` de verdade (PR4): o que sai do turno para quem grava e envia.
  *
- * O link assinado de download (`/api/public/max-documento/<token>`) é credencial de 10 minutos. A resposta real vai
+ * O link assinado de download (`/api/public/max-documento?t=<token>`) é credencial de 10 minutos. A resposta real vai
  * à pessoa com ele (envio por link no texto), mas a cópia que `inbound.ts` grava em `inbound_queue.reply_text` e a
  * auditoria do turno trazem `[link enviado]` no lugar. Com o transporte que anexa, o link nem está no texto: o
  * arquivo vai em `anexos`.
@@ -63,7 +63,7 @@ const escopo = vi.mocked(consultarEscopo);
 const ORG = "org-envio-runturn";
 const CANDIDATO = { orgId: ORG, orgName: "RE/MAX Trio", kind: "user" as const, userId: "u1", userName: "Marcia" };
 const TOKEN = "PAYLOAD-FALSO-DO-TESTE.ASSINATURA-FALSA-DO-TESTE";
-const LINK = `https://staging.imobpro.ia.br/api/public/max-documento/${TOKEN}`;
+const LINK = `https://staging.imobpro.ia.br/api/public/max-documento?t=${TOKEN}`;
 let seq = 0;
 
 const uso = { model: "x", promptTokens: 1, completionTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.001, generationId: null, latencyMs: 1, success: true };
