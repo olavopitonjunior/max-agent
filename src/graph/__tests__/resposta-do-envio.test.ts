@@ -74,4 +74,19 @@ describe("Round 6 fix — nenhuma frase de instrução interna do envio chega à
     expect(textoDoModeloPodeFicar("Você quer o v2 mesmo ou algum teste-cndt-marcos*.pdf?")).toBe(false);
     expect(textoDoModeloPodeFicar("O sistema acrescenta o arquivo.")).toBe(false);
   });
+
+  it("Round 6 fix 2 (a): texto com código de envio ('arq-xxxx' ou '[envio:') não fica", () => {
+    expect(textoDoModeloPodeFicar("Mandei o arq-kpqz.")).toBe(false);
+    expect(textoDoModeloPodeFicar("Mandei o ARQ-KPQZ.")).toBe(false);
+    expect(textoDoModeloPodeFicar("matricula.pdf [envio: arq-kpqz]")).toBe(false);
+  });
+
+  it.each([
+    "A pessoa que assina é o vendedor.",
+    "Separei pelo nome do comprador.",
+    "Essa pessoa já recebeu o documento.",
+  ])("Round 6 fix 2 (b): português comum '%s' não é instrução interna e fica", (texto) => {
+    expect(temInstrucaoInterna(texto)).toBe(false);
+    expect(textoDoModeloPodeFicar(texto)).toBe(true);
+  });
 });

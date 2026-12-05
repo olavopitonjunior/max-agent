@@ -950,7 +950,7 @@ const ENCHIMENTO = "(?:(?:a[ií]|pra|para|mim|me|agora|aqui|logo|hoje|rapidinho|
 const PEDE_PELO_NOME = `\\b(?:${VERBO_DE_ENVIO}|quero|queria|preciso|precisava|me\\s+d[aáê])\\s+${ENCHIMENTO}(?:(?:o|a|os|as|esse|essa|aquele|aquela)\\s+)?(?:(?:arquivo|documento|anexo)\\s+)?${NOME_DE_ARQUIVO}`;
 // Round 6 fix: a mensagem INTEIRA é o pedido do relatório da pasta sem verbo ("o relatório que está na pasta de
 // certidões"). Só a frase toda, sem pergunta; a âncora decide se sai.
-const RELATORIO_DA_PASTA_SEM_VERBO = "^\\s*(?:o|os)\\s+relat[oó]rios?\\b[^.?!]{0,60}\\b(?:pasta|certid\\w*|cnds?)\\b[^?]*$";
+const RELATORIO_DA_PASTA_SEM_VERBO = "^\\s*(?:o|os)\\s+relat[oó]rios?\\b[^.?!]{0,60}\\b(?:pasta|certid\\w*|cnds?|downloads?)\\b[^?]*$";
 const ENVIO_NA_FRASE = new RegExp(
   `\\b${VERBO_DE_ENVIO}\\b[^.?!]{0,80}${SUBSTANTIVO_DE_DOCUMENTO}|${SUBSTANTIVO_DE_DOCUMENTO}[^.?!]{0,80}\\b${VERBO_DE_ENVIO}\\b|^\\s*(?:me\\s+)?${VERBO_DE_ENVIO}\\s+(?:o|a)?\\s*(?:n[uú]mero\\s*)?\\d+\\b|${PEDE_PELO_NOME}|${RELATORIO_DA_PASTA_SEM_VERBO}`,
   "i"

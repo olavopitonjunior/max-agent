@@ -2928,13 +2928,18 @@ async function compose(state: MaxStateType): Promise<MaxUpdate> {
   const perguntaDoEnvio = perguntaDoEnvioDoTurno(state.toolResults ?? []);
   const turnoDeEnvio = perguntaDoEnvio !== null || state.textosDeEnvio.length > 0;
   // Confere o texto do MODELO (antes do teto): o "Quer ver o resto?" do teto é do sistema, não pergunta do modelo.
-  const modeloFica = !turnoDeEnvio || textoDoModeloPodeFicar(trava.texto);
+  // Round 6 fix 2 (I2): turno que PERGUNTOU descarta o texto do modelo inteiro ("Pronto, enviado." contradizia a
+  // pergunta); o filtro só vale no turno que enviou/encerrou um envio.
+  // O texto CRU também passa pelo filtro: o sanitizador apaga o código "arq-xxxx" e deixaria "Mandei o." órfão.
+  const cru = TURNO_CRU.get(state.inbound.messageId)?.draft ?? state.draft;
+  const modeloFica =
+    !turnoDeEnvio || (perguntaDoEnvio === null && textoDoModeloPodeFicar(trava.texto) && textoDoModeloPodeFicar(cru));
   if (!modeloFica && trava.texto.trim()) {
     console.warn(`[compose] texto do modelo descartado em turno de envio de documento em ${state.identity.orgId}`);
   }
   const textoDoModelo = modeloFica ? limitado.texto : "";
   const final = {
-    texto: perguntaDoEnvio ? (textoDoModelo.trim() ? `${textoDoModelo}\n\n${perguntaDoEnvio}` : perguntaDoEnvio) : textoDoModelo,
+    texto: perguntaDoEnvio ?? textoDoModelo,
     resto: modeloFica ? limitado.resto : null,
   };
   // Ficha de crédito pausada por uma pergunta: volta ao campo em aberto.

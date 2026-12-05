@@ -47,7 +47,13 @@ export const INSTRUCAO_DO_ENVIO_SEM_ITEM =
  * à pessoa num turno de envio. Mudou uma instrução acima? O teste quebra se alguma frase dela escapar destas marcas.
  */
 export const MARCAS_DE_INSTRUCAO_INTERNA: readonly string[] = [
-  "a pessoa",
+  // Round 6 fix 2 (MINOR b): "a pessoa" e "pelo nome" soltos pegavam português comum ("A pessoa que assina é o
+  // vendedor."): só as frases das instruções, com o verbo.
+  "a pessoa pediu",
+  "a pessoa nao pediu",
+  "a pessoa nao disse",
+  "a pessoa citou",
+  "o sistema ja escreve",
   "pergunte",
   "diga que",
   "nunca diga",
@@ -60,7 +66,6 @@ export const MARCAS_DE_INSTRUCAO_INTERNA: readonly string[] = [
   "enviado pelo sistema",
   "enviar_documento",
   "arquivos que podem ser enviados",
-  "pelo nome",
   "instrucao_interna",
   "dados_do_sistema",
 ];
@@ -76,7 +81,8 @@ export function temInstrucaoInterna(texto: string): boolean {
 
 /** O texto do modelo pode ir junto do texto do servidor num turno de envio: sem pergunta e sem instrução interna. */
 export function textoDoModeloPodeFicar(texto: string): boolean {
-  return !/[?¿]/.test(texto) && !temInstrucaoInterna(texto);
+  // Round 6 fix 2 (MINOR a): código de envio ("arq-xxxx", "[envio:") também não chega à pessoa.
+  return !/[?¿]/.test(texto) && !temInstrucaoInterna(texto) && !/\barq-[a-z]{4}\b|\[envio:/i.test(texto);
 }
 
 type Opcao = { nome: string; negocio?: string };

@@ -174,7 +174,7 @@ export function numeroDoNegocioNoTexto(texto: string | undefined): number | null
 }
 
 /** Certidões só com palavra inteira de certidão: "link do RG" e "relatório de vistoria" não liberam o envio. */
-const PEDE_CERTIDOES = /\b(?:certidao|certidoes|cnd|cnds|zip|pasta)\b/;
+const PEDE_CERTIDOES = /\b(?:certidao|certidoes|cnd|cnds|zip|pasta|downloads?)\b/;
 
 /** Negação ou exclusão: "manda tudo menos o laudo" nunca vira um envio. */
 const NEGACAO = /\b(?:menos|exceto|sem|nao|tirando|fora)\b/;
@@ -319,8 +319,15 @@ function nomeExatoNoTexto(texto: string, arquivos: readonly ArquivoEnviavel[], r
 
 /** As palavras que "o relatório da pasta de certidões" pode ter sem apontar outra coisa (verbo de lugar incluso). */
 const DO_RELATORIO_DA_PASTA = new Set(
-  ["relatorio", "certidao", "cnd", "cndt", "cnda", "pasta", "fica", "ficam", "esta", "estao", "tem", "dentro", "gerado"].map(radical)
+  // Round 6 fix 2 (MINOR c): "downloads" é a pasta ("o relatório que fica na pasta de downloads").
+  ["relatorio", "certidao", "cnd", "cndt", "cnda", "pasta", "download", "fica", "ficam", "esta", "estao", "tem", "dentro", "gerado"].map(radical)
 );
+
+/**
+ * Forma de nome de arquivo (a mesma de `NOME_DE_ARQUIVO` em tools.ts): palavras unidas por `_`/`-` ou com extensão.
+ * Round 6 fix 2 (I1): quem escreve assim pede um ANEXO, nunca o relatório da pasta.
+ */
+const FORMA_DE_NOME_DE_ARQUIVO = /(?:[\w-]*[a-z0-9][-_][a-z0-9][\w.-]*|\S+\.(?:pdf|docx?|jpe?g|png|heic|zip))/i;
 
 /** Palavras que um pedido de ZIP ou link das certidões pode ter sem apontar outra coisa (fix round 2). */
 const DAS_CERTIDOES = new Set([...DO_RELATORIO_DA_PASTA, ...["zip", "link", "certidao", "todas", "baixa", "compartilha"].map(radical)]);
@@ -346,8 +353,10 @@ function tiposDeCertidoesNoTexto(n: string): TipoDeEnvio[] {
  * é um anexo, e "o zip e o relatório" são dois pedidos.
  */
 function pedeORelatorioDaPasta(texto: string, rotulosDeNegocio: readonly string[]): boolean {
+  // Round 6 fix 2 (I1): texto com forma de NOME DE ARQUIVO ("Relatorio_certidoes_1.pdf") pede um anexo, nunca a pasta.
+  if (FORMA_DE_NOME_DE_ARQUIVO.test(texto)) return false;
   const n = normalizar(texto);
-  if (!/\brelatorios?\b/.test(n) || !/\b(?:certidao|certidoes|cnd|cnds|cndt|pasta)\b/.test(n)) return false;
+  if (!/\brelatorios?\b/.test(n) || !/\b(?:certidao|certidoes|cnd|cnds|cndt|pasta|downloads?)\b/.test(n)) return false;
   if (FALA_DE_ANEXO.test(n) || /\bzip\b/.test(n) || QUALIFICADOR.test(n) || pedeOContratoDoNegocio(texto)) return false;
   return palavrasDoPedido(texto, rotulosDeNegocio).every((w) => DO_RELATORIO_DA_PASTA.has(w));
 }
