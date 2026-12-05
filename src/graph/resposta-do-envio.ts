@@ -190,24 +190,38 @@ export function respostaDoEnvioDoTurno(p: {
  */
 export const AFIRMACOES_DE_ENVIO: readonly RegExp[] = [
   /\b(?:enviei|enviad[oa]s?|enviamos|mandei|mandad[oa]s?|anexei|anexad[oa]s?)\b/,
+  // Round 7 fix 4: encaminhar, compartilhar, passar.
+  /\b(?:encaminhei|encaminhad[oa]s?|compartilhei|compartilhad[oa]s?|passei)\b/,
   /✅/,
   /\bpronto,\s*(?:\S+\s+){0,4}?(?:envi|mand)\w*/,
   /\bja foi\b/,
   /\besta a caminho\b/,
 ];
-/** "aqui está"/"segue" seguidos, em até 4 palavras, de um documento, um nome de arquivo ou um link. */
-const APRESENTA_DOCUMENTO = /\b(?:aqui estao?|seguem?)\b/g;
-const PALAVRAS_DE_DOCUMENTO = /^(?:arquivos?|documentos?|pdfs?|matriculas?|contratos?|laudos?|relatorios?|zip|links?|certid(?:ao|oes))$/;
+/** "aqui está", "segue", "aí vai", "tá aqui", seguidos em até 4 palavras de um documento, nome de arquivo ou link. */
+const APRESENTA_DOCUMENTO = /\b(?:aqui estao?|seguem?|ai vai|ta aqui)\b/g;
+/**
+ * Documento específico. "documentos"/"arquivos" no PLURAL ficam de fora: "aqui estão os documentos do negócio 1:"
+ * abre uma listagem, não um envio (Round 7 fix 4).
+ */
+const PALAVRAS_DE_DOCUMENTO = /^(?:arquivo|documento|pdfs?|matriculas?|contratos?|laudos?|relatorios?|zip|links?|certid(?:ao|oes))$/;
+/** Antes do documento, cancela a afirmação: "segue a lista de documentos", "aí vai o status" (Round 7 fix 4). */
+const PALAVRAS_DE_LISTAGEM = /^(?:lista|listagem|resumo|status|relacao)$/;
 const FORMA_DE_ARQUIVO = /^(?:https?:\/\/\S+|\S+\.(?:pdf|docx?|xlsx?|zip|jpe?g|png|txt|csv))$/;
+/** Janela depois de cada "segue"/"aqui está" (Round 7 fix 4): sem ela, cada ocorrência fatiava o resto inteiro. */
+const JANELA_DEPOIS = 60;
 
 /** Round 7 fix 3: o texto afirma que um documento foi enviado? (ver `AFIRMACOES_DE_ENVIO`). */
 export function afirmaEnvio(texto: string): boolean {
   const t = semAcento(texto);
   if (AFIRMACOES_DE_ENVIO.some((re) => re.test(t))) return true;
   for (const m of t.matchAll(APRESENTA_DOCUMENTO)) {
-    const depois = t.slice((m.index ?? 0) + m[0].length).split(/\s+/).filter(Boolean).slice(0, 4);
-    const palavras = depois.map((p) => p.replace(/^[^\w]+|[^\w/]+$/g, ""));
-    if (palavras.some((p) => PALAVRAS_DE_DOCUMENTO.test(p) || FORMA_DE_ARQUIVO.test(p))) return true;
+    const inicio = (m.index ?? 0) + m[0].length;
+    const palavras = t.slice(inicio, inicio + JANELA_DEPOIS).split(/\s+/).filter(Boolean).slice(0, 4)
+      .map((p) => p.replace(/^[^\w]+|[^\w/]+$/g, ""));
+    for (const p of palavras) {
+      if (PALAVRAS_DE_LISTAGEM.test(p)) break;
+      if (PALAVRAS_DE_DOCUMENTO.test(p) || FORMA_DE_ARQUIVO.test(p)) return true;
+    }
   }
   return false;
 }

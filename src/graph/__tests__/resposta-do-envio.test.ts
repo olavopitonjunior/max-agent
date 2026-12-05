@@ -129,7 +129,7 @@ describe("Round 7 fix — a resposta do turno de envio sai SEMPRE do servidor, p
     for (const t of [
       "Pronto, matrícula enviada ✅", "Te enviei o laudo.", "ENVIEI agora", "O contrato foi enviado.", "Mandei o PDF.",
       "Documento mandado.", "Anexei a certidão.", "Arquivo anexado.", "Enviamos o relatório.", "Já foi!", "Está a caminho.",
-      "Feito ✅", "Pronto, já te mandei", "Aqui está a matrícula:", "Aqui estão os documentos", "Segue o link do contrato",
+      "Feito ✅", "Pronto, já te mandei", "Aqui está a matrícula:", "Segue o link do contrato",
       "Segue em anexo o arquivo teste-cndt-marcos.pdf", "Aqui está: matricula-98765.pdf", "Segue https://x.y/z",
     ]) {
       expect(afirmaEnvio(t), t).toBe(true);
@@ -149,6 +149,34 @@ describe("Round 7 fix — a resposta do turno de envio sai SEMPRE do servidor, p
     // A afirmação só troca o texto num turno de chamada não oferecida.
     expect(reservaSemTextoDoModelo([{ tool: "listar_documentos", items: [], truncated: false }], "Pronto, enviada ✅")).toBeNull();
     expect(AFIRMACOES_DE_ENVIO.length).toBeGreaterThan(0);
+  });
+
+  it("Round 7 fix 4: encaminhei, aí vai, te passei, compartilhei, tá aqui -> afirmação", () => {
+    const nao = envio({ naoOferecida: true });
+    for (const t of [
+      "Encaminhei a matrícula", "Contrato encaminhado.", "Aí vai a matrícula", "Te passei o laudo", "Compartilhei o PDF",
+      "Arquivo compartilhado", "Tá aqui o arquivo", "Ta aqui: laudo-2024.pdf", "Aí vai o link",
+    ]) {
+      expect(afirmaEnvio(t), t).toBe(true);
+      expect(reservaSemTextoDoModelo([nao], t), t).toBe(ENVIO_NAO_FEITO);
+    }
+  });
+
+  it("Round 7 fix 4: lista/resumo/status ou 'os documentos' (listagem) depois de segue/aqui está/aí vai/tá aqui não é afirmação", () => {
+    for (const t of [
+      "Aí vai o status do negócio", "Tá aqui o resumo do negócio", "Segue a lista de documentos do negócio 1:",
+      "Aqui estão os documentos do negócio 1:", "Aqui está a relação de arquivos da pasta", "Segue a listagem de contratos",
+    ]) {
+      expect(afirmaEnvio(t), t).toBe(false);
+    }
+  });
+
+  it("Round 7 fix 4: resposta longa não trava (janela curta depois de cada 'segue')", () => {
+    const longo = "segue o resumo do dia. ".repeat(6000);
+    const inicio = Date.now();
+    expect(afirmaEnvio(longo)).toBe(false);
+    expect(afirmaEnvio(`${longo} segue o contrato`)).toBe(true);
+    expect(Date.now() - inicio).toBeLessThan(1000);
   });
 
   it("Round 7 fix 2: ENVIO_NAO_FEITO só como reserva para turno de chamadas não oferecidas com texto do modelo VAZIO", () => {
