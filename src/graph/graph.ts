@@ -73,6 +73,7 @@ import {
   buscarNoRegistro,
   ferramentasDoTurno,
   pedidoEmAberto,
+  respondePedidoDeEnvio,
   lerConfirmacao,
   podeEscrever,
   propostaExpirou,
@@ -2018,8 +2019,10 @@ function leiturasDaVolta(state: MaxStateType) {
     : [];
   // Turno em que a âncora do envio PERGUNTOU (`documento_pergunta`): nenhuma volta seguinte reoferece o envio.
   // Turno que pergunta não envia (rodada 4 do aceite: perguntava o nome e mandava o Relatório no mesmo turno).
-  const perguntou = state.toolLog.some((l) => l.name === "enviar_documento" && l.outcome === "documento_pergunta");
-  return [...segunda, ...envio].filter((e) => !(perguntou && e.verb === "document.send"));
+  // Fix round 1 (C1): o mesmo vale depois de um envio que chegou ao CM: UM envio por turno. Só a recusa por código
+  // (`documento_invalido`) deixa o envio voltar (`envioDeAnexoDaVolta`).
+  const encerrouOEnvio = state.toolLog.some((l) => l.name === "enviar_documento" && l.outcome !== "documento_invalido");
+  return [...segunda, ...envio].filter((e) => !(encerrouOEnvio && e.verb === "document.send"));
 }
 
 /**
@@ -2180,7 +2183,10 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     ? state.referencias?.continuacao?.tool ?? "" : "";
   const selecao = /^\d+[.!?\s]*$/.test(userText) && state.referencias && ultimaConsulta
     ? /contrat/i.test(ultimaConsulta) ? "contrato" : "imóvel" : "";
-  const contextoLeitura = `${continuacao} ${selecao} ${perguntaDoContrato(userText) ? "negócios" : ""}`;
+  // A resposta à pergunta "qual arquivo?" ("a matrícula") não tem verbo de envio: herda o pedido de envio do turno
+  // anterior que ficou em aberto (fix round 1, I4: sem isto, perguntar viraria laço). A âncora decide pelo texto DESTE turno.
+  const respostaDoEnvio = respondePedidoDeEnvio(userText, pedidoEmAberto(history)) ? "manda o documento" : "";
+  const contextoLeitura = `${continuacao} ${selecao} ${perguntaDoContrato(userText) ? "negócios" : ""} ${respostaDoEnvio}`;
 
   /**
    * O que entra no prompt deste turn — escrita E leitura pelo MESMO crivo

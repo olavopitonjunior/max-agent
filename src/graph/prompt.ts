@@ -461,6 +461,7 @@ export function fenceToolResults(
           sem_nome: `A pessoa não disse o NOME do arquivo (número ou posição na lista não identificam arquivo). Pergunte qual arquivo ela quer, pelo nome.${lista ? ` Arquivos que podem ser enviados:${lista}` : ""}`,
           contrato_nao_pedido: "A pessoa não pediu o contrato do negócio (contrato social, matrícula, RG e afins são arquivos da pasta). Pergunte qual documento ela quer, pelo nome.",
           certidoes_nao_pedidas: "A pessoa não pediu as certidões. Pergunte qual documento ela quer, pelo nome.",
+          um_por_vez: `A pessoa pediu mais de um arquivo de uma vez (ou pediu excluindo algum). O envio é UM arquivo por vez: pergunte qual arquivo ela quer primeiro, pelo nome, e diga que depois ela pode pedir os outros, um de cada vez.${lista ? ` Arquivos que podem ser enviados:${lista}` : ""}`,
         }[r.pergunta ?? "sem_nome"];
         return `<dados_do_sistema origem="${r.tool}" documento_pergunta="true">
 Nada foi enviado e nada será enviado neste turno. Nunca diga que enviou ou que vai enviar, e não chame enviar_documento de novo agora.

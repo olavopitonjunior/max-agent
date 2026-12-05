@@ -244,7 +244,7 @@ describe("o bloco de pergunta que o modelo lê", () => {
     expect(bloco.match(/<\/dados_do_sistema>/g)).toHaveLength(1);
   });
 
-  it.each(["varios", "nenhum", "sem_nome", "contrato_nao_pedido", "certidoes_nao_pedidas"] as const)("pergunta %s: pede o nome e nunca promete envio", (pergunta) => {
+  it.each(["varios", "nenhum", "sem_nome", "contrato_nao_pedido", "certidoes_nao_pedidas", "um_por_vez"] as const)("pergunta %s: pede o nome e nunca promete envio", (pergunta) => {
     const bloco = fenceToolResults([{ tool: "enviar_documento", items: null, truncated: false, motivo: "documento_pergunta", pergunta, documentos: [] }]);
     expect(bloco).toMatch(/Nada foi enviado/);
     expect(bloco).toMatch(/nunca diga que enviou/i);
@@ -264,5 +264,106 @@ describe("aviso estruturado quando o motor corrige o código do modelo", () => {
     } finally {
       aviso.mockRestore();
     }
+  });
+});
+
+// ─── Fix round 1 (review de bbd6fb2) ────────────────────────────────────────────────────────────────────
+
+describe("Fix round 1 — C1: no máximo UM anexo por turno; negação nunca envia", () => {
+  it("'manda tudo menos o laudo': o modelo manda o Relatório -> pergunta, o CM nunca recebe document.send", async () => {
+    roteiro((i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+    const r = await run("manda tudo menos o laudo");
+    expect(enviosAoCM()).toEqual([]);
+    expect(r.anexos ?? []).toEqual([]);
+    const ultima = llm.mock.calls.length - 1;
+    expect(lidoPeloModelo(ultima)).toMatch(/um arquivo por vez/i);
+    expect(nomesDasTools(ultima)).not.toContain("enviar_documento");
+  });
+
+  it.each([
+    ["dois anexos diferentes", ["matricula-98765-teste.pdf", "LAUDO DE VISTORIA Rua Ernesto Cardaro, nº 77.pdf"]],
+    ["o MESMO arquivo duas vezes", ["matricula-98765-teste.pdf", "matricula-98765-teste.pdf"]],
+  ])("'manda a matrícula' com %s na mesma volta -> nenhum envio", async (_t, nomes) => {
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_documentos", args: { numero: 1 } }], usage: uso } as never)
+      .mockImplementationOnce((async () => ({
+        text: "", usage: uso,
+        toolCalls: nomes.map((n) => ({ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(1, n) } })),
+      })) as never)
+      .mockResolvedValue({ text: "Qual primeiro?", toolCalls: [], usage: uso } as never);
+    await run("manda a matrícula");
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  it("dois envios do contrato do MESMO negócio na volta -> UMA chamada ao CM (não gasta 2 do limite de 10/h)", async () => {
+    llm
+      .mockResolvedValueOnce({
+        text: "", usage: uso,
+        toolCalls: [
+          { name: "enviar_documento", args: { numero: 1, tipo: "contrato" } },
+          { name: "enviar_documento", args: { numero: 1, tipo: "contrato" } },
+        ],
+      } as never)
+      .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
+    await run("manda o contrato do item 1");
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "contrato" }]);
+  });
+
+  it("depois de um envio que saiu, a volta seguinte NÃO oferece enviar_documento de novo", async () => {
+    roteiro((i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "matricula-98765-teste.pdf") }));
+    await run("manda a matrícula");
+    expect(enviosAoCM()).toHaveLength(1);
+    expect(nomesDasTools(2)).not.toContain("enviar_documento");
+  });
+});
+
+describe("Fix round 1 — I1: tipo contrato com anexo nomeado no texto", () => {
+  it("'já recebi o contrato, manda a matrícula' com tipo contrato -> o contrato NÃO sai", async () => {
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Qual?", toolCalls: [], usage: uso } as never);
+    await run("já recebi o contrato, manda a matrícula do item 1");
+    expect(enviosAoCM()).toEqual([]);
+  });
+});
+
+describe("Fix round 1 — I4: 'a matrícula e o laudo' pergunta qual primeiro, e a resposta envia (sem laço)", () => {
+  it("turno 1 pergunta sem enviar; turno 2 ('a matrícula') oferece o envio e o CM recebe a matrícula", async () => {
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_documentos", args: { numero: 1 } }], usage: uso } as never)
+      .mockImplementationOnce((async () => ({
+        text: "", usage: uso,
+        toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(1, "matricula-98765-teste.pdf") } }],
+      })) as never)
+      .mockResolvedValueOnce({ text: "Qual você quer primeiro: a matrícula ou o laudo?", toolCalls: [], usage: uso } as never);
+    const r1 = await run("manda a matrícula e o laudo");
+    expect(enviosAoCM()).toEqual([]);
+
+    const antes = llm.mock.calls.length;
+    llm
+      // O modelo erra o código de novo (código que não existe): quem decide é o texto.
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
+    const r2 = await buildGraph().compile().invoke({
+      inbound: inbound("a matrícula"), identity: gerente, reply: null, halt: null, draft: null, bloqueios: [], policy: [],
+      referencias: r1.referencias, messages: r1.messages,
+    } as never);
+    expect(nomesDasTools(antes)).toContain("enviar_documento");
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-mat" }]);
+    expect(r2.reply).toMatch(/matricula-98765-teste/);
+  });
+});
+
+describe("Fix round 1 — bloco um_por_vez", () => {
+  it("diz que é um arquivo por vez, pede o primeiro e que os outros podem ser pedidos depois; sem código", () => {
+    const bloco = fenceToolResults([{
+      tool: "enviar_documento", items: null, truncated: false, motivo: "documento_pergunta", pergunta: "um_por_vez",
+      documentos: [{ nome: "matricula-98765-teste.pdf", ref: "arq-abcd", negocio: "Paula Reis" }],
+    }]);
+    expect(bloco).toMatch(/Nada foi enviado/);
+    expect(bloco).toMatch(/um arquivo por vez/i);
+    expect(bloco).toMatch(/depois/);
+    expect(bloco).toContain("matricula-98765-teste.pdf (negócio: Paula Reis)");
+    expect(bloco).not.toMatch(/arq-/);
   });
 });

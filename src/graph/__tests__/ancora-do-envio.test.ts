@@ -69,8 +69,8 @@ describe("tipo anexo: o texto escolhe o arquivo; o código do modelo não", () =
     ["manda o laudo de vistoria", "arq-vybv", "arq-ldov"],
     ["manda o laudo", "arq-vybv", "arq-ldov"],
     ["manda o RG", "2", "arq-rgvd"],
-    // Mais palavras do nome desempatam: só o "sem cpf" tem cndt + cpf.
-    ["manda o cndt sem cpf", "arq-zqxf", "arq-vybv"],
+    // Todas as palavras da pessoa no nome: só o "sem cpf" tem cndt + cpf.
+    ["manda o cndt do cpf", "arq-zqxf", "arq-vybv"],
   ])("%s (modelo: %s) -> envia %s", (texto, refDoModelo, esperado) => {
     const d = decidir(texto, "anexo", refDoModelo);
     expect(d).toMatchObject({ acao: "enviar", tipo: "anexo", ref: esperado });
@@ -122,8 +122,8 @@ describe("tipo anexo: o texto escolhe o arquivo; o código do modelo não", () =
     expect(comItem("manda a matrícula número 2")).toMatchObject({ acao: "perguntar", pergunta: "varios" });
   });
 
-  it("dois pedidos de arquivo no mesmo texto (empate) -> pergunta, não escolhe", () => {
-    expect(decidir("manda o RG e a matrícula", "anexo", "arq-rgvd")).toMatchObject({ acao: "perguntar", pergunta: "varios" });
+  it("dois pedidos de arquivo no mesmo texto -> pergunta qual primeiro (fix round 1: um_por_vez), não escolhe", () => {
+    expect(decidir("manda o RG e a matrícula", "anexo", "arq-rgvd")).toMatchObject({ acao: "perguntar", pergunta: "um_por_vez" });
   });
 
   it("a categoria também aponta o arquivo", () => {
@@ -165,6 +165,106 @@ describe("tipos de certidões: só quando o texto fala de certidão, relatório,
     ["manda a matrícula", "certidoes_zip", "perguntar"],
     ["manda o 2º documento", "certidoes_relatorio", "perguntar"],
     ["manda o contrato", "certidoes_link", "perguntar"],
+  ] as const)("%s (%s) -> %s", (texto, tipo, acao) => {
+    expect(decidir(texto, tipo).acao).toBe(acao);
+  });
+});
+
+// ─── Fix round 1 (review de bbd6fb2) ────────────────────────────────────────────────────────────────────
+
+const BRUNO = "TESTE r8 Bruno Alves / Carla Dias";
+
+describe("Fix round 1 — C1/I4: um arquivo por vez; negação ou vários documentos -> pergunta qual primeiro", () => {
+  it.each([
+    "manda tudo menos o laudo",
+    "manda os documentos exceto o RG",
+    "manda a matrícula, não o laudo",
+    "tirando o laudo, manda o resto",
+    "manda tudo fora o RG",
+    "manda o cndt sem cpf",
+    "manda a matrícula e o laudo",
+    "manda o RG e a matrícula",
+    "manda todos os documentos",
+    "manda tudo",
+    "manda o contrato e a matrícula",
+  ])("anexo: %s -> pergunta um_por_vez, nada sai", (texto) => {
+    expect(decidir(texto, "anexo", "arq-matr")).toMatchObject({ acao: "perguntar", pergunta: "um_por_vez" });
+  });
+
+  it.each([
+    ["manda o contrato menos a matrícula", "contrato"],
+    ["manda o contrato, não o aditivo", "contrato"],
+    ["manda as certidões menos a do RG", "certidoes_zip"],
+  ] as const)("%s (%s) -> pergunta, nada sai", (texto, tipo) => {
+    expect(decidir(texto, tipo).acao).toBe("perguntar");
+  });
+
+  it("I4 sem laço: a resposta da pessoa nomeando UM arquivo envia", () => {
+    expect(decidir("manda a matrícula e o laudo", "anexo", "arq-matr")).toMatchObject({ acao: "perguntar" });
+    expect(decidir("a matrícula", "anexo", "arq-rela")).toMatchObject({ acao: "enviar", ref: "arq-matr" });
+    expect(decidir("o laudo", "anexo", null)).toMatchObject({ acao: "enviar", ref: "arq-ldov" });
+  });
+});
+
+describe("Fix round 1 — I1: tipo contrato com nome de anexo no texto -> pergunta", () => {
+  it.each([
+    "já recebi o contrato, manda a matrícula",
+    "manda o contrato e a matrícula",
+    "manda o contrato e o RG",
+    "manda o contrato e o laudo de vistoria",
+  ])("%s -> nada sai", (texto) => {
+    expect(decidir(texto, "contrato").acao).toBe("perguntar");
+  });
+});
+
+describe("Fix round 1 — I2: o negócio ao lado do arquivo também identifica", () => {
+  const dois = [a("arq-mat1", "Matricula.pdf", "matricula"), a("arq-mat2", "Matricula.pdf", "matricula", TESTE, BRUNO)];
+  it.each([
+    ["manda a matrícula do Bruno", "arq-mat2"],
+    ["manda a matrícula da Carla Dias", "arq-mat2"],
+    ["manda a matrícula da Paula", "arq-mat1"],
+  ])("%s -> %s", (texto, ref) => {
+    expect(decidir(texto, "anexo", "arq-mat1", dois)).toMatchObject({ acao: "enviar", ref });
+  });
+  it("sem o negócio no texto, empate -> pergunta com o rótulo de cada negócio", () => {
+    const d = decidir("manda a matrícula", "anexo", "arq-mat1", dois);
+    expect(d).toMatchObject({ acao: "perguntar", pergunta: "varios" });
+    if (d.acao === "perguntar") expect(d.candidatos.map((c) => c.negocio)).toEqual(["Paula Reis", BRUNO]);
+  });
+});
+
+describe("Fix round 1 — I3: TODA palavra da pessoa tem de estar no arquivo (nome, categoria ou negócio)", () => {
+  it.each([
+    ["manda o cpf do comprador", pastaDemo],
+    ["manda o RG do comprador", pastaDemo],
+    ["manda o laudo da piscina", pastaDemo],
+  ] as const)("%s -> não envia nada (nenhum)", (texto, pasta) => {
+    expect(decidir(texto, "anexo", "arq-vybv", [...pasta])).toMatchObject({ acao: "perguntar", pergunta: "nenhum" });
+  });
+
+  it("'a matrícula e o RG' com um arquivo 'matricula rg laudo.pdf' não ganha por pontuação: pergunta qual primeiro", () => {
+    const pasta = [...pastaDemo, a("arq-tudo", "matricula rg laudo.pdf", null)];
+    expect(decidir("manda a matrícula e o RG", "anexo", "arq-tudo", pasta)).toMatchObject({ acao: "perguntar", pergunta: "um_por_vez" });
+  });
+
+  it("palavras em arquivos diferentes (nenhum tem todas) -> pergunta um_por_vez", () => {
+    expect(decidir("manda a vistoria e o vendedor", "anexo", null)).toMatchObject({ acao: "perguntar", pergunta: "um_por_vez" });
+  });
+});
+
+describe("Fix round 1 — Minor: tokenização e certidões", () => {
+  it("letras e dígitos colados se separam: 'IPTU2025.pdf' casa 'manda o IPTU'", () => {
+    const pasta = [a("arq-iptu", "IPTU2025.pdf", null), a("arq-rgvd", "RG do vendedor.pdf", "rg")];
+    expect(decidir("manda o IPTU", "anexo", null, pasta)).toMatchObject({ acao: "enviar", ref: "arq-iptu" });
+  });
+
+  it.each([
+    ["manda o link do RG", "certidoes_link", "perguntar"],
+    ["manda o relatório de vistoria", "certidoes_relatorio", "perguntar"],
+    ["manda o link", "certidoes_link", "perguntar"],
+    ["manda a CND", "certidoes_zip", "enviar"],
+    ["manda a pasta de certidões", "certidoes_zip", "enviar"],
+    ["manda o link das certidões", "certidoes_link", "enviar"],
   ] as const)("%s (%s) -> %s", (texto, tipo, acao) => {
     expect(decidir(texto, tipo).acao).toBe(acao);
   });

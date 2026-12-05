@@ -235,6 +235,9 @@ export async function despacharLeituras(params: {
   const ehEnvio = (c: LlmToolCall) => c.name === "enviar_documento";
   const chamadas = [...params.chamadas.filter((c) => !ehEnvio(c)), ...params.chamadas.filter(ehEnvio)];
   let perguntaDaVolta: DecisaoDeEnvio | null | undefined;
+  // Envio já pedido ao CM nesta volta (mesmos argumentos finais): o repetido não chama o CM de novo, para N chamadas
+  // iguais nunca gastarem N do limite de envios/hora. Guarda a posição do primeiro na trilha.
+  const enviosDaVolta = new Map<string, number>();
   const decidirDaChamada = (c: LlmToolCall, agora: number): DecisaoDeEnvio | null => {
     const tipo = TIPOS_DE_ENVIO.find((t) => t === c.args.tipo);
     if (!tipo) return null;
@@ -421,7 +424,12 @@ export async function despacharLeituras(params: {
     if (entrada.verb === "document.send") {
       const tipoPedido = TIPOS_DE_ENVIO.find((t) => t === args.tipo) ?? null;
       if (perguntaDaVolta === undefined) {
-        perguntaDaVolta = chamadas.filter(ehEnvio).map((c) => decidirDaChamada(c, agora)).find((d) => d?.acao === "perguntar") ?? null;
+        // UM anexo por turno (fix round 1, C1): dois `enviar_documento` de anexo na mesma volta, mesmo que apontem o
+        // MESMO arquivo, viram a pergunta "qual primeiro". Nada sai.
+        const anexosDaVolta = chamadas.filter((c) => ehEnvio(c) && c.args.tipo === "anexo").length;
+        perguntaDaVolta = anexosDaVolta >= 2
+          ? { acao: "perguntar", pergunta: "um_por_vez", candidatos: arquivosEnviaveis(referencias, agora) }
+          : chamadas.filter(ehEnvio).map((c) => decidirDaChamada(c, agora)).find((d) => d?.acao === "perguntar") ?? null;
       }
       const decisao = tipoPedido ? decidirDaChamada(chamada, agora) : null;
       const pergunta = decisao?.acao === "perguntar" ? decisao : perguntaDaVolta?.acao === "perguntar" ? perguntaDaVolta : null;
@@ -563,6 +571,16 @@ export async function despacharLeituras(params: {
     if (entrada.verb === "proposal.list" && pedeEmAberto(args.estado)) {
       soEmAberto = true;
       delete args.estado;
+    }
+    if (entrada.verb === "document.send") {
+      const chaveDoEnvio = JSON.stringify(args);
+      const anterior = enviosDaVolta.get(chaveDoEnvio);
+      if (anterior !== undefined) {
+        // O repetido não gera resultado nem texto novo (o arquivo já vai uma vez); a trilha leva o desfecho do primeiro.
+        trilha.push({ name: chamada.name, args: chamada.args, outcome: trilha[anterior]?.outcome ?? "falha_na_consulta" });
+        continue;
+      }
+      enviosDaVolta.set(chaveDoEnvio, trilha.length);
     }
     const lido = await executarLeitura({
       entrada: a.entrada as EntradaDeLeitura,

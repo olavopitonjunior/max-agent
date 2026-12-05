@@ -54,11 +54,14 @@ const mapa = (tipoDoDocumento: "documento" | "negocio" = "documento") => ({
 
 const base = { fromPhone: "+5511999990000", identity: gerente, turno: "t1", agora: 2_000 };
 /**
- * O texto da pessoa no turno: a âncora do envio (`ancora-do-envio.ts`) só deixa sair o que o texto aponta. Este pede
- * o contrato, as certidões e o RG (o único anexo do mapa), para os casos abaixo testarem o resto do caminho.
+ * O texto da pessoa no turno: a âncora do envio (`ancora-do-envio.ts`) só deixa sair o que o texto aponta, UM documento
+ * por vez (fix round 1). Cada chamada leva o texto que pede o seu tipo, para os casos abaixo testarem o resto do caminho.
  */
-const TEXTO_DO_PEDIDO = "manda o contrato, as certidões e o RG";
-const env = { ...base, oferecidas: ["enviar_documento"], policy: ["document.send"] as never, referencias: mapa(), texto: TEXTO_DO_PEDIDO };
+const textoDoTipo = (tipo: unknown): string =>
+  tipo === "anexo" ? "manda o RG" : typeof tipo === "string" && tipo.startsWith("certidoes_") ? "manda as certidões" : "manda o contrato";
+const env = { ...base, oferecidas: ["enviar_documento"], policy: ["document.send"] as never, referencias: mapa() };
+/** `chamadas` + o `texto` que pede o tipo da chamada. */
+const comTexto = (args: Record<string, unknown>) => ({ texto: textoDoTipo(args.tipo), chamadas: [{ name: "enviar_documento", args }] });
 
 const vetor = JSON.parse(VETOR_DOCUMENT_SEND_USER) as { items: Array<Record<string, unknown>> };
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
@@ -198,7 +201,7 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
     ["tipo fora do enum", { numero: 1, tipo: "tudo" }],
     ["tipo em caixa alta", { numero: 1, tipo: "CONTRATO" }],
   ])("NEGADO: %s -> referencia_invalida, sem consulta", async (_t, args) => {
-    const r = await despacharLeituras({ ...env, chamadas: chamada(args) });
+    const r = await despacharLeituras({ ...env, ...comTexto(args) });
     expect(escopo).not.toHaveBeenCalled();
     expect(r.resultados[0].items).toBeNull();
     expect(r.trilha[0].outcome).toBe("referencia_invalida");
@@ -228,7 +231,7 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
     ["anexo com id cru em documento_ref", { numero: 1, tipo: "anexo", documento_ref: "att-id-3" }],
   ])("%s, mas o texto nomeia o RG: o id que sai é o do MAPA (nunca o que o modelo inventou)", async (_t, args) => {
     escopo.mockResolvedValue({ items: [], truncated: false, motivo: "nao_encontrado" } as never);
-    await despacharLeituras({ ...env, chamadas: chamada(args) });
+    await despacharLeituras({ ...env, ...comTexto(args) });
     expect(escopo.mock.calls[0][0].args).toEqual({ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-id-3" });
   });
 
@@ -242,7 +245,7 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
     escopo.mockResolvedValue(clone({ items: [itemDoVetor()], truncated: false }) as never);
     await despacharLeituras({
       ...env,
-      chamadas: chamada({ numero: 2, tipo: "contrato", mais: true, estado: "x", cursor: "c", limite: 999, proposta_id: "p9", documento_numero: 3, documento_id: "x" }),
+      ...comTexto({ numero: 2, tipo: "contrato", mais: true, estado: "x", cursor: "c", limite: 999, proposta_id: "p9", documento_numero: 3, documento_id: "x" }),
     });
     expect(escopo).toHaveBeenCalledTimes(1);
     expect(escopo.mock.calls[0][0]).toMatchObject({ verb: "document.send" });
@@ -251,19 +254,19 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
 
   it.each(["certidoes_zip", "certidoes_relatorio", "certidoes_link"])("tipo %s: o servidor recebe só {negocio_id, tipo}", async (tipo) => {
     escopo.mockResolvedValue({ items: [], truncated: false, motivo: "sem_certidoes" } as never);
-    await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo }) });
+    await despacharLeituras({ ...env, ...comTexto({ numero: 1, tipo }) });
     expect(escopo.mock.calls[0][0].args).toEqual({ negocio_id: "negocio-id-1", tipo });
   });
 
   it("anexo: documento_ref vira documento_id (id vindo da lista), junto do negocio_id do dono do arquivo", async () => {
     escopo.mockResolvedValue({ items: [], truncated: false, motivo: "nao_encontrado" } as never);
-    await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "anexo", documento_ref: "arq-abcd" }) });
+    await despacharLeituras({ ...env, ...comTexto({ numero: 1, tipo: "anexo", documento_ref: "arq-abcd" }) });
     expect(escopo.mock.calls[0][0].args).toEqual({ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-id-3" });
   });
 
   it("vetor do CM: sem transporte de anexo, o resumo traz o link assinado e o aviso de 10 minutos; nenhum anexo", async () => {
     escopo.mockResolvedValue({ items: (JSON.parse(VETOR_DOCUMENT_SEND_USER) as { items: unknown[] }).items, truncated: false } as never);
-    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    const r = await despacharLeituras({ ...env, ...comTexto({ numero: 1, tipo: "contrato" }) });
     expect(r.trilha[0].outcome).toBe("ok");
     const texto = textoDoEnvio(r);
     expect(texto).toContain(`${ORIGEM_DO_VETOR}/api/public/max-documento?t=TOKEN.ASSINATURA`);
@@ -280,7 +283,7 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
 
   it("motivo sem_versao chega ao render e vira frase em português, sem anexo", async () => {
     escopo.mockResolvedValue({ items: [], truncated: false, motivo: "sem_versao" } as never);
-    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    const r = await despacharLeituras({ ...env, ...comTexto({ numero: 1, tipo: "contrato" }) });
     expect(r.trilha[0].outcome).toBe("ok");
     expect(textoDoEnvio(r)).toMatch(/vers[aã]o aprovada/i);
     expect(textoDoEnvio(r)).not.toMatch(/sem_versao/);
@@ -291,7 +294,7 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
 
   it("items vazio SEM motivo (capacidade off / sujeito não usuário): frase neutra de negado, nunca 'tente de novo'", async () => {
     escopo.mockResolvedValue({ items: [], truncated: false } as never);
-    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    const r = await despacharLeituras({ ...env, ...comTexto({ numero: 1, tipo: "contrato" }) });
     expect(r.trilha[0].outcome).toBe("ok");
     const texto = textoDoEnvio(r);
     expect(texto).toMatch(/n[aã]o encontrei|sem acesso|n[aã]o tem acesso/i);
@@ -300,7 +303,7 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
 
   it("falha do servidor (null) vira falha_na_consulta, nunca lista vazia", async () => {
     escopo.mockResolvedValue(null);
-    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    const r = await despacharLeituras({ ...env, ...comTexto({ numero: 1, tipo: "contrato" }) });
     expect(r.resultados[0].items).toBeNull();
     expect(r.trilha[0].outcome).toBe("falha_na_consulta");
   });
@@ -308,7 +311,7 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
   it("motivo desconhecido do servidor derruba a resposta (fora do contrato)", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     escopo.mockResolvedValue({ items: [], truncated: false, motivo: "inventado" } as never);
-    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    const r = await despacharLeituras({ ...env, ...comTexto({ numero: 1, tipo: "contrato" }) });
     expect(r.resultados[0].items).toBeNull();
     expect(r.trilha[0].outcome).toBe("falha_na_consulta");
   });
@@ -316,14 +319,14 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
   it("motivo junto de item (resposta incoerente) derruba a resposta", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     escopo.mockResolvedValue({ items: [itemDoVetor()], truncated: false, motivo: "sem_versao" } as never);
-    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    const r = await despacharLeituras({ ...env, ...comTexto({ numero: 1, tipo: "contrato" }) });
     expect(r.trilha[0].outcome).toBe("falha_na_consulta");
   });
 
   it("item de tipo diferente do pedido (pediu contrato, veio anexo) derruba a resposta", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     escopo.mockResolvedValue({ items: [itemDoVetor({ tipo: "anexo", versao: null })], truncated: false } as never);
-    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    const r = await despacharLeituras({ ...env, ...comTexto({ numero: 1, tipo: "contrato" }) });
     expect(r.resultados[0].items).toBeNull();
     expect(r.anexos).toEqual([]);
     expect(r.trilha[0].outcome).toBe("falha_na_consulta");
@@ -332,7 +335,7 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
   it("mais de um item é fora do contrato (o servidor devolve um só)", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     escopo.mockResolvedValue({ items: [itemDoVetor(), itemDoVetor()], truncated: false } as never);
-    const r = await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "contrato" }) });
+    const r = await despacharLeituras({ ...env, ...comTexto({ numero: 1, tipo: "contrato" }) });
     expect(r.trilha[0].outcome).toBe("falha_na_consulta");
   });
 });

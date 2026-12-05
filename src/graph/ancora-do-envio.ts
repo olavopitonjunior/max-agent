@@ -8,15 +8,18 @@ import type { TipoDeEnvio } from "./documentos";
  * para "o contrato social", e perguntava e enviava no mesmo turno. Texto de prompt não resolve isso. A garantia
  * passa a ser este módulo: PURO, sem modelo, roda em TODO `enviar_documento` antes de o pedido sair para o CM.
  *
- * Regra: só sai o que o texto da pessoa NESTE turno aponta.
- *  - `anexo`: os candidatos são os arquivos do mapa cujo nome (ou categoria) tem as palavras do pedido. UM candidato
- *    com mais palavras em comum: é ele que sai, mesmo que o código do modelo aponte outro. Empate: pergunta qual.
- *    Nenhum: diz que não achou e pergunta. Sem palavra nenhuma (só ordinal ou número, "o 2º", "documento 4"):
- *    pergunta pelo nome. Pedido do CONTRATO com tipo `anexo` vira o contrato do negócio, nunca um anexo.
- *  - `contrato`: só quando o texto pede o contrato ("contrato" que não seja "contrato social").
- *  - certidões (`certidoes_zip`, `certidoes_relatorio`, `certidoes_link`): só quando o texto fala de certidão,
- *    relatório, zip ou link.
- * Qualquer outra coisa: pergunta. Nunca "o mais parecido".
+ * Regra: só sai o que o texto da pessoa NESTE turno aponta, e UM arquivo por vez.
+ *  - Negação ou exclusão no texto ("menos", "exceto", "sem", "não", "tirando", "fora"), "tudo"/"todos", ou dois
+ *    documentos nomeados ("a matrícula e o laudo", "o contrato e o RG"): nada sai; pergunta qual arquivo primeiro
+ *    (`um_por_vez`). A resposta da pessoa com UM nome envia.
+ *  - `anexo`: candidato é o arquivo em que TODA palavra que identifica (tirando vazias, verbos, genéricas, números
+ *    e ordinais) aparece como palavra inteira no nome, na categoria ou no rótulo do negócio dono. UM candidato: é
+ *    ele que sai, mesmo que o código do modelo aponte outro. Vários: pergunta qual (com o negócio). Nenhum: diz que
+ *    não achou e pergunta. Sem palavra que identifique ("o 2º", "documento 4"): pergunta pelo nome. Pedido do
+ *    CONTRATO com tipo `anexo` vira o contrato do negócio, nunca um anexo.
+ *  - `contrato`: só quando o texto pede o contrato ("contrato" que não seja "contrato social") e não nomeia anexo.
+ *  - certidões (`certidoes_zip`, `certidoes_relatorio`, `certidoes_link`): só com certidão, CND, zip ou pasta.
+ * Na dúvida: pergunta. Nunca "o mais parecido".
  */
 
 /**
@@ -44,8 +47,10 @@ export type PerguntaDoEnvio =
   | "sem_nome"
   /** `tipo: contrato` sem a pessoa pedir o contrato do negócio. */
   | "contrato_nao_pedido"
-  /** Tipo de certidões sem a pessoa falar de certidão, relatório, zip ou link. */
-  | "certidoes_nao_pedidas";
+  /** Tipo de certidões sem a pessoa falar de certidão, CND, zip ou pasta. */
+  | "certidoes_nao_pedidas"
+  /** Mais de um documento pedido, "tudo", ou negação/exclusão: um arquivo por vez, a pessoa diz qual primeiro. */
+  | "um_por_vez";
 
 export type DecisaoDeEnvio =
   /** Envia. No anexo, `ref` é o arquivo que o TEXTO apontou; `corrigiuOModelo` diz se o modelo tinha mandado outro. */
@@ -55,13 +60,18 @@ export type DecisaoDeEnvio =
   /** Anexo sem nenhum arquivo enviável no mapa: é preciso listar os documentos antes (o caminho `documento_invalido`). */
   | { acao: "sem_lista" };
 
-/** Minúsculas, sem acento (NFKD também abre o "º" em "o"), e tudo que não é letra ou dígito vira espaço. */
+/**
+ * Minúsculas, sem acento (NFKD também abre o "º" em "o"), tudo que não é letra ou dígito vira espaço, e letra colada
+ * em dígito se separa ("IPTU2025" vira "iptu 2025").
+ */
 export function normalizar(texto: string): string {
   return texto
     .normalize("NFKD")
     .replace(/\p{M}+/gu, "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, " ")
+    .replace(/([a-z])(\d)/g, "$1 $2")
+    .replace(/(\d)([a-z])/g, "$1 $2")
     .trim();
 }
 
@@ -74,7 +84,8 @@ const VAZIAS = new Set(
   (
     "o a os as um uma uns umas de do da dos das no na nos nas em ao aos a pra pro para por pelo pela com sem e ou que se " +
     "me mim eu voce vc voces meu minha seu sua esse essa isso este esta isto aquele aquela ele ela eles elas la aqui ai ali " +
-    "ja agora tambem so favor pf pfv porfavor obrigado ok sim por " +
+    "ja agora tambem so favor pf pfv pfvr porfavor porfa obrigado obrigada valeu ok sim por oi ola bom boa dia tarde " +
+    "noite max cliente resto outro outra " +
     "quero queria preciso precisava pode podia poderia consegue gostaria da de " +
     "manda mande mandar mandaria envia envie enviar envio passa passe passar baixa baixe baixar encaminha encaminhe " +
     "encaminhar compartilha compartilhe mostra mostre ver " +
@@ -129,10 +140,34 @@ export function numeroDoNegocioNoTexto(texto: string | undefined): number | null
   return m ? Number(m[1]) : null;
 }
 
-const PEDE_CERTIDOES = /\bcertid|\brelatorio|\bzip\b|\blink\b/;
+/** Certidões só com palavra inteira de certidão: "link do RG" e "relatório de vistoria" não liberam o envio. */
+const PEDE_CERTIDOES = /\b(?:certidao|certidoes|cnd|cnds|zip|pasta)\b/;
 
+/** Negação ou exclusão: "manda tudo menos o laudo" nunca vira um envio. */
+const NEGACAO = /\b(?:menos|exceto|sem|nao|tirando|fora)\b/;
+const TUDO = /\b(?:tudo|todos|todas)\b/;
+
+/** Os nomes de anexo (`NOMES_DE_ANEXO`) como substantivos distintos, sobre o texto normalizado. */
+const SUBSTANTIVOS_DE_ANEXO: readonly RegExp[] = [
+  /\bmatriculas?\b/, /\brg\b/, /\bcnh\b/, /\bescrituras?\b/, /\bcomprovantes?\b/, /\biptu\b/, /\blaudos?\b/,
+  /\bprocuracao\b|\bprocuracoes\b/, /\bcontratos? socia/, /\bhabite\b/,
+];
+
+/** Quantos documentos DIFERENTES o texto nomeia (o contrato do negócio conta como um). */
+function documentosNomeados(texto: string): number {
+  const n = normalizar(texto);
+  return SUBSTANTIVOS_DE_ANEXO.filter((r) => r.test(n)).length + (pedeOContratoDoNegocio(texto) ? 1 : 0);
+}
+
+/** Pede mais de um documento de uma vez, ou exclui algum: a resposta é perguntar qual primeiro. */
+export function pedeVariosOuExclui(texto: string | undefined): boolean {
+  const n = normalizar(texto ?? "");
+  return NEGACAO.test(n) || TUDO.test(n) || documentosNomeados(texto ?? "") >= 2;
+}
+
+/** As palavras inteiras do arquivo: nome, categoria e o rótulo do negócio dono. */
 function palavrasDoArquivo(a: ArquivoEnviavel): Set<string> {
-  return new Set([...palavras(a.nome), ...palavras((a.categoria ?? "").replace(/_/g, " "))]);
+  return new Set([...palavras(a.nome), ...palavras((a.categoria ?? "").replace(/_/g, " ")), ...palavras(a.negocio)]);
 }
 
 export function decidirEnvio(p: {
@@ -151,8 +186,12 @@ export function decidirEnvio(p: {
   negocioDoTexto?: (n: number) => string | null;
 }): DecisaoDeEnvio {
   const texto = p.texto ?? "";
+  const umPorVez = (candidatos: readonly ArquivoEnviavel[]): DecisaoDeEnvio => ({ acao: "perguntar", pergunta: "um_por_vez", candidatos: [...candidatos] });
+  if (pedeVariosOuExclui(texto)) return umPorVez(p.tipo === "anexo" ? p.arquivos : []);
   if (p.tipo === "contrato") {
-    return pedeOContratoDoNegocio(texto)
+    // Só o contrato: "já recebi o contrato, manda a matrícula" nomeia um anexo e não manda o contrato.
+    const nomeiaAnexo = SUBSTANTIVOS_DE_ANEXO.some((r) => r.test(normalizar(texto)));
+    return pedeOContratoDoNegocio(texto) && !nomeiaAnexo
       ? { acao: "enviar", tipo: "contrato", corrigiuOModelo: false }
       : { acao: "perguntar", pergunta: "contrato_nao_pedido", candidatos: [] };
   }
@@ -162,30 +201,34 @@ export function decidirEnvio(p: {
       : { acao: "perguntar", pergunta: "certidoes_nao_pedidas", candidatos: [] };
   }
 
-  const pedido = palavrasDoPedido(texto, p.rotulosDeNegocio);
+  const doArquivo = palavrasDoPedido(texto, p.rotulosDeNegocio);
   // "manda o contrato" com tipo anexo (rodada 4, D): o contrato do negócio, nunca um anexo qualquer.
-  if (pedido.length === 0 && pedeOContratoDoNegocio(texto)) return { acao: "enviar", tipo: "contrato", corrigiuOModelo: true };
+  if (doArquivo.length === 0 && pedeOContratoDoNegocio(texto)) return { acao: "enviar", tipo: "contrato", corrigiuOModelo: true };
   if (p.arquivos.length === 0) return { acao: "sem_lista" };
-  if (pedido.length === 0) return { acao: "perguntar", pergunta: "sem_nome", candidatos: [...p.arquivos] };
+  // Só o negócio ("o da Paula") ou nada que identifique ("o 2º"): pergunta pelo nome.
+  if (doArquivo.length === 0) return { acao: "perguntar", pergunta: "sem_nome", candidatos: [...p.arquivos] };
+
+  // TODA palavra que identifica, inclusive a do negócio ("a matrícula do Bruno"), tem de estar no arquivo.
+  const doNegocio = new Set((p.rotulosDeNegocio ?? []).flatMap(palavras));
+  const pedido = [...new Set([...doArquivo, ...palavras(texto).filter((w) => doNegocio.has(w))])];
 
   const citado = numeroDoNegocioNoTexto(texto);
   const pai = citado !== null && p.negocioDoTexto ? p.negocioDoTexto(citado) : null;
   const daPessoa = pai ? p.arquivos.filter((a) => a.pai === pai) : [];
   const concorrentes = daPessoa.length > 0 ? daPessoa : p.arquivos;
 
-  let melhor = 0;
-  let candidatos: ArquivoEnviavel[] = [];
-  for (const arquivo of concorrentes) {
-    const doArquivo = palavrasDoArquivo(arquivo);
-    const pontos = pedido.filter((w) => doArquivo.has(w)).length;
-    if (pontos === 0 || pontos < melhor) continue;
-    if (pontos > melhor) {
-      melhor = pontos;
-      candidatos = [];
-    }
-    candidatos.push(arquivo);
+  const cobertura = concorrentes.map((arquivo) => {
+    const tem = palavrasDoArquivo(arquivo);
+    return { arquivo, cobre: pedido.filter((w) => tem.has(w)) };
+  });
+  const candidatos = cobertura.filter((c) => c.cobre.length === pedido.length).map((c) => c.arquivo);
+  if (candidatos.length === 0) {
+    // Cada palavra está em ALGUM arquivo, mas nenhum tem todas: são dois pedidos ("a vistoria e o vendedor").
+    const parciais = cobertura.filter((c) => c.cobre.length > 0);
+    const cobertas = new Set(parciais.flatMap((c) => c.cobre));
+    if (parciais.length >= 2 && pedido.every((w) => cobertas.has(w))) return umPorVez(parciais.map((c) => c.arquivo));
+    return { acao: "perguntar", pergunta: "nenhum", candidatos: [...p.arquivos] };
   }
-  if (candidatos.length === 0) return { acao: "perguntar", pergunta: "nenhum", candidatos: [...p.arquivos] };
   if (candidatos.length > 1) return { acao: "perguntar", pergunta: "varios", candidatos };
   const escolhido = candidatos[0]!;
   const doModelo = typeof p.refDoModelo === "string" ? p.refDoModelo.trim().toLowerCase() : null;

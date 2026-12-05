@@ -288,7 +288,7 @@ describe("o link assinado nunca vai ao modelo, e o texto do sistema sai depois d
     expect(historico).toContain("[link enviado]");
   });
 
-  it("dois enviar_documento no mesmo turno: os dois textos chegam inteiros, sem chamar o modelo para compô-los", async () => {
+  it("dois enviar_documento IGUAIS no mesmo turno: UMA chamada ao CM (fix round 1, C1), o texto chega inteiro, sem chamar o modelo", async () => {
     servidor();
     llm.mockResolvedValueOnce({
       text: "",
@@ -299,9 +299,9 @@ describe("o link assinado nunca vai ao modelo, e o texto do sistema sai depois d
 
     const r = await run("me manda o contrato do negócio 1 duas vezes");
 
-    expect(escopo).toHaveBeenCalledTimes(2);
+    expect(escopo).toHaveBeenCalledTimes(1);
     expect(llm).toHaveBeenCalledTimes(1);
-    expect((r.reply as string).split(LINK_REAL)).toHaveLength(3);
+    expect((r.reply as string).split(LINK_REAL)).toHaveLength(2);
     expect(tudoQueFoiAoModelo()).not.toContain(TOKEN_REAL);
   });
 
