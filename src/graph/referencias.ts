@@ -194,9 +194,20 @@ export function acrescentarReferencias(params: {
 }
 
 /** Os anexos que o mapa vigente sabe enviar, como o modelo os lê (nome + código). Mapa vencido ou sem lista: nenhum. */
-export function documentosEnviaveis(mapa: MapaDeReferencias | null | undefined, agora: number): { nome: string; ref: string }[] {
+export function documentosEnviaveis(
+  mapa: MapaDeReferencias | null | undefined,
+  agora: number,
+  negocioId?: string | null,
+): { nome: string; ref: string; negocio: string }[] {
   if (!mapa || agora - mapa.criadoEm > REFERENCIA_TTL_MS) return [];
-  return mapa.itens.filter((i) => i.tipo === "documento" && i.ref && i.pai).map((i) => ({ nome: i.rotulo, ref: i.ref! }));
+  // O rótulo do negócio dono ao lado de cada arquivo: dois negócios podem ter um "Matricula.pdf" (review de 2c11aa9).
+  const rotuloDoNegocio = new Map(mapa.itens.filter((i) => i.tipo === "negocio").map((i) => [i.id, i.rotulo]));
+  const todos = mapa.itens
+    .filter((i) => i.tipo === "documento" && i.ref && i.pai)
+    .map((i) => ({ nome: i.rotulo, ref: i.ref!, negocio: rotuloDoNegocio.get(i.pai!) ?? "", pai: i.pai! }));
+  // Com o negócio citado (o `numero` que resolveu), só os arquivos DELE; se ele não tem anexo no mapa, todos.
+  const doNegocio = negocioId ? todos.filter((d) => d.pai === negocioId) : [];
+  return (doNegocio.length > 0 ? doNegocio : todos).map(({ nome, ref, negocio }) => ({ nome, ref, negocio }));
 }
 
 /**

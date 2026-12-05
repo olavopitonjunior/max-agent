@@ -180,6 +180,17 @@ export function renderDocumentos(
 export const TIPOS_DE_ENVIO = ["contrato", "certidoes_zip", "certidoes_relatorio", "certidoes_link", "anexo"] as const;
 export type TipoDeEnvio = (typeof TIPOS_DE_ENVIO)[number];
 
+/**
+ * A regra ÚNICA de como o modelo escolhe o código `[envio: arq-xxxx]` de um anexo. Vai, com o mesmo texto, na
+ * descrição de `enviar_documento`, no prompt do sistema e no bloco de recusa `documento_invalido` (review de
+ * 2c11aa9: a descrição mandava mapear "o 2º" para uma linha e o prompt mandava perguntar; o modelo ficava com as
+ * duas). As linhas de documento não são numeradas, então um ordinal sozinho nunca aponta arquivo.
+ */
+export const REGRA_DO_CODIGO_DE_ENVIO =
+  "O código [envio: arq-xxxx] só se copia da linha cujo NOME (ou descrição) de arquivo a pessoa identificou. " +
+  "Um ordinal ou número sozinho (\"o 2º\", \"item 1\", \"documento 4\") não basta para escolher código, a não ser que a lista " +
+  "mostrada à pessoa tenha sido numerada exatamente assim. Na dúvida, não envie: pergunte qual arquivo, pelo nome.";
+
 export const MOTIVOS_SEM_ENVIO = ["nao_encontrado", "sem_versao", "sem_certidoes", "sem_link_ativo", "limite_excedido"] as const;
 export type MotivoSemEnvio = (typeof MOTIVOS_SEM_ENVIO)[number];
 

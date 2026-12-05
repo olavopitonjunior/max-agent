@@ -5,7 +5,7 @@ import type { Capability } from "./policy";
 import type { ScopeQueryVerb } from "./scope-contract";
 import { ESTADOS_DE_PROPOSTA, PERIODOS_DE_METRICA, QUEBRAS_DE_METRICA } from "./scope-contract";
 import { ALIAS_DE_TIPO_DE_AVISO } from "./preferencias-contract";
-import { TIPOS_DE_ENVIO } from "./documentos";
+import { TIPOS_DE_ENVIO, REGRA_DO_CODIGO_DE_ENVIO } from "./documentos";
 import type { Candidate } from "@/lib/identity";
 import { captacaoLigada } from "./captacao-flags";
 import { normalizarParaIntencao, PEDE_CRIACAO, PEDE_CRIACAO_SEM_VERBO, toleranteNaOrg } from "./formularios/intencao";
@@ -946,8 +946,8 @@ const ENVIO_DESCRICAO =
   "(o \"n\" da lista anterior). tipo: contrato (SÓ o contrato do próprio negócio, a última versão aprovada; qualquer documento citado pelo nome, como contrato social, matrícula, RG ou escritura, é anexo), certidoes_zip (a pasta de certidões em ZIP), " +
   "certidoes_relatorio (só o relatório de certidões), certidoes_link (o link de compartilhamento das certidões) ou anexo (um arquivo da pasta). " +
   "Para tipo anexo, chame listar_documentos antes: cada arquivo que pode ser enviado traz na linha dele um código [envio: arq-xxxx]. " +
-  "Ache a linha do arquivo que a pessoa quer (seja como for que ela o cite: \"o primeiro\", \"item 1\", \"a matrícula\", \"o 2º\") e passe em documento_ref " +
-  "EXATAMENTE o código dessa linha; nunca um número, nunca a posição na lista, nunca invente. Se não houver linha que seja claramente a pedida, pergunte qual é, sem enviar. " +
+  `${REGRA_DO_CODIGO_DE_ENVIO} ` +
+  "Em documento_ref vai EXATAMENTE o código dessa linha; nunca um número, nunca a posição na lista, nunca invente. " +
   "Não mostre o código à pessoa. " +
   "Chame SÓ se a pessoa pediu para mandar o arquivo; perguntar sobre o documento é consulta, use listar_documentos. " +
   "Só para a própria pessoa: nunca para cliente, parte ou terceiro; se pedirem para mandar a outra pessoa, diga que só envia para quem pediu. " +

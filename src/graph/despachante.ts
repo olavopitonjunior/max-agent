@@ -162,7 +162,7 @@ export interface ResultadoDeTool {
    * `enviar_documento` tipo anexo com `documento_ref` que não resolve (`documento_invalido`): os anexos que o mapa
    * vigente sabe enviar (nome + código), para o modelo acertar pelo NOME ou perguntar. Nunca id.
    */
-  documentos?: { nome: string; ref: string }[];
+  documentos?: { nome: string; ref: string; negocio: string }[];
   /** Vários negócios têm o nome citado: `items` são os candidatos numerados; a resposta é uma pergunta. */
   desambiguar?: boolean;
 }
@@ -221,6 +221,9 @@ export async function despacharLeituras(params: {
   let referencias = params.referencias;
   const citado = params.texto ? nomeDeNegocioCitado(params.texto) : null;
   let resolucaoPorNome: Promise<ResolucaoPorNome> | null = null;
+  // Recusas `documento_invalido` desta volta: as opções saem do mapa ao FIM da volta, não do instante da recusa.
+  // `enviar_documento` antes de `listar_documentos` na mesma volta dizia "precisa listar" com a lista já no mapa.
+  const recusasDeAnexo: { resultado: ResultadoDeTool; numero: unknown; agora: number }[] = [];
 
   for (const chamada of params.chamadas) {
     const a = autorizarChamada({
@@ -390,9 +393,17 @@ export async function despacharLeituras(params: {
       if (tipoPedido === "anexo") {
         const arquivo = resolverDocumento(referencias, args.documento_ref, agora);
         if (!arquivo.ok || !arquivo.item.pai) {
-          resultados.push({ tool: chamada.name, items: null, truncated: false, motivo: "documento_invalido", documentos: documentosEnviaveis(referencias, agora) });
+          const recusa: ResultadoDeTool = { tool: chamada.name, items: null, truncated: false, motivo: "documento_invalido", documentos: [] };
+          recusasDeAnexo.push({ resultado: recusa, numero: args.numero, agora });
+          resultados.push(recusa);
           trilha.push({ name: chamada.name, args: chamada.args, outcome: "documento_invalido" });
           continue;
+        }
+        // O `numero` do modelo não decide nada aqui (o arquivo manda), mas a divergência fica registrada para quem
+        // depura: sem id, código, nome de arquivo nem de negócio (dado de terceiro), só o fato e a org.
+        const numeroCitado = args.numero === undefined || args.numero === null ? null : resolverReferencia(referencias, args.numero, { agora, tipo: "negocio" });
+        if (numeroCitado?.ok && numeroCitado.item.id !== arquivo.item.pai) {
+          console.warn(`[despachante] enviar_documento anexo numero_diverge_do_arquivo na org ${params.identity.orgId} (envio segue pelo dono do arquivo)`);
         }
         tipoDeEnvio = tipoPedido;
         args = { negocio_id: arquivo.item.pai, tipo: tipoPedido, documento_id: arquivo.item.id };
@@ -721,6 +732,11 @@ export async function despacharLeituras(params: {
       resultados.push({ tool: chamada.name, items: r.items, truncated: r.truncated, ...(r.naoMedidos !== undefined ? { naoMedidos: r.naoMedidos } : {}) });
     }
     trilha.push({ name: chamada.name, args: chamada.args, outcome: semPermissao ? "sem_permissao" : "ok" });
+  }
+
+  for (const { resultado, numero, agora } of recusasDeAnexo) {
+    const negocio = resolverReferencia(referencias, numero, { agora, tipo: "negocio" });
+    resultado.documentos = documentosEnviaveis(referencias, agora, negocio.ok ? negocio.item.id : null);
   }
 
   return { resultados, trilha, referencias, anexos, textosDeEnvio };

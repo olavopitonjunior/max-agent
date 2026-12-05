@@ -25,6 +25,7 @@ vi.mock("@/lib/scope", async (orig) => ({
 vi.mock("@/lib/llm", () => ({ complete: vi.fn(), DEFAULT_MODEL: "openai/gpt-5.4-nano" }));
 
 const { buildGraph } = await import("../graph");
+const { REGRA_DO_CODIGO_DE_ENVIO } = await import("../documentos");
 const { complete } = await import("@/lib/llm");
 const { fetchProfile } = await import("@/lib/cm");
 const { consultarEscopo } = await import("@/lib/scope");
@@ -193,7 +194,8 @@ describe("regra de prompt do envio: só com a capability ligada", () => {
     expect(system).toMatch(/nunca escreva nem copie link/);
     // Um arquivo específico da pasta: lista e depois envio (tipo anexo + o código da linha em documento_ref), sem prometer envio.
     expect(system).toMatch(/listar_documentos e, na volta seguinte, enviar_documento com tipo anexo e, em documento_ref, o código \[envio: arq-xxxx\] da linha desse arquivo/);
-    expect(system).toMatch(/Nunca passe número nem posição da lista/);
+    // Fix round 1: "Nunca passe número nem posição da lista" virou a regra única do código (só pelo NOME citado).
+    expect(system).toContain(REGRA_DO_CODIGO_DE_ENVIO);
     expect(system).toMatch(/Só diga que enviou se o resultado de enviar_documento disser "Enviado pelo sistema"/);
     expect(system).toMatch(/Nunca diga que vai enviar sem chamar enviar_documento/);
   });
