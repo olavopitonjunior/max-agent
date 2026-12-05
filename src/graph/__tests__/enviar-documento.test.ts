@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { VETOR_DOCUMENT_SEND_USER, ORIGEM_DO_VETOR, LINK_DE_DOWNLOAD_DO_CM, TOKEN_DE_DOWNLOAD_DO_CM } from "./documentos-envio-vectors";
 import { VETOR_DOCUMENT_LIST_USER } from "./documentos-vectors";
+import { INSTRUCAO_DO_ENVIO_FEITO } from "../resposta-do-envio";
 
 /**
  * PR3 do envio de documentos — `enviar_documento` (par do contractmaker, `docs/max.md` §19.5.1).
@@ -280,7 +281,9 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
     expect(r.anexos).toEqual([]);
     // O que vai ao modelo é UM marcador marcado como dado de terceiros, SEM link, URL nem token.
     const resumo = resumoDe(r);
-    expect(r.resultados[0].items).toEqual([{ resumo, _untrusted: true }]);
+    // Round 6 fix: a instrução vai num campo INTERNO à parte do fato (`instrucao_interna`), nunca dentro do `resumo`.
+    expect(r.resultados[0].items).toEqual([{ resumo, instrucao_interna: INSTRUCAO_DO_ENVIO_FEITO, _untrusted: true }]);
+    expect(resumo).not.toMatch(/não escreva|acrescenta/);
     expect(resumo).toContain("Contrato de Compra e Venda.pdf");
     expect(JSON.stringify(r.resultados)).not.toMatch(/https?:|TOKEN|max-documento|link_assinado/);
   });

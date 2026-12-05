@@ -2,6 +2,7 @@ import type { KnowledgeHit } from "@/lib/cm";
 import { nomeDoAgente } from "@/lib/deploy-profile";
 import { REGRA_DO_CODIGO_DE_ENVIO } from "./documentos";
 import type { PerguntaDoEnvio } from "./ancora-do-envio";
+import { INSTRUCAO_A_PERGUNTA_E_DO_SISTEMA, INSTRUCAO_NADA_SAIU, instrucaoDaPergunta } from "./resposta-do-envio";
 
 /**
  * Prompt do Max.
@@ -455,20 +456,15 @@ export function fenceToolResults(
           return `- ${d.nome.replace(/\s+/g, " ").slice(0, 80)}${negocio}`;
         }).join("\n");
         const lista = opcoes ? `\n${escaparDelimitadores(opcoes)}` : "";
-        const causa = {
-          varios: `Mais de um arquivo combina com o que a pessoa pediu. Pergunte qual deles é, pelo nome (e o negócio, se forem de negócios diferentes):${lista}`,
-          nenhum: `Nenhum arquivo da pasta tem o nome que a pessoa pediu. Diga que não encontrou esse documento na pasta e pergunte qual arquivo ela quer, pelo nome.${lista ? ` Arquivos que podem ser enviados:${lista}` : ""}`,
-          sem_nome: `A pessoa não disse o NOME do arquivo (número ou posição na lista não identificam arquivo). Pergunte qual arquivo ela quer, pelo nome.${lista ? ` Arquivos que podem ser enviados:${lista}` : ""}`,
-          contrato_nao_pedido: "A pessoa não pediu o contrato do negócio (contrato social, matrícula, RG e afins são arquivos da pasta). Pergunte qual documento ela quer, pelo nome.",
-          certidoes_nao_pedidas: "A pessoa não pediu as certidões. Pergunte qual documento ela quer, pelo nome.",
-          qual_certidao: "A pessoa pediu as certidões sem dizer a forma. Pergunte se ela quer a pasta de certidões em ZIP, o relatório das certidões ou o link de compartilhamento.",
-          um_por_vez: `A pessoa pediu mais de um arquivo de uma vez (ou pediu excluindo algum). O envio é UM arquivo por vez: pergunte qual arquivo ela quer primeiro, pelo nome, e diga que depois ela pode pedir os outros, um de cada vez.${lista ? ` Arquivos que podem ser enviados:${lista}` : ""}`,
-          contrato_ou_anexo: "A pessoa citou o contrato do negócio e outro documento. Pergunte qual documento ela quer receber agora, pelo nome.",
-          qual_negocio: `A pessoa citou mais de um negócio. Pergunte de qual negócio é o documento:${lista}`,
-        }[r.pergunta ?? "sem_nome"];
+        // Round 6 fix: as frases são INSTRUÇÃO INTERNA (`resposta-do-envio.ts`), marcadas como tal; a pergunta que a
+        // pessoa lê é do servidor (modelo fixo), e texto do modelo que as repita não chega a ela.
+        const causa = instrucaoDaPergunta(r.pergunta ?? "sem_nome", lista);
         return `<dados_do_sistema origem="${r.tool}" documento_pergunta="true">
-Nada foi enviado e nada será enviado neste turno. Nunca diga que enviou ou que vai enviar, e não chame enviar_documento de novo agora.
+<instrucao_interna>
+${INSTRUCAO_NADA_SAIU}
 ${causa}
+${INSTRUCAO_A_PERGUNTA_E_DO_SISTEMA}
+</instrucao_interna>
 </dados_do_sistema>`;
       }
       if (r.items === null && r.motivo === "documento_invalido") {
