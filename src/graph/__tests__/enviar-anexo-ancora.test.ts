@@ -724,16 +724,39 @@ describe("Rodada 5 (grafo) — 'o relatório das certidões' com 5 anexos homôn
     expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "certidoes_relatorio" }]);
   });
 
-  // Fix round 1 (I1): o relatório da pasta nunca nasce do tipo anexo. Antes deste fix (2de456e) estes dois casos
-  // afirmavam o relatório da pasta no CM; agora a pergunta volta e nada sai.
-  it.each(PEDIDOS)("'%s', modelo tipo=anexo com o código de um dos 5 homônimos -> pergunta, nada sai (nem o relatório da pasta)", async (texto) => {
+  // Round 6 fix (P1.2 em staging, 0/2): com tipo anexo, o texto que pede o relatório DA PASTA vira certidoes_relatorio.
+  // Antes (fix round 1, I1) estes casos perguntavam e nada saía.
+  it.each([
+    ...PEDIDOS,
+    "o relatório que está na pasta de certidões",
+    "me manda o relatório que fica na pasta de certidões",
+  ])("'%s', modelo tipo=anexo com o código de um dos 5 homônimos -> o CM recebe o relatório da pasta", async (texto) => {
+    await pedido5(texto, (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "certidoes_relatorio" }]);
+  });
+
+  it("modelo tipo=anexo SEM numero -> o negócio é o dono do arquivo que o modelo apontou: o relatório da pasta dele", async () => {
+    await pedido5("manda o relatório das certidões", (i) => ({ tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "certidoes_relatorio" }]);
+  });
+
+  it.each([
+    "manda o relatório de vistoria da pasta",
+    "manda o zip e o relatório das certidões",
+    "manda o relatório anexado das certidões",
+  ])("Round 6: '%s', modelo tipo=anexo -> pergunta, nada sai", async (texto) => {
     await pedido5(texto, (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
     expect(enviosAoCM()).toEqual([]);
   });
 
-  it("modelo tipo=anexo SEM numero -> pergunta, nada sai", async () => {
-    await pedido5("manda o relatório das certidões", (i) => ({ tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
-    expect(enviosAoCM()).toEqual([]);
+  it("Round 6: 'manda o teste-cndt-marcos.pdf' (nome exato), modelo tipo=anexo -> o anexo, nunca o relatório da pasta", async () => {
+    await pedido5("manda o teste-cndt-marcos.pdf", (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-marcos" }]);
+  });
+
+  it("Round 6: modelo tipo=contrato com 'manda o relatório das certidões' -> nunca o relatório da pasta", async () => {
+    await pedido5("manda o relatório das certidões", () => ({ numero: 1, tipo: "contrato" }));
+    expect(enviosAoCM().some((b) => (b as { tipo: string }).tipo === "certidoes_relatorio")).toBe(false);
   });
 
   it.each(["anexo", "certidoes_relatorio"])("'manda o relatório anexado das certidões' (tipo %s) -> os 5 anexos concorrem: pergunta, nada sai", async (tipo) => {

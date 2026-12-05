@@ -397,7 +397,7 @@ export function respostaAoEnvioEmAberto(
 ): { acao: "enviar" } | { acao: "perguntar"; candidatos: ArquivoEnviavel[] } | { acao: "fora" } {
   const n = normalizar(texto ?? "");
   if (VERBO_DE_ENVIO.test(n)) return { acao: "fora" };
-  const d = decidirEnvio({ texto, tipo: "anexo", refDoModelo: null, arquivos: listados, rotulosDeNegocio });
+  const d = decidirEnvio({ texto, tipo: "anexo", refDoModelo: null, arquivos: listados, rotulosDeNegocio, relatorioDaPasta: false });
   // "o contrato" responde à pergunta mas não é um dos listados (fix round 3): pergunta de novo, sem modelo.
   if (d.acao === "enviar" && d.tipo === "contrato") return { acao: "perguntar", candidatos: [...listados] };
   if (d.acao === "enviar") return { acao: "enviar" };
@@ -428,7 +428,7 @@ export function decidirRespostaAoEnvio(p: {
   refDoModelo?: unknown;
 }): DecisaoDeEnvio {
   const refDoModelo = p.tipoDoModelo === "anexo" ? p.refDoModelo ?? null : null;
-  const comoAnexo = decidirEnvio({ texto: p.texto, tipo: "anexo", refDoModelo, arquivos: p.listados, rotulosDeNegocio: p.rotulosDeNegocio });
+  const comoAnexo = decidirEnvio({ texto: p.texto, tipo: "anexo", refDoModelo, arquivos: p.listados, rotulosDeNegocio: p.rotulosDeNegocio, relatorioDaPasta: false });
   if (comoAnexo.acao === "enviar" && comoAnexo.tipo === "anexo") return comoAnexo;
   // Rodada 5 (2) + fix round 1 (I1): "o relatório das certidões" (sem UM listado só) é o relatório da pasta SÓ quando o
   // modelo escolheu certidoes_relatorio e nada mais no texto identifica. Do tipo anexo, nunca.
@@ -458,6 +458,8 @@ export function decidirEnvio(p: {
    * aí só os arquivos daquele negócio concorrem. O `numero` do modelo nunca entra aqui.
    */
   negocioDoTexto?: (n: number) => string | null;
+  /** Round 6: `false` impede o tipo anexo de virar o relatório da pasta (turno que responde a uma pergunta). */
+  relatorioDaPasta?: boolean;
 }): DecisaoDeEnvio {
   const texto = p.texto ?? "";
   const umPorVez = (candidatos: readonly ArquivoEnviavel[]): DecisaoDeEnvio => ({ acao: "perguntar", pergunta: "um_por_vez", candidatos: [...candidatos] });
@@ -495,7 +497,7 @@ export function decidirEnvio(p: {
     const nt = normalizar(texto);
     // Rodada 5 (2): "o relatório ANEXADO": os anexos concorrem (e nunca o relatório da pasta).
     if (FALA_DE_ANEXO.test(nt) && /\brelatorios?\b/.test(nt)) {
-      const comoAnexo = decidirEnvio({ ...p, tipo: "anexo" });
+      const comoAnexo = decidirEnvio({ ...p, tipo: "anexo", relatorioDaPasta: false });
       return comoAnexo.acao === "enviar" && comoAnexo.tipo !== "anexo"
         ? { acao: "perguntar", pergunta: "nenhum", candidatos: [...p.arquivos] }
         : comoAnexo;
@@ -514,7 +516,7 @@ export function decidirEnvio(p: {
       ? !pedeORelatorioDaPasta(texto, p.rotulosDeNegocio ?? [])
       : QUALIFICADOR.test(nt) || !palavrasDoPedido(texto, p.rotulosDeNegocio).every((w) => DAS_CERTIDOES.has(w));
     if (sobra) {
-      const comoAnexo = decidirEnvio({ ...p, tipo: "anexo" });
+      const comoAnexo = decidirEnvio({ ...p, tipo: "anexo", relatorioDaPasta: false });
       return comoAnexo.acao === "perguntar" && comoAnexo.candidatos.length > 0
         ? comoAnexo
         : { acao: "perguntar", pergunta: "nenhum", candidatos: [...p.arquivos] };
@@ -522,6 +524,13 @@ export function decidirEnvio(p: {
     return { acao: "enviar", tipo, corrigiuOModelo: tipo !== p.tipo };
   }
 
+  // Round 6 fix (P1.2 em staging): com tipo anexo, o texto que pede o relatório DA PASTA ("me manda o relatório que
+  // fica na pasta de certidões") é o relatório da pasta: relatório + certidões/pasta/CND, sem palavra que identifique
+  // outra coisa, sem "anexo", e sem o nome exato de um anexo (esse já saiu acima). No turno que RESPONDE a uma
+  // pergunta (`relatorioDaPasta: false`) a pessoa escolhe entre os listados, e nada muda.
+  if (p.relatorioDaPasta !== false && pedeORelatorioDaPasta(texto, p.rotulosDeNegocio ?? [])) {
+    return { acao: "enviar", tipo: "certidoes_relatorio", corrigiuOModelo: true };
+  }
   const doArquivo = palavrasDoPedido(texto, p.rotulosDeNegocio);
   // "manda o contrato" com tipo anexo (rodada 4, D): o contrato do negócio, nunca um anexo qualquer.
   if (doArquivo.length === 0 && pedeOContratoDoNegocio(texto)) return { acao: "enviar", tipo: "contrato", corrigiuOModelo: true };

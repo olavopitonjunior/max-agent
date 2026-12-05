@@ -472,9 +472,12 @@ export async function despacharLeituras(params: {
       // modelo pediu. O relatório da pasta nunca nasce de um tipo anexo (fix round 1, I1): só do tipo do modelo.
       // Fix round 2: entre os tipos de certidões (relatório, ZIP, link), o texto escolhe; de anexo/contrato, nunca.
       const ehCertidoes = (t: string | undefined): boolean => !!t && t.startsWith("certidoes_");
+      // Round 6 fix (P1.2): anexo -> relatório da pasta quando o texto pede o relatório DA PASTA (pedido novo). Contrato nunca.
+      const deAnexoParaRelatorio = tipoPedido === "anexo" && !respondendo && decisaoDoTexto?.acao === "enviar" && decisaoDoTexto.tipo === "certidoes_relatorio";
       const trocaDeTipo = tipoPedido && decisaoDoTexto?.acao === "enviar" && decisaoDoTexto.tipo !== tipoPedido && (
         (decisaoDoTexto.tipo === "anexo" && (respondendo || tipoPedido !== "contrato")) ||
-        (ehCertidoes(tipoPedido) && ehCertidoes(decisaoDoTexto.tipo)));
+        (ehCertidoes(tipoPedido) && ehCertidoes(decisaoDoTexto.tipo)) ||
+        deAnexoParaRelatorio);
       if (trocaDeTipo && decisaoDoTexto?.acao === "enviar") {
         console.warn("[despachante] enviar_documento ancora_corrigiu_tipo", JSON.stringify({ de: tipoPedido, para: decisaoDoTexto.tipo }));
         tipoPedido = decisaoDoTexto.tipo;
@@ -541,7 +544,15 @@ export async function despacharLeituras(params: {
         args = { negocio_id: arquivo.item.pai, tipo: tipoPedido, documento_id: arquivo.item.id };
       } else {
         const negocio = tipoPedido ? resolverReferencia(referencias, args.numero, { agora, tipo: "negocio" }) : null;
-        const doModelo = negocio?.ok ? negocio.item.id : null;
+        // Round 6: o modelo pediu um ANEXO e o texto pediu o relatório da pasta: o negócio é o do `numero`, ou o dono
+        // do arquivo que o modelo apontou; se os dois divergem, nada sai (`referencia_invalida`), como no contrato.
+        const donoDoArquivo = deAnexoParaRelatorio ? (() => {
+          const arq = resolverDocumento(referencias, args.documento_ref, agora);
+          return arq.ok ? arq.item.pai ?? null : null;
+        })() : null;
+        const doModelo = negocio?.ok
+          ? (donoDoArquivo && donoDoArquivo !== negocio.item.id ? null : negocio.item.id)
+          : donoDoArquivo;
         const escolhido = typeof pessoaCitou === "string" && pessoaCitou !== "varios" ? pessoaCitou : doModelo;
         if (!tipoPedido || !escolhido) {
           resultados.push({ tool: chamada.name, items: null, truncated: false, motivo: "referencia_invalida" });
