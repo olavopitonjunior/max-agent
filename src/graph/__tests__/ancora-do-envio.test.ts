@@ -570,8 +570,10 @@ describe("Rodada 5 (2) — 'o relatório das certidões' é o relatório DA PAST
     expect(decidir5(texto, "certidoes_relatorio")).toEqual({ acao: "enviar", tipo: "certidoes_relatorio", corrigiuOModelo: false });
   });
 
-  it.each(PEDIDOS)("tipo anexo com 5 homônimos: %s -> o relatório da pasta (do negócio dos anexos)", (texto) => {
-    expect(decidir5(texto, "anexo", "arq-rela")).toMatchObject({ acao: "enviar", tipo: "certidoes_relatorio", pai: PAULA });
+  // Fix round 1 (review de 2de456e, I1): o relatório da pasta só sai quando o MODELO escolheu certidoes_relatorio. Com
+  // tipo anexo e 5 homônimos, a pergunta volta (antes deste fix: virava o relatório da pasta).
+  it.each(PEDIDOS)("tipo anexo com 5 homônimos: %s -> pergunta, nunca o relatório da pasta", (texto) => {
+    expect(decidir5(texto, "anexo", "arq-rela").acao).toBe("perguntar");
   });
 
   it("tipo anexo e o texto casa UM só relatório anexado -> sai o anexo", () => {
@@ -594,10 +596,94 @@ describe("Rodada 5 (2) — 'o relatório das certidões' é o relatório DA PAST
     expect(decidir5("manda o relatório de vistoria", "certidoes_relatorio").acao).toBe("perguntar");
   });
 
-  it("resposta à pergunta aberta 'o relatório das certidões' com tipo anexo ou certidoes_relatorio -> o relatório da pasta; com contrato, pergunta", () => {
-    expect(respostaAoEnvioEmAberto("o relatório das certidões", listados5, negocios5)).toEqual({ acao: "enviar" });
-    expect(responder5("o relatório das certidões", "anexo")).toMatchObject({ acao: "enviar", tipo: "certidoes_relatorio" });
+  it("resposta à pergunta aberta 'o relatório das certidões': só certidoes_relatorio do modelo manda o relatório da pasta; anexo e contrato perguntam", () => {
+    // Fix round 1 (I1): a resposta re-pergunta entre os 5 homônimos listados (antes: `enviar`).
+    expect(respostaAoEnvioEmAberto("o relatório das certidões", listados5, negocios5)).toMatchObject({ acao: "perguntar" });
+    expect(responder5("o relatório das certidões", "anexo").acao).toBe("perguntar");
     expect(responder5("o relatório das certidões", "certidoes_relatorio")).toMatchObject({ acao: "enviar", tipo: "certidoes_relatorio" });
     expect(responder5("o relatório das certidões", "contrato").acao).toBe("perguntar");
+  });
+});
+
+describe("Fix round 1 (I1) — o relatório da pasta só sem outra palavra que identifique, e só com tipo certidoes_relatorio", () => {
+  it.each(TODOS_OS_TIPOS)("'manda o relatório de vistoria da pasta' (tipo %s) -> pergunta, nunca o relatório da pasta", (tipo) => {
+    const d = decidir5("manda o relatório de vistoria da pasta", tipo);
+    expect(d.acao).toBe("perguntar");
+  });
+
+  it.each(["manda o relatório de certidões atualizado", "manda o relatório da pasta de certidões do laudo"])(
+    "'%s' (tipo certidoes_relatorio) -> sobra palavra que identifica: pergunta",
+    (texto) => {
+      expect(decidir5(texto, "certidoes_relatorio").acao).toBe("perguntar");
+    }
+  );
+
+  it.each(["manda o relatório das certidões do Marcos", "manda o relatório que fica na pasta de certidões"])(
+    "'%s' (tipo certidoes_relatorio) -> palavra do negócio e verbo de lugar não atrapalham: relatório da pasta",
+    (texto) => {
+      expect(decidir5(texto, "certidoes_relatorio")).toMatchObject({ acao: "enviar", tipo: "certidoes_relatorio" });
+    }
+  );
+
+  it("resposta 'o relatório de vistoria da pasta' com certidoes_relatorio -> pergunta", () => {
+    expect(responder5("o relatório de vistoria da pasta", "certidoes_relatorio").acao).toBe("perguntar");
+  });
+});
+
+describe("Fix round 1 (I2) — depois do nome exato, palavra que SOBRA e identifica faz perguntar", () => {
+  it.each([
+    "manda o teste-cndt-marcos da versão nova",
+    "manda o teste-cndt-marcos atualizado",
+    "manda o teste-cndt-marcos antigo",
+    "manda o outro teste-cndt-marcos",
+    "manda o segundo teste-cndt-marcos",
+  ])("'%s' -> pergunta com o arquivo citado e os vizinhos, nada sai", (texto) => {
+    const d = decidir5(texto, "anexo", "arq-zqxf");
+    expect(d.acao).toBe("perguntar");
+    if (d.acao === "perguntar") expect(d.candidatos.map((c) => c.ref)).toEqual(expect.arrayContaining(["arq-zqxf", "arq-zqvv"]));
+  });
+
+  it.each([
+    "manda o teste-cndt-marcos.pdf e o do comprador",
+    "manda o RG do vendedor.pdf e o do comprador",
+    "manda o RG do vendedor e o do comprador",
+  ])("'%s' -> outro alvo no resto: pergunta, nada sai", (texto) => {
+    expect(decidir5(texto, "anexo").acao).toBe("perguntar");
+  });
+
+  it.each([
+    ["manda o teste-cndt-marcos.pdf", "arq-zqxf"],
+    ["o teste-cndt-marcos-v2.pdf", "arq-zqvv"],
+    ["manda o teste-cndt-marcos por favor", "arq-zqxf"],
+    ["bom dia, me manda o teste-cndt-marcos.pdf, obrigado", "arq-zqxf"],
+    ["manda o teste-cndt-marcos do Marcos", "arq-zqxf"],
+  ])("'%s' -> sem sobra: envia exatamente %s", (texto, ref) => {
+    expect(decidir5(texto, "anexo", "arq-rela")).toMatchObject({ acao: "enviar", tipo: "anexo", ref });
+  });
+});
+
+describe("Fix round 1 (I3) — dois TIPOS ou alvos no mesmo texto perguntam qual primeiro, com qualquer tipo do modelo", () => {
+  const TIPOS_E_CONTRATO = [...TODOS_OS_TIPOS, "contrato"] as const;
+  it.each(
+    [
+      "manda o zip e o relatório",
+      "manda a pasta e o relatório",
+      "manda o zip e o relatório das certidões",
+      "manda o contrato e o laudo",
+      "manda a matrícula e o laudo",
+      "manda o zip e o teste-cndt-marcos.pdf",
+      "manda o relatório e o teste-cndt-marcos.pdf",
+      "manda o relatório e o laudo",
+    ].flatMap((texto) => TIPOS_E_CONTRATO.map((tipo) => [texto, tipo] as const))
+  )("'%s' (tipo %s) -> pergunta, nada sai", (texto, tipo) => {
+    expect(decidir5(texto, tipo).acao).toBe("perguntar");
+    expect(decidir(texto, tipo).acao).toBe("perguntar");
+  });
+
+  it("MANTIDO: 'manda a pasta de certidões' (zip) e 'manda o relatório das certidões' (relatório) seguem enviando", () => {
+    expect(decidir5("manda a pasta de certidões", "certidoes_zip")).toMatchObject({ acao: "enviar", tipo: "certidoes_zip" });
+    expect(decidir5("manda o zip das certidões", "certidoes_zip")).toMatchObject({ acao: "enviar", tipo: "certidoes_zip" });
+    expect(decidir5("manda o relatório das certidões", "certidoes_relatorio")).toMatchObject({ acao: "enviar", tipo: "certidoes_relatorio" });
+    expect(decidir5("manda o relatório da pasta de certidões", "certidoes_relatorio")).toMatchObject({ acao: "enviar", tipo: "certidoes_relatorio" });
   });
 });
