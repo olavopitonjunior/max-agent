@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { decidirEnvio, palavrasDoPedido, pedeOContratoDoNegocio, type ArquivoEnviavel } from "../ancora-do-envio";
+import { decidirEnvio, negocioNomeadoNoTexto, palavrasDoPedido, pedeOContratoDoNegocio, respostaAoEnvioEmAberto, type ArquivoEnviavel } from "../ancora-do-envio";
 
 /**
  * Rodada 4 do aceite em staging (05/12/2026, `docs/superpowers/evidence/2026-12-document-send-staging.md`): o modelo
@@ -186,7 +186,6 @@ describe("Fix round 1 — C1/I4: um arquivo por vez; negação ou vários docume
     "manda o RG e a matrícula",
     "manda todos os documentos",
     "manda tudo",
-    "manda o contrato e a matrícula",
   ])("anexo: %s -> pergunta um_por_vez, nada sai", (texto) => {
     expect(decidir(texto, "anexo", "arq-matr")).toMatchObject({ acao: "perguntar", pergunta: "um_por_vez" });
   });
@@ -267,5 +266,76 @@ describe("Fix round 1 — Minor: tokenização e certidões", () => {
     ["manda o link das certidões", "certidoes_link", "enviar"],
   ] as const)("%s (%s) -> %s", (texto, tipo, acao) => {
     expect(decidir(texto, tipo).acao).toBe(acao);
+  });
+});
+
+// ─── Fix round 2 (re-review de 6c5b25d) ──────────────────────────────────────────────────────────────────
+
+describe("Fix round 2 — resposta à pergunta de envio: casa com os NOMES dos arquivos listados", () => {
+  const graficos = pastaDemo.map((x) => (x.ref === "arq-zqxf" ? { ...x, categoria: null } : x));
+  it.each([
+    ["o relatório", "arq-rela"],
+    ["a certidão do Marcos", "arq-zqxf"],
+    ["a cndt do marcos", "arq-zqxf"],
+    ["o laudo", "arq-ldov"],
+    ["a matrícula", "arq-matr"],
+  ])("%s -> envia %s (mesmo sem categoria no arquivo do Marcos)", (texto, ref) => {
+    expect(respostaAoEnvioEmAberto(texto, graficos, negocios)).toEqual({ acao: "enviar" });
+    expect(decidir(texto, "anexo", null, graficos)).toMatchObject({ acao: "enviar", ref });
+  });
+
+  it("ambígua -> pergunta de novo com a lista ESTREITADA", () => {
+    const r = respostaAoEnvioEmAberto("a cndt", graficos, negocios);
+    expect(r.acao).toBe("perguntar");
+    if (r.acao === "perguntar") expect(r.candidatos.map((c) => c.ref)).toEqual(["arq-zqxf", "arq-vybv"]);
+  });
+
+  it.each(["a escritura", "o documento do cachorro", "o terceiro arquivo"])("%s (fala de documento, nada casa) -> pergunta com a lista inteira", (texto) => {
+    const r = respostaAoEnvioEmAberto(texto, graficos, negocios);
+    expect(r.acao).toBe("perguntar");
+    if (r.acao === "perguntar") expect(r.candidatos).toHaveLength(graficos.length);
+  });
+
+  it.each(["quais negócios eu tenho?", "bom dia", "manda o contrato", "me envia a escritura do item 2"])(
+    "%s -> fora (pedido novo ou assunto novo: a pergunta em aberto cai)",
+    (texto) => {
+      expect(respostaAoEnvioEmAberto(texto, graficos, negocios)).toEqual({ acao: "fora" });
+    }
+  );
+});
+
+describe("Fix round 2 — o negócio citado pelo NOME no texto", () => {
+  const tres = [
+    { id: "negocio-id-1", rotulo: "Paula Reis" },
+    { id: "negocio-id-2", rotulo: "TESTE r8 Bruno Alves / Carla Dias" },
+    { id: "negocio-id-3", rotulo: "Carlos QA Almeida" },
+  ];
+  it.each([
+    ["manda o contrato do Bruno", { tipo: "um", id: "negocio-id-2" }],
+    ["manda o contrato da Carla Dias", { tipo: "um", id: "negocio-id-2" }],
+    ["manda o contrato da paula", { tipo: "um", id: "negocio-id-1" }],
+    ["manda o contrato do Carlos", { tipo: "um", id: "negocio-id-3" }],
+    ["manda o contrato", { tipo: "nenhum" }],
+    ["bom dia, manda o contrato", { tipo: "nenhum" }],
+    ["manda o contrato do teste", { tipo: "nenhum" }],
+    ["manda o contrato da Paula e do Bruno", { tipo: "varios" }],
+  ] as const)("%s -> %j", (texto, esperado) => {
+    expect(negocioNomeadoNoTexto(texto, tres)).toEqual(esperado);
+  });
+});
+
+describe("Fix round 2 — minors", () => {
+  it.each([
+    ["já recebi o contrato, manda a matrícula", "anexo"],
+    ["manda o contrato e a matrícula", "anexo"],
+  ] as const)("%s (%s) -> pergunta contrato_ou_anexo (sem 'um por vez')", (texto, tipo) => {
+    expect(decidir(texto, tipo, "arq-matr")).toMatchObject({ acao: "perguntar", pergunta: "contrato_ou_anexo" });
+  });
+
+  it.each([
+    ["manda o contrato e as certidões", "contrato"],
+    ["manda o contrato e as certidões", "certidoes_zip"],
+  ] as const)("%s (%s) -> pergunta, nada sai", (texto, tipo) => {
+    expect(decidir(texto, tipo).acao).toBe("perguntar");
   });
 });

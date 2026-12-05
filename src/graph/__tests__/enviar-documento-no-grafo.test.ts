@@ -305,7 +305,9 @@ describe("o link assinado nunca vai ao modelo, e o texto do sistema sai depois d
     expect(tudoQueFoiAoModelo()).not.toContain(TOKEN_REAL);
   });
 
-  it("envio que falha ao lado de um que deu certo: o modelo compõe (sem link) e o texto do sistema do que deu certo vem depois", async () => {
+  // Fix round 2 (minor a): um envio por turno para TODOS os tipos. "Contrato + certidões" na mesma volta não envia
+  // nenhum dos dois (pergunta qual primeiro); o caso "um falha ao lado de um que deu certo" deixou de existir na volta.
+  it("contrato + certidões na mesma volta: nada chega ao CM, o modelo pergunta e nenhum link sai", async () => {
     escopo.mockImplementation((async (p: { args?: { tipo?: string } }) =>
       p.args?.tipo === "contrato" ? { items: [itemReal()], truncated: false } : null) as never);
     llm.mockResolvedValueOnce({
@@ -317,9 +319,9 @@ describe("o link assinado nunca vai ao modelo, e o texto do sistema sai depois d
 
     const r = await run("me manda o contrato e as certidões do negócio 1");
 
+    expect(escopo).not.toHaveBeenCalled();
     expect(llm).toHaveBeenCalledTimes(2);
-    expect(r.reply).toMatch(/^O ZIP das certidões não consegui agora\./);
-    expect(r.reply).toContain(LINK_REAL);
+    expect(r.reply).not.toContain(LINK_REAL);
     expect(tudoQueFoiAoModelo()).not.toContain(TOKEN_REAL);
   });
 

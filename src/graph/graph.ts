@@ -17,7 +17,19 @@ import { ehPayloadDeAviso, rotearBotaoDeAviso } from "@/lib/aviso-botao";
 import { payloadDoNumero } from "@/lib/aviso/numero";
 import { iniciarAtividade, textoDeOcupado, textoAtividadeNaoLiberada, type OperacaoDeAtividade } from "./atividades";
 import { iniciarPreferencias, preferenciasPermitidas, TEXTO_PREFS_NAO_LIBERADO } from "./preferencias";
-import { resolverReferencia } from "./referencias";
+import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
+import { respostaAoEnvioEmAberto } from "./ancora-do-envio";
+
+/**
+ * A pergunta de envio que o Max deixou em aberto ("qual arquivo primeiro?", fix round 2). ATRAVESSA turnos (fora do
+ * `RESET_DO_TURN`): a resposta chega na mensagem seguinte. `refs` são os códigos que a pergunta listou (vazio = todos
+ * os do mapa); `falhas`, as perguntas seguidas sem envio (na 2ª o motor para e pede o nome exato).
+ */
+export interface EnvioEmAberto {
+  refs: string[];
+  falhas: number;
+  criadoEm: number;
+}
 import { lerBusca } from "./busca";
 import { iniciarContinuidade, pedeContinuidade } from "./continuidade";
 import { iniciarGestao, pedeGestao } from "./gestao";
@@ -73,7 +85,6 @@ import {
   buscarNoRegistro,
   ferramentasDoTurno,
   pedidoEmAberto,
-  respondePedidoDeEnvio,
   lerConfirmacao,
   podeEscrever,
   propostaExpirou,
@@ -717,6 +728,11 @@ export const MaxState = Annotation.Root({
    * (como a pendência): se a mensagem seguinte pede o resto, o `continuar`
    * manda; qualquer outra coisa o descarta.
    */
+  envioEmAberto: Annotation<EnvioEmAberto | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
+  }),
+
   restoDaResposta: Annotation<{ texto: string; criadoEm: number } | null>({
     reducer: (_prev, next) => next,
     default: () => null,
@@ -2118,6 +2134,18 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     }
   }
 
+  // Pergunta de envio em aberto (fix round 2): a resposta é casada com os arquivos que a pergunta listou. Um só:
+  // segue e o envio é oferecido. Vários ou nenhum: o motor pergunta de novo, sem modelo, e na 2ª falha seguida para.
+  const envioAberto = state.toolRounds === 0 ? respostaAoEnvioAberto(state, text) : null;
+  if (envioAberto?.resposta === "perguntar") {
+    return {
+      reply: envioAberto.reply,
+      envioEmAberto: envioAberto.proximo,
+      toolsOferecidas: [],
+      messages: [{ role: "user", content: text }, { role: "assistant", content: envioAberto.reply }],
+    };
+  }
+
   /**
    * B1 — a seção de criação do prompt e a oferta da tool vêm do MESMO
    * predicado (`modoDeCriacao` → `escritaPermitida`, o que `ferramentasDoTurno`
@@ -2183,9 +2211,9 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     ? state.referencias?.continuacao?.tool ?? "" : "";
   const selecao = /^\d+[.!?\s]*$/.test(userText) && state.referencias && ultimaConsulta
     ? /contrat/i.test(ultimaConsulta) ? "contrato" : "imóvel" : "";
-  // A resposta à pergunta "qual arquivo?" ("a matrícula") não tem verbo de envio: herda o pedido de envio do turno
-  // anterior que ficou em aberto (fix round 1, I4: sem isto, perguntar viraria laço). A âncora decide pelo texto DESTE turno.
-  const respostaDoEnvio = respondePedidoDeEnvio(userText, pedidoEmAberto(history)) ? "manda o documento" : "";
+  // A resposta à pergunta "qual arquivo?" ("o relatório") não tem verbo de envio: com a pergunta em aberto e a
+  // resposta apontando UM arquivo listado, o envio volta a ser oferecido (fix round 2). A âncora decide pelo texto.
+  const respostaDoEnvio = state.toolRounds === 0 && envioAberto?.resposta === "enviar" ? "manda o documento" : "";
   const contextoLeitura = `${continuacao} ${selecao} ${perguntaDoContrato(userText) ? "negócios" : ""} ${respostaDoEnvio}`;
 
   /**
@@ -2227,7 +2255,7 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
   const oferecidas =
     state.toolRounds === 0 ? [...oferta.entradas.map((e) => e.nome), ...googleDefs.map(e => e.name)] : daSegundaVolta.map((e) => e.nome);
   // Só a volta 0 grava: as seguintes herdam a oferta do turn.
-  const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null }
+  const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null, ...(envioAberto?.resposta === "fora" ? { envioEmAberto: null } : {}) }
     : clarification?.options.length ? { queryOptions: { subjectKey: stageSubject, createdAt: Date.now(),
         options: clarification.options, offset: 0, numbered: false } } : {};
   const defs = [...oferta.entradas.map((e) => e.def), ...googleDefs, ...daSegundaVolta.map((e) => e.def)];
@@ -2674,6 +2702,7 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     turno: state.inbound.messageId,
     texto: textoDoTurno(state),
     inboundEmMs: state.inbound.timestampMs,
+    arquivosDoPedido: state.envioEmAberto?.refs ?? null,
   });
   let prepared = chamadas;
   const preflightLog: ToolLogEntry[] = [];
@@ -2726,10 +2755,12 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     referencias = corrected.referencias;
   }
 
+  const envioEmAberto = envioEmAbertoDaVolta(state, trilha, resultados);
   return {
     pendingToolCalls: [],
     googleRefs: referencias !== state.referencias ? null : state.googleRefs,
     toolRounds: state.toolRounds + 1,
+    ...(envioEmAberto !== undefined ? { envioEmAberto } : {}),
     // Só quando mudou: uma volta sem lista não pode apagar a numeração que a
     // pessoa acabou de ler.
     ...(referencias !== state.referencias ? { referencias } : {}),
@@ -2741,6 +2772,54 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     ...(anexos.length > 0 ? { anexos } : {}),
     ...(textosDeEnvio.length > 0 ? { textosDeEnvio } : {}),
   };
+}
+
+/**
+ * A pergunta de envio que esta volta deixou em aberto (fix round 2). Envio que chegou ao CM fecha (`null`); pergunta
+ * da âncora abre (ou reabre, contando a falha seguida) com os códigos que ela listou; pergunta de QUAL NEGÓCIO não abre
+ * (a resposta não é um arquivo). `undefined`: esta volta não mexe nela.
+ */
+function envioEmAbertoDaVolta(state: MaxStateType, trilha: readonly ToolLogEntry[], resultados: readonly ResultadoDeTool[]): EnvioEmAberto | null | undefined {
+  const envios = trilha.filter((t) => t.name === "enviar_documento");
+  if (envios.length === 0) return undefined;
+  if (envios.some((t) => t.outcome === "ok")) return null;
+  const perguntas = resultados.filter((r) => r.motivo === "documento_pergunta");
+  if (perguntas.length === 0) return undefined;
+  if (perguntas.some((r) => r.pergunta === "qual_negocio")) return null;
+  const refs = [...new Set(perguntas.flatMap((r) => (r.documentos ?? []).map((d) => d.ref)).filter((ref) => ref !== ""))];
+  return { refs, falhas: state.envioEmAberto ? state.envioEmAberto.falhas + 1 : 0, criadoEm: Date.now() };
+}
+
+/**
+ * Responde à pergunta de envio em aberto, no começo do turno (volta 0). `null`: não há pergunta vigente.
+ *  - `enviar`: a resposta aponta UM arquivo listado; o turno segue e o envio é oferecido.
+ *  - `fora`: pedido novo ou outro assunto; a pergunta cai e o turno segue normal.
+ *  - `perguntar`: o motor pergunta de novo, sem modelo, com a lista estreitada; na 2ª falha seguida, para e pede o
+ *    nome exato (nunca laço).
+ */
+function respostaAoEnvioAberto(
+  state: MaxStateType,
+  text: string
+): { resposta: "enviar" | "fora" } | { resposta: "perguntar"; reply: string; proximo: EnvioEmAberto | null } | null {
+  const aberto = state.envioEmAberto;
+  if (!aberto) return null;
+  const agora = Date.now();
+  const todos = arquivosEnviaveis(state.referencias, agora);
+  const listados = aberto.refs.length > 0 ? todos.filter((a) => aberto.refs.includes(a.ref)) : todos;
+  if (agora - aberto.criadoEm > REFERENCIA_TTL_MS || listados.length === 0 || !state.policy.includes("document.send")) return { resposta: "fora" };
+  const r = respostaAoEnvioEmAberto(text, listados, rotulosDeNegocio(state.referencias));
+  if (r.acao !== "perguntar") return { resposta: r.acao };
+  const falhas = aberto.falhas + 1;
+  if (falhas >= 2) {
+    return { resposta: "perguntar", proximo: null,
+      reply: "Não consegui identificar o arquivo. Me mande o nome exato do arquivo, como aparece na lista, que eu envio." };
+  }
+  const linhas = r.candidatos.map((a) => `- ${a.nome.replace(/\s+/g, " ").slice(0, 80)}${a.negocio ? ` (negócio: ${a.negocio.replace(/\s+/g, " ").slice(0, 60)})` : ""}`);
+  const cabeca = r.candidatos.length < listados.length
+    ? "Mais de um arquivo combina com isso. Qual destes você quer?"
+    : "Não encontrei esse arquivo entre os que posso enviar. Qual destes você quer?";
+  return { resposta: "perguntar", reply: `${cabeca}\n${linhas.join("\n")}`,
+    proximo: { refs: r.candidatos.map((a) => a.ref), falhas, criadoEm: agora } };
 }
 
 /**

@@ -1514,15 +1514,6 @@ export function envioDeAnexoDaVolta(params: {
  * pergunta, um "gera uma proposta" de ontem reabriria a escrita num "oi" de
  * hoje (code review do #55).
  */
-/**
- * A mensagem responde a uma pergunta do Max sobre um ENVIO ("qual arquivo primeiro?"): o pedido em aberto pedia envio
- * de documento e a resposta nomeia documento ("a matrícula", "o laudo"). Só reabre a OFERTA do envio; quem decide o
- * arquivo é a âncora, pelo texto da resposta.
- */
-export function respondePedidoDeEnvio(texto: string, pedidoAnterior: string | null): boolean {
-  return !!pedidoAnterior && ENVIO_NA_FRASE.test(pedidoAnterior) && DOCUMENTO_NA_FRASE.test(texto);
-}
-
 export function pedidoEmAberto(
   history: readonly { role: string; content: unknown }[]
 ): string | null {

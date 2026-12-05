@@ -226,6 +226,12 @@ export function arquivosEnviaveis(mapa: MapaDeReferencias | null | undefined, ag
     .map((i) => ({ ref: i.ref!, nome: i.rotulo, categoria: i.categoria ?? null, pai: i.pai!, negocio: rotuloDoNegocio.get(i.pai!) ?? "" }));
 }
 
+/** Os negócios do mapa vigente (id e rótulo), para achar o negócio que a pessoa cita pelo nome. Vencido: nenhum. */
+export function negociosDoMapa(mapa: MapaDeReferencias | null | undefined, agora: number): { id: string; rotulo: string }[] {
+  if (!mapa || agora - mapa.criadoEm > REFERENCIA_TTL_MS) return [];
+  return mapa.itens.filter((i) => i.tipo === "negocio").map((i) => ({ id: i.id, rotulo: i.rotulo }));
+}
+
 /** Os rótulos dos negócios do mapa vigente (as palavras deles apontam o negócio, não o arquivo). */
 export function rotulosDeNegocio(mapa: MapaDeReferencias | null | undefined): string[] {
   return (mapa?.itens ?? []).filter((i) => i.tipo === "negocio").map((i) => i.rotulo);

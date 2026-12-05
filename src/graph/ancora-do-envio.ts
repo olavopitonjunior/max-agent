@@ -50,7 +50,11 @@ export type PerguntaDoEnvio =
   /** Tipo de certidões sem a pessoa falar de certidão, CND, zip ou pasta. */
   | "certidoes_nao_pedidas"
   /** Mais de um documento pedido, "tudo", ou negação/exclusão: um arquivo por vez, a pessoa diz qual primeiro. */
-  | "um_por_vez";
+  | "um_por_vez"
+  /** O texto cita o contrato do negócio E outro documento ("já recebi o contrato, manda a matrícula"): qual enviar agora. */
+  | "contrato_ou_anexo"
+  /** O texto cita mais de um negócio pelo nome: de qual negócio. Os candidatos levam o rótulo do negócio no `nome`. */
+  | "qual_negocio";
 
 export type DecisaoDeEnvio =
   /** Envia. No anexo, `ref` é o arquivo que o TEXTO apontou; `corrigiuOModelo` diz se o modelo tinha mandado outro. */
@@ -153,10 +157,16 @@ const SUBSTANTIVOS_DE_ANEXO: readonly RegExp[] = [
   /\bprocuracao\b|\bprocuracoes\b/, /\bcontratos? socia/, /\bhabite\b/,
 ];
 
-/** Quantos documentos DIFERENTES o texto nomeia (o contrato do negócio conta como um). */
+const CERTIDAO_NO_TEXTO = /\b(?:certidao|certidoes|cnd|cnds|cndt)\b/;
+
+/**
+ * Quantos documentos DIFERENTES o texto nomeia. O contrato do negócio conta como um; as certidões contam só ao lado
+ * do contrato ("o contrato e as certidões", fix round 2): "a certidão de matrícula" segue sendo UM documento.
+ */
 function documentosNomeados(texto: string): number {
   const n = normalizar(texto);
-  return SUBSTANTIVOS_DE_ANEXO.filter((r) => r.test(n)).length + (pedeOContratoDoNegocio(texto) ? 1 : 0);
+  const contrato = pedeOContratoDoNegocio(texto);
+  return SUBSTANTIVOS_DE_ANEXO.filter((r) => r.test(n)).length + (contrato ? 1 : 0) + (contrato && CERTIDAO_NO_TEXTO.test(n) ? 1 : 0);
 }
 
 /** Pede mais de um documento de uma vez, ou exclui algum: a resposta é perguntar qual primeiro. */
@@ -165,9 +175,64 @@ export function pedeVariosOuExclui(texto: string | undefined): boolean {
   return NEGACAO.test(n) || TUDO.test(n) || documentosNomeados(texto ?? "") >= 2;
 }
 
+/** Sigla de certidão no nome do arquivo ("teste-cndt-marcos.pdf") também é "certidão" para quem pede. */
+const SIGLAS_DE_CERTIDAO = new Set(["cnd", "cndt", "cnda"]);
+
 /** As palavras inteiras do arquivo: nome, categoria e o rótulo do negócio dono. */
 function palavrasDoArquivo(a: ArquivoEnviavel): Set<string> {
-  return new Set([...palavras(a.nome), ...palavras((a.categoria ?? "").replace(/_/g, " ")), ...palavras(a.negocio)]);
+  const tem = new Set([...palavras(a.nome), ...palavras((a.categoria ?? "").replace(/_/g, " ")), ...palavras(a.negocio)]);
+  if ([...tem].some((w) => SIGLAS_DE_CERTIDAO.has(w))) tem.add("certidao");
+  return tem;
+}
+
+/** Palavras de rótulo que não identificam negócio (marcadores de teste, siglas curtas). */
+const ROTULO_GENERICO = new Set(["teste", "testes"]);
+
+/**
+ * O negócio que o texto da pessoa cita pelo NOME, entre os negócios do mapa vigente: palavra inteira do rótulo (3+
+ * letras, sem dígito, sem vazias nem marcador de teste) no texto. Sem radical ("dias" do rótulo não casa o "dia" de
+ * "bom dia"). Um negócio: `um`; mais de um: `varios`; nenhum: o texto não cita negócio.
+ */
+export function negocioNomeadoNoTexto(
+  texto: string | undefined,
+  negocios: readonly { id: string; rotulo: string }[]
+): { tipo: "um"; id: string } | { tipo: "varios" } | { tipo: "nenhum" } {
+  const doTexto = new Set(normalizar(texto ?? "").split(" "));
+  const citados = negocios.filter((n) =>
+    normalizar(n.rotulo)
+      .split(" ")
+      .some((w) => w.length >= 3 && !/\d/.test(w) && !VAZIAS.has(w) && !ROTULO_GENERICO.has(w) && doTexto.has(w))
+  );
+  const ids = [...new Set(citados.map((n) => n.id))];
+  if (ids.length === 1) return { tipo: "um", id: ids[0]! };
+  return ids.length > 1 ? { tipo: "varios" } : { tipo: "nenhum" };
+}
+
+/** Verbo de envio no texto: é pedido NOVO, não resposta à pergunta em aberto. */
+const VERBO_DE_ENVIO = /\b(?:mand|envi|pass|baix|encaminh|compartilh)\w*/;
+/** O texto fala de documento (mesmo sem casar arquivo nenhum): é resposta, não assunto novo. */
+const FALA_DE_DOCUMENTO = /\b(?:documentos?|anexos?|arquivos?|pdf|certid\w*|cnd\w*|relatorios?|contratos?)\b/;
+
+/**
+ * A mensagem que responde à pergunta de envio em aberto ("qual arquivo primeiro?", fix round 2), casada com os
+ * arquivos que a pergunta LISTOU (nome, categoria e rótulo do negócio), pela mesma régua estrita da âncora.
+ *  - `enviar`: aponta UM arquivo listado (ou o contrato): o envio volta a ser oferecido e a âncora manda esse.
+ *  - `perguntar`: fala de documento mas não aponta um só; `candidatos` é a lista estreitada (ou a lista inteira).
+ *  - `fora`: pedido novo (tem verbo de envio) ou outro assunto: a pergunta em aberto cai.
+ */
+export function respostaAoEnvioEmAberto(
+  texto: string | undefined,
+  listados: readonly ArquivoEnviavel[],
+  rotulosDeNegocio: readonly string[]
+): { acao: "enviar" } | { acao: "perguntar"; candidatos: ArquivoEnviavel[] } | { acao: "fora" } {
+  const n = normalizar(texto ?? "");
+  if (VERBO_DE_ENVIO.test(n)) return { acao: "fora" };
+  const d = decidirEnvio({ texto, tipo: "anexo", refDoModelo: null, arquivos: listados, rotulosDeNegocio });
+  if (d.acao === "enviar") return { acao: "enviar" };
+  if (d.acao === "sem_lista") return { acao: "fora" };
+  if (d.pergunta === "varios") return { acao: "perguntar", candidatos: d.candidatos };
+  const falaDeDocumento = FALA_DE_DOCUMENTO.test(n) || SUBSTANTIVOS_DE_ANEXO.some((r) => r.test(n));
+  return falaDeDocumento ? { acao: "perguntar", candidatos: [...listados] } : { acao: "fora" };
 }
 
 export function decidirEnvio(p: {
@@ -187,7 +252,12 @@ export function decidirEnvio(p: {
 }): DecisaoDeEnvio {
   const texto = p.texto ?? "";
   const umPorVez = (candidatos: readonly ArquivoEnviavel[]): DecisaoDeEnvio => ({ acao: "perguntar", pergunta: "um_por_vez", candidatos: [...candidatos] });
-  if (pedeVariosOuExclui(texto)) return umPorVez(p.tipo === "anexo" ? p.arquivos : []);
+  if (pedeVariosOuExclui(texto)) {
+    // O contrato e outro documento, sem negação nem "tudo": pergunta qual dos dois (não é "um por vez" da pasta).
+    const n = normalizar(texto);
+    if (!NEGACAO.test(n) && !TUDO.test(n) && pedeOContratoDoNegocio(texto)) return { acao: "perguntar", pergunta: "contrato_ou_anexo", candidatos: [] };
+    return umPorVez(p.tipo === "anexo" ? p.arquivos : []);
+  }
   if (p.tipo === "contrato") {
     // Só o contrato: "já recebi o contrato, manda a matrícula" nomeia um anexo e não manda o contrato.
     const nomeiaAnexo = SUBSTANTIVOS_DE_ANEXO.some((r) => r.test(normalizar(texto)));

@@ -346,7 +346,7 @@ describe("Fix round 1 — I4: 'a matrícula e o laudo' pergunta qual primeiro, e
       .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
     const r2 = await buildGraph().compile().invoke({
       inbound: inbound("a matrícula"), identity: gerente, reply: null, halt: null, draft: null, bloqueios: [], policy: [],
-      referencias: r1.referencias, messages: r1.messages,
+      referencias: r1.referencias, messages: r1.messages, envioEmAberto: r1.envioEmAberto,
     } as never);
     expect(nomesDasTools(antes)).toContain("enviar_documento");
     expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-mat" }]);
@@ -364,6 +364,179 @@ describe("Fix round 1 — bloco um_por_vez", () => {
     expect(bloco).toMatch(/um arquivo por vez/i);
     expect(bloco).toMatch(/depois/);
     expect(bloco).toContain("matricula-98765-teste.pdf (negócio: Paula Reis)");
+    expect(bloco).not.toMatch(/arq-/);
+  });
+});
+
+// ─── Fix round 2 (re-review de 6c5b25d) ──────────────────────────────────────────────────────────────────
+
+type Estado = Awaited<ReturnType<typeof run>>;
+/** Turno seguinte na MESMA conversa: o checkpointer restaura o estado inteiro (aqui, o que importa dele). */
+const proximo = (text: string, anterior: Estado) => buildGraph().compile().invoke({
+  inbound: inbound(text), identity: gerente, reply: null, halt: null, draft: null, bloqueios: [], policy: [],
+  referencias: anterior.referencias, messages: anterior.messages, envioEmAberto: anterior.envioEmAberto,
+} as never);
+
+/** Turno 1: "manda a matrícula e o laudo" -> o motor pergunta qual primeiro, nada sai. */
+async function perguntaAberta(): Promise<Estado> {
+  llm
+    .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_documentos", args: { numero: 1 } }], usage: uso } as never)
+    .mockImplementationOnce((async () => ({
+      text: "", usage: uso,
+      toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(1, "matricula-98765-teste.pdf") } }],
+    })) as never)
+    .mockResolvedValueOnce({ text: "Qual você quer primeiro? Relatorio_certidoes, matrícula, cndt do Marcos, laudo...", toolCalls: [], usage: uso } as never);
+  const r1 = await run("manda a matrícula e o laudo");
+  expect(enviosAoCM()).toEqual([]);
+  expect(r1.envioEmAberto).toBeTruthy();
+  return r1;
+}
+
+describe("Fix round 2 — IMPORTANT 1: a resposta casa com os NOMES dos arquivos listados (sem laço)", () => {
+  it.each([
+    ["o relatório", "att-rel"],
+    ["a certidão do Marcos", "att-marcos"],
+    ["a cndt do marcos", "att-marcos"],
+    ["o laudo", "att-laudo"],
+    ["a matrícula", "att-mat"],
+  ])("resposta '%s' -> enviar_documento é oferecida e o CM recebe %s (o modelo erra o código)", async (resposta, id) => {
+    const r1 = await perguntaAberta();
+    const antes = llm.mock.calls.length;
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
+    const r2 = await proximo(resposta, r1);
+    expect(nomesDasTools(antes)).toContain("enviar_documento");
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: id }]);
+    expect(r2.envioEmAberto).toBeNull();
+  });
+
+  it("resposta ambígua ('a cndt') -> pergunta de novo SÓ com os dois cndt, sem chamar modelo nem CM", async () => {
+    const r1 = await perguntaAberta();
+    const antes = llm.mock.calls.length;
+    const r2 = await proximo("a cndt", r1);
+    expect(llm.mock.calls.length).toBe(antes);
+    expect(enviosAoCM()).toEqual([]);
+    expect(r2.reply).toMatch(/teste-cndt-marcos/);
+    expect(r2.reply).toMatch(/TESTE-cndt-sem-cpf/);
+    expect(r2.reply).not.toMatch(/matricula-98765|LAUDO|arq-/);
+  });
+
+  it("laço limitado: 2 respostas seguidas que não casam -> na 2ª para e pede o nome exato; a 3ª já não é tratada como resposta", async () => {
+    const r1 = await perguntaAberta();
+    const antes = llm.mock.calls.length;
+    const r2 = await proximo("a escritura", r1);
+    expect(llm.mock.calls.length).toBe(antes);
+    expect(r2.reply).toMatch(/Não encontrei/);
+    expect(r2.reply).toMatch(/matricula-98765-teste\.pdf/);
+    expect(r2.envioEmAberto).toBeTruthy();
+
+    const r3 = await proximo("a procuração", r2);
+    expect(llm.mock.calls.length).toBe(antes);
+    expect(r3.reply).toMatch(/nome exato/);
+    expect(r3.envioEmAberto).toBeNull();
+
+    llm.mockResolvedValue({ text: "Não tenho esse arquivo.", toolCalls: [], usage: uso } as never);
+    const r4 = await proximo("a escritura", r3);
+    expect(llm.mock.calls.length).toBe(antes + 1);
+    expect(r4.reply).not.toMatch(/nome exato/);
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  it("pedido novo com verbo de envio derruba a pergunta em aberto (segue o caminho normal)", async () => {
+    const r1 = await perguntaAberta();
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
+    const r2 = await proximo("manda o contrato do item 1", r1);
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "contrato" }]);
+    expect(r2.envioEmAberto).toBeNull();
+  });
+});
+
+describe("Fix round 2 — IMPORTANT 2: o negócio citado pelo nome vence o numero do modelo", () => {
+  const umaChamada = (args: Record<string, unknown>) => llm
+    .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args }], usage: uso } as never)
+    .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
+
+  it("'manda o contrato do Bruno' com numero 1 (Paula) -> o CM recebe o contrato do Bruno; warn sem id/nome", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    umaChamada({ numero: 1, tipo: "contrato" });
+    await run("manda o contrato do Bruno");
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-2", tipo: "contrato" }]);
+    const linhas = warn.mock.calls.map((c) => c.join(" ")).filter((l) => l.includes("ancora_corrigiu_negocio"));
+    expect(linhas).toHaveLength(1);
+    expect(linhas[0]).not.toMatch(/negocio-id|org1|Bruno|Paula|arq-|https?:/);
+    warn.mockRestore();
+  });
+
+  it("anexo -> contrato: 'manda o contrato do Bruno' com tipo anexo e código de arquivo da Paula -> contrato do Bruno", async () => {
+    roteiro((i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "TESTE-cndt-sem-cpf.pdf") }));
+    await run("manda o contrato do Bruno");
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-2", tipo: "contrato" }]);
+  });
+
+  it("certidões também: 'manda as certidões do Bruno' com numero 1 -> negócio do Bruno", async () => {
+    umaChamada({ numero: 1, tipo: "certidoes_zip" });
+    await run("manda as certidões do Bruno");
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-2", tipo: "certidoes_zip" }]);
+  });
+
+  it("COMPORTAMENTO MANTIDO: 'manda o contrato' sem nome de negócio, 3 negócios, numero 2 -> vale o numero do modelo", async () => {
+    umaChamada({ numero: 2, tipo: "contrato" });
+    await run("manda o contrato");
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-2", tipo: "contrato" }]);
+  });
+
+  it("dois negócios citados ('da Paula e do Bruno') -> pergunta qual negócio, nada sai", async () => {
+    umaChamada({ numero: 1, tipo: "contrato" });
+    await run("manda o contrato da Paula e do Bruno");
+    expect(enviosAoCM()).toEqual([]);
+  });
+});
+
+describe("Fix round 2 — minor (a): um envio por turno para TODOS os tipos", () => {
+  it("contrato + certidões na mesma volta -> pergunta, nada sai", async () => {
+    llm
+      .mockResolvedValueOnce({
+        text: "", usage: uso,
+        toolCalls: [
+          { name: "enviar_documento", args: { numero: 1, tipo: "contrato" } },
+          { name: "enviar_documento", args: { numero: 1, tipo: "certidoes_zip" } },
+        ],
+      } as never)
+      .mockResolvedValue({ text: "Qual primeiro?", toolCalls: [], usage: uso } as never);
+    await run("manda o contrato do item 1 e as certidões");
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  it("dois tipos diferentes mesmo com texto que pede um só -> pergunta, nada sai", async () => {
+    llm
+      .mockResolvedValueOnce({
+        text: "", usage: uso,
+        toolCalls: [
+          { name: "enviar_documento", args: { numero: 1, tipo: "contrato" } },
+          { name: "enviar_documento", args: { numero: 1, tipo: "certidoes_link" } },
+        ],
+      } as never)
+      .mockResolvedValue({ text: "Qual primeiro?", toolCalls: [], usage: uso } as never);
+    await run("manda o contrato do item 1");
+    expect(enviosAoCM()).toEqual([]);
+  });
+});
+
+describe("Fix round 2 — minor (b): bloco contrato_ou_anexo", () => {
+  it("não fala em 'um por vez'; pergunta qual dos documentos citados enviar agora", () => {
+    const bloco = fenceToolResults([{ tool: "enviar_documento", items: null, truncated: false, motivo: "documento_pergunta", pergunta: "contrato_ou_anexo", documentos: [] }]);
+    expect(bloco).toMatch(/Nada foi enviado/);
+    expect(bloco).not.toMatch(/um (arquivo )?por vez/i);
+    expect(bloco).toMatch(/contrato/);
+  });
+  it("qual_negocio: lista os negócios, sem código", () => {
+    const bloco = fenceToolResults([{ tool: "enviar_documento", items: null, truncated: false, motivo: "documento_pergunta", pergunta: "qual_negocio",
+      documentos: [{ nome: "Paula Reis", ref: "" }, { nome: "TESTE r8 Bruno Alves / Carla Dias", ref: "" }] }]);
+    expect(bloco).toMatch(/negócio/);
+    expect(bloco).toContain("- Paula Reis");
     expect(bloco).not.toMatch(/arq-/);
   });
 });
