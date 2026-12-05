@@ -540,3 +540,61 @@ describe("Fix round 2 — minor (b): bloco contrato_ou_anexo", () => {
     expect(bloco).not.toMatch(/arq-/);
   });
 });
+
+// ─── Fix round 3 (re-review de cab3ee5) ──────────────────────────────────────────────────────────────────
+
+describe("Fix round 3 — a resposta à pergunta em aberto só envia um dos arquivos LISTADOS", () => {
+  const CERTO: Record<string, string | null> = {
+    "a certidão do Marcos": "att-marcos",
+    "o relatório": "att-rel",
+    "a cndt do marcos": "att-marcos",
+    "o contrato": null,
+  };
+  const casos = Object.keys(CERTO).flatMap((resposta) =>
+    (["certidoes_zip", "certidoes_relatorio", "certidoes_link", "contrato"] as const).map((tipo) => [resposta, tipo] as const)
+  );
+
+  it.each(casos)("resposta '%s', o modelo chama tipo=%s numero=1 -> o CM recebe o arquivo certo ou nada, nunca ZIP/contrato", async (resposta, tipo) => {
+    const r1 = await perguntaAberta();
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
+    await proximo(resposta, r1);
+    const certo = CERTO[resposta];
+    const envios = enviosAoCM();
+    for (const e of envios) expect((e as { tipo: string }).tipo).toBe("anexo");
+    if (certo === null) expect(envios).toEqual([]);
+    else expect([[], [{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: certo }]]).toContainEqual(envios);
+  });
+
+  it("resposta 'a certidão do Marcos' + tipo=certidoes_zip -> o CM recebe EXATAMENTE teste-cndt-marcos (convertido), e o aviso registra a troca", async () => {
+    const r1 = await perguntaAberta();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "certidoes_zip" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
+    const r2 = await proximo("a certidão do Marcos", r1);
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-marcos" }]);
+    expect(r2.envioEmAberto).toBeNull();
+    expect(warn.mock.calls.map((c) => c.join(" ")).join("\n")).toMatch(/ancora_corrigiu_tipo.*certidoes_zip.*anexo/);
+    warn.mockRestore();
+  });
+
+  it("no turno de resposta, a tool oferecida diz que só o tipo anexo vale", async () => {
+    const r1 = await perguntaAberta();
+    const antes = llm.mock.calls.length;
+    llm.mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
+    await proximo("o relatório", r1);
+    const tools = (llm.mock.calls[antes]?.[0].tools ?? []) as unknown as { name: string; description: string; parameters: { properties: { tipo: { enum: string[] } } } }[];
+    const envio = tools.find((t) => t.name === "enviar_documento");
+    expect(envio?.parameters.properties.tipo.enum).toEqual(["anexo"]);
+    expect(envio?.description).toMatch(/só o tipo anexo/i);
+  });
+
+  it("fora do turno de resposta, a tool segue com todos os tipos", async () => {
+    llm.mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
+    await run("manda o contrato do item 1");
+    const tools = (llm.mock.calls[0]?.[0].tools ?? []) as unknown as { name: string; parameters: { properties: { tipo: { enum: string[] } } } }[];
+    expect(tools.find((t) => t.name === "enviar_documento")?.parameters.properties.tipo.enum).toEqual(["contrato", "certidoes_zip", "certidoes_relatorio", "certidoes_link", "anexo"]);
+  });
+});

@@ -971,6 +971,23 @@ const EXTENDED_READS: Array<{nome:string;verb:ScopeQueryVerb;pattern:RegExp;desc
  {nome:"listar_documentos",verb:"document.list",pattern:DOCUMENTO_NA_FRASE,soUsuario:true,description:DOCUMENTOS_DESCRICAO,required:["numero"],props:{de:{type:"string",enum:["negocio","proposta"],description:"De onde é o número: da lista de negócios (padrão) ou da lista de propostas. Opcional."}}}, {nome:"status_cobranca",verb:"charge.status",pattern:COBRANCA_NA_FRASE,soUsuario:true,description:COBRANCA_DESCRICAO,required:["numero"]},
  {nome:"enviar_documento",verb:"document.send",pattern:ENVIO_NA_FRASE,soUsuario:true,description:ENVIO_DESCRICAO,required:["numero","tipo"],props:{tipo:{type:"string",enum:[...TIPOS_DE_ENVIO],description:"O que enviar: contrato, certidoes_zip, certidoes_relatorio, certidoes_link ou anexo."},documento_ref:{type:"string",description:"Só para tipo anexo: o código [envio: arq-xxxx] da linha do arquivo no resultado de listar_documentos, copiado exatamente (ex.: arq-kpqz). Nunca a posição na lista nem um número que a pessoa disse."}}},
 ];
+/**
+ * A `enviar_documento` do turno que RESPONDE à pergunta de envio em aberto (fix round 3): só o tipo `anexo`, entre os
+ * arquivos listados. Reforço de prompt, não a garantia (quem garante é `decidirRespostaAoEnvio`, no despachante).
+ */
+export function envioSoDeAnexo(def: LlmTool): LlmTool {
+  if (def.name !== "enviar_documento") return def;
+  const parametros = def.parameters as { properties?: Record<string, Record<string, unknown>> };
+  const tipo = parametros.properties?.tipo ?? {};
+  return {
+    ...def,
+    description: `${def.description} AGORA a pessoa está respondendo qual dos arquivos listados quer: só o tipo anexo é permitido, com o código da linha do arquivo que ela escolheu.`,
+    parameters: {
+      ...def.parameters,
+      properties: { ...parametros.properties, tipo: { ...tipo, enum: ["anexo"], description: "Só anexo neste turno." } },
+    },
+  };
+}
 /** Leituras que CONSOMEM o número da lista (não produzem lista nova, sem `mais` nem `estado`). */
 const CONSOME_NUMERO: ReadonlySet<string> = new Set(["certidao.status", "document.list", "charge.status", "document.send"]);
 export const TOOLS_EXTENDIDAS: ToolDef[] = EXTENDED_READS.map((e,index)=>({nome:e.nome,tipo:"leitura",capability:e.capability??(e.verb as Capability),verb:e.verb,risco:"nenhum",confirmacao:false,...(e.soUsuario?{soUsuario:true}:{}),...(e.verb!=="metrics.get"&&e.verb!=="template.decisions"&&!CONSOME_NUMERO.has(e.verb)?{refs:{produz:(e.verb.startsWith("property.")?"imovel":e.verb.startsWith("activity.")?"atividade":e.verb.startsWith("notification.")?"notificacao":"contrato") as TipoDeReferencia}}:{}),prioridade:40+index,combina:(text)=>process.env.MAX_EXTENDED_QUERIES==="true"&&e.pattern.test(text),def:{name:e.nome,description:e.description,parameters:{type:"object",properties:{...(CONSOME_NUMERO.has(e.verb)?{}:{mais:{type:"boolean",description:"Continua a última página desta lista; o servidor controla o cursor. Use quando a pessoa pedir mais resultados."},estado:{type:"string"}}),...(e.props??{}),numero:{type:"integer",minimum:1,description:"Número exibido na lista anterior, nunca um ID interno."}},required:e.required??[],additionalProperties:false}}}));

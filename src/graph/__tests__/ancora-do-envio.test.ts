@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { decidirEnvio, negocioNomeadoNoTexto, palavrasDoPedido, pedeOContratoDoNegocio, respostaAoEnvioEmAberto, type ArquivoEnviavel } from "../ancora-do-envio";
+import { decidirEnvio, decidirRespostaAoEnvio, negocioNomeadoNoTexto, palavrasDoPedido, pedeOContratoDoNegocio, respostaAoEnvioEmAberto, type ArquivoEnviavel } from "../ancora-do-envio";
 
 /**
  * Rodada 4 do aceite em staging (05/12/2026, `docs/superpowers/evidence/2026-12-document-send-staging.md`): o modelo
@@ -337,5 +337,47 @@ describe("Fix round 2 — minors", () => {
     ["manda o contrato e as certidões", "certidoes_zip"],
   ] as const)("%s (%s) -> pergunta, nada sai", (texto, tipo) => {
     expect(decidir(texto, tipo).acao).toBe("perguntar");
+  });
+});
+
+// ─── Fix round 3 (re-review de cab3ee5) ──────────────────────────────────────────────────────────────────
+
+describe("Fix round 3 — turno que RESPONDE à pergunta de envio: só os arquivos listados", () => {
+  const graficos = pastaDemo.map((x) => (x.ref === "arq-zqxf" ? { ...x, categoria: null } : x));
+  const responder = (texto: string, tipoDoModelo: Parameters<typeof decidirRespostaAoEnvio>[0]["tipoDoModelo"]) =>
+    decidirRespostaAoEnvio({ texto, tipoDoModelo, listados: graficos, rotulosDeNegocio: negocios });
+  const TIPOS_DO_MODELO = ["certidoes_zip", "certidoes_relatorio", "certidoes_link", "contrato", "anexo"] as const;
+
+  it.each(TIPOS_DO_MODELO)("tipo %s do modelo, resposta que aponta UM listado -> vira o anexo listado", (tipo) => {
+    expect(responder("a certidão do Marcos", tipo)).toMatchObject({ acao: "enviar", tipo: "anexo", ref: "arq-zqxf" });
+    expect(responder("a cndt do marcos", tipo)).toMatchObject({ acao: "enviar", tipo: "anexo", ref: "arq-zqxf" });
+    expect(responder("o relatório", tipo)).toMatchObject({ acao: "enviar", tipo: "anexo", ref: "arq-rela" });
+  });
+
+  it.each(TIPOS_DO_MODELO)("tipo %s do modelo, resposta 'o contrato' -> pergunta com os listados (o contrato NUNCA sai de uma resposta)", (tipo) => {
+    const r = responder("o contrato", tipo);
+    expect(r.acao).toBe("perguntar");
+    if (r.acao === "perguntar") expect(r.candidatos.map((c) => c.ref)).toEqual(graficos.map((c) => c.ref));
+  });
+
+  it.each(["o zip", "a pasta", "todas as certidões", "o relatório da pasta"])(
+    "'%s' (pede a pasta por palavra inteira e não nomeia listado) com tipo de certidões -> segue o tipo do modelo",
+    (texto) => {
+      expect(responder(texto, "certidoes_zip")).toEqual({ acao: "enviar", tipo: "certidoes_zip", corrigiuOModelo: false });
+    }
+  );
+
+  it("'o relatório da pasta' com tipo contrato -> pergunta (pasta não libera o contrato)", () => {
+    expect(responder("o relatório da pasta", "contrato").acao).toBe("perguntar");
+  });
+
+  it("'a certidão' (ambígua entre listados) com tipo certidoes_zip -> pergunta com os candidatos, nunca o ZIP", () => {
+    const r = responder("a certidão", "certidoes_zip");
+    expect(r.acao).toBe("perguntar");
+    if (r.acao === "perguntar") expect(r.candidatos.length).toBeGreaterThan(1);
+  });
+
+  it("resposta 'o contrato' à pergunta em aberto -> pergunta de novo, sem oferecer o envio ao modelo", () => {
+    expect(respostaAoEnvioEmAberto("o contrato", graficos, negocios).acao).toBe("perguntar");
   });
 });

@@ -104,6 +104,7 @@ import {
   MINHAS_PENDENCIAS,
   leiturasDeSegundaVolta,
   envioDeAnexoDaVolta,
+  envioSoDeAnexo,
   type PendingAction,
 } from "./tools";
 import { respostaDePendencias } from "./resumo-pendencias";
@@ -2258,7 +2259,11 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
   const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null, ...(envioAberto?.resposta === "fora" ? { envioEmAberto: null } : {}) }
     : clarification?.options.length ? { queryOptions: { subjectKey: stageSubject, createdAt: Date.now(),
         options: clarification.options, offset: 0, numbered: false } } : {};
-  const defs = [...oferta.entradas.map((e) => e.def), ...googleDefs, ...daSegundaVolta.map((e) => e.def)];
+  // Turno que responde à pergunta de envio em aberto: a tool de envio diz que só o anexo listado vale (fix round 3).
+  const respondendoAoEnvio = state.envioEmAberto !== null && state.envioEmAberto !== undefined &&
+    (state.toolRounds > 0 || envioAberto?.resposta === "enviar");
+  const defs = [...oferta.entradas.map((e) => e.def), ...googleDefs, ...daSegundaVolta.map((e) => e.def)]
+    .map((d) => (respondendoAoEnvio ? envioSoDeAnexo(d) : d));
   const tools = defs.length > 0 ? defs : undefined;
 
   /**

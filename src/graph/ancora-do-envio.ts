@@ -228,11 +228,42 @@ export function respostaAoEnvioEmAberto(
   const n = normalizar(texto ?? "");
   if (VERBO_DE_ENVIO.test(n)) return { acao: "fora" };
   const d = decidirEnvio({ texto, tipo: "anexo", refDoModelo: null, arquivos: listados, rotulosDeNegocio });
+  // "o contrato" responde à pergunta mas não é um dos listados (fix round 3): pergunta de novo, sem modelo.
+  if (d.acao === "enviar" && d.tipo === "contrato") return { acao: "perguntar", candidatos: [...listados] };
   if (d.acao === "enviar") return { acao: "enviar" };
   if (d.acao === "sem_lista") return { acao: "fora" };
   if (d.pergunta === "varios") return { acao: "perguntar", candidatos: d.candidatos };
   const falaDeDocumento = FALA_DE_DOCUMENTO.test(n) || SUBSTANTIVOS_DE_ANEXO.some((r) => r.test(n));
   return falaDeDocumento ? { acao: "perguntar", candidatos: [...listados] } : { acao: "fora" };
+}
+
+/** A pasta inteira de certidões pedida por palavra inteira: "o zip", "a pasta", "todas as certidões", "relatório da pasta". */
+const PEDE_A_PASTA = /\b(?:zip|pasta)\b|\btodas as certidoes\b/;
+
+/**
+ * O `enviar_documento` de um turno que RESPONDE à pergunta de envio em aberto (fix round 3). A resposta escolhe entre os
+ * arquivos LISTADOS, qualquer que seja o `tipo` do modelo: "a certidão do Marcos" com `certidoes_zip` mandava o ZIP
+ * inteiro (a palavra "certidão" passava pela régua das certidões).
+ *  - aponta UM listado: vira o anexo desse arquivo (`tipo: "anexo"`);
+ *  - tipo de certidões e a resposta pede a pasta por palavra inteira (`PEDE_A_PASTA`) sem nomear um listado: segue o
+ *    tipo do modelo;
+ *  - o resto pergunta (o contrato nunca sai de uma resposta; na dúvida, pergunta), com os listados como candidatos.
+ */
+export function decidirRespostaAoEnvio(p: {
+  texto: string | undefined;
+  tipoDoModelo: TipoDeEnvio;
+  listados: readonly ArquivoEnviavel[];
+  rotulosDeNegocio?: readonly string[];
+  /** O `documento_ref` do modelo, só para registrar se o motor o corrigiu. */
+  refDoModelo?: unknown;
+}): DecisaoDeEnvio {
+  const refDoModelo = p.tipoDoModelo === "anexo" ? p.refDoModelo ?? null : null;
+  const comoAnexo = decidirEnvio({ texto: p.texto, tipo: "anexo", refDoModelo, arquivos: p.listados, rotulosDeNegocio: p.rotulosDeNegocio });
+  if (comoAnexo.acao === "enviar" && comoAnexo.tipo === "anexo") return comoAnexo;
+  const ehCertidoes = p.tipoDoModelo !== "anexo" && p.tipoDoModelo !== "contrato";
+  if (ehCertidoes && PEDE_A_PASTA.test(normalizar(p.texto ?? ""))) return { acao: "enviar", tipo: p.tipoDoModelo, corrigiuOModelo: false };
+  if (comoAnexo.acao === "perguntar" && comoAnexo.candidatos.length > 0) return comoAnexo;
+  return { acao: "perguntar", pergunta: "nenhum", candidatos: [...p.listados] };
 }
 
 export function decidirEnvio(p: {

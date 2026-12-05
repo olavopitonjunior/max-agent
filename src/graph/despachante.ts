@@ -24,7 +24,7 @@ import {
   type PendingAction,
 } from "./tools";
 import { ITENS_POR_LISTA, REFERENCIA_TTL_MS, resolverReferencia, numerarLista, acrescentarReferencias, documentosEnviaveis, resolverDocumento, arquivosEnviaveis, rotulosDeNegocio, negociosDoMapa, type MapaDeReferencias } from "./referencias";
-import { decidirEnvio, negocioNomeadoNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
+import { decidirEnvio, decidirRespostaAoEnvio, negocioNomeadoNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
 import type { StageClarification } from "./query-options";
 import { projetarParaOModelo } from "./preferencias";
 import { projetarNotificacao } from "./notificacao-projecao";
@@ -261,9 +261,18 @@ export async function despacharLeituras(params: {
   const avisarTroca = (de: string | null, para: string) => {
     if (de !== para) console.warn("[despachante] enviar_documento ancora_corrigiu_negocio", JSON.stringify({ modeloResolveu: de !== null }));
   };
+  // Turno que RESPONDE à pergunta de envio em aberto (fix round 3): a resposta escolhe entre os arquivos listados,
+  // qualquer que seja o `tipo` do modelo. ZIP, relatório, link de certidões e contrato só saem por pedido explícito.
+  const respondendo = (params.arquivosDoPedido?.length ?? 0) > 0;
   const decidirDaChamada = (c: LlmToolCall, agora: number): DecisaoDeEnvio | null => {
     const tipo = TIPOS_DE_ENVIO.find((t) => t === c.args.tipo);
     if (!tipo) return null;
+    if (respondendo) {
+      return decidirRespostaAoEnvio({
+        texto: params.texto, tipoDoModelo: tipo, listados: arquivosDaAncora(agora),
+        rotulosDeNegocio: rotulosDeNegocio(referencias), refDoModelo: c.args.documento_ref,
+      });
+    }
     return decidirEnvio({
       texto: params.texto,
       tipo,
@@ -445,7 +454,7 @@ export async function despacharLeituras(params: {
     // aponta não sai (vira pergunta, sem chamar o CM: o freio de envios/hora do CM só conta o que chega lá).
     let tipoDeEnvio: TipoDeEnvio | null = null;
     if (entrada.verb === "document.send") {
-      const tipoPedido = TIPOS_DE_ENVIO.find((t) => t === args.tipo) ?? null;
+      let tipoPedido = TIPOS_DE_ENVIO.find((t) => t === args.tipo) ?? null;
       if (perguntaDaVolta === undefined) {
         // UM anexo por turno (fix round 1, C1): dois `enviar_documento` de anexo na mesma volta, mesmo que apontem o
         // MESMO arquivo, viram a pergunta "qual primeiro". Nada sai.
@@ -458,6 +467,11 @@ export async function despacharLeituras(params: {
           : chamadas.filter(ehEnvio).map((c) => decidirDaChamada(c, agora)).find((d) => d?.acao === "perguntar") ?? null;
       }
       const decisaoDoTexto = tipoPedido ? decidirDaChamada(chamada, agora) : null;
+      if (respondendo && tipoPedido && tipoPedido !== "anexo" && decisaoDoTexto?.acao === "enviar" && decisaoDoTexto.tipo === "anexo") {
+        // A resposta apontou um arquivo listado: sai ESSE arquivo, nunca o ZIP/contrato do negócio que o modelo pediu.
+        console.warn("[despachante] enviar_documento ancora_corrigiu_tipo", JSON.stringify({ de: tipoPedido, para: "anexo" }));
+        tipoPedido = "anexo";
+      }
       const pessoaCitou = negocioDoTextoPeloNome(agora);
       // Vale para o contrato e as certidões (o anexo já casa o negócio pelas palavras do rótulo, na âncora).
       const ehDoNegocio = tipoPedido !== null && (tipoPedido !== "anexo" || (decisaoDoTexto?.acao === "enviar" && decisaoDoTexto.tipo === "contrato"));
