@@ -1,5 +1,6 @@
 import { randomInt } from "node:crypto";
 import type { TipoDeReferencia } from "./tools";
+import type { ArquivoEnviavel } from "./ancora-do-envio";
 
 /**
  * G2 — referências numeradas, não IDs.
@@ -44,6 +45,8 @@ export interface ItemReferenciado {
   ref?: string;
   /** Só no `documento`: o id do negócio dono do arquivo (o CM exige o par negócio + arquivo). Nunca vai ao prompt. */
   pai?: string;
+  /** Só no `documento`, quando o CM a manda: a categoria da pasta ("rg", "matricula"). A âncora do envio a lê. */
+  categoria?: string;
 }
 
 export interface MapaDeReferencias {
@@ -165,7 +168,7 @@ export const DOCUMENTOS_COM_CODIGO = 30;
  */
 export function acrescentarReferencias(params: {
   anterior: MapaDeReferencias | null;
-  itens: readonly { id: unknown; rotulo: string }[];
+  itens: readonly { id: unknown; rotulo: string; categoria?: string | null }[];
   /** O id do negócio dono dos arquivos. */
   pai: string;
   turno: string;
@@ -188,7 +191,8 @@ export function acrescentarReferencias(params: {
     const ref = novaRef(usadas);
     usadas.add(ref);
     refs.set(it.id, ref);
-    novos.push({ n: proximo++, tipo: "documento", id: it.id, rotulo: it.rotulo.trim().slice(0, 80) || "Documento", ref, pai: params.pai });
+    const categoria = typeof it.categoria === "string" && it.categoria.trim() ? it.categoria.trim().slice(0, 40) : null;
+    novos.push({ n: proximo++, tipo: "documento", id: it.id, rotulo: it.rotulo.trim().slice(0, 80) || "Documento", ref, pai: params.pai, ...(categoria ? { categoria } : {}) });
   }
   return { mapa: { ...base, itens: [...base.itens, ...novos] }, refs };
 }
@@ -208,6 +212,29 @@ export function documentosEnviaveis(
   // Com o negócio citado (o `numero` que resolveu), só os arquivos DELE; se ele não tem anexo no mapa, todos.
   const doNegocio = negocioId ? todos.filter((d) => d.pai === negocioId) : [];
   return (doNegocio.length > 0 ? doNegocio : todos).map(({ nome, ref, negocio }) => ({ nome, ref, negocio }));
+}
+
+/**
+ * Os anexos do mapa vigente como a âncora do envio os lê (`ancora-do-envio.ts`): código, nome, categoria, negócio dono
+ * e o rótulo dele. Mapa vencido ou sem lista: nenhum. Nunca vai ao prompt (tem o id do negócio).
+ */
+export function arquivosEnviaveis(mapa: MapaDeReferencias | null | undefined, agora: number): ArquivoEnviavel[] {
+  if (!mapa || agora - mapa.criadoEm > REFERENCIA_TTL_MS) return [];
+  const rotuloDoNegocio = new Map(mapa.itens.filter((i) => i.tipo === "negocio").map((i) => [i.id, i.rotulo]));
+  return mapa.itens
+    .filter((i) => i.tipo === "documento" && i.ref && i.pai)
+    .map((i) => ({ ref: i.ref!, nome: i.rotulo, categoria: i.categoria ?? null, pai: i.pai!, negocio: rotuloDoNegocio.get(i.pai!) ?? "" }));
+}
+
+/** Os negócios do mapa vigente (id e rótulo), para achar o negócio que a pessoa cita pelo nome. Vencido: nenhum. */
+export function negociosDoMapa(mapa: MapaDeReferencias | null | undefined, agora: number): { id: string; rotulo: string }[] {
+  if (!mapa || agora - mapa.criadoEm > REFERENCIA_TTL_MS) return [];
+  return mapa.itens.filter((i) => i.tipo === "negocio").map((i) => ({ id: i.id, rotulo: i.rotulo }));
+}
+
+/** Os rótulos dos negócios do mapa vigente (as palavras deles apontam o negócio, não o arquivo). */
+export function rotulosDeNegocio(mapa: MapaDeReferencias | null | undefined): string[] {
+  return (mapa?.itens ?? []).filter((i) => i.tipo === "negocio").map((i) => i.rotulo);
 }
 
 /**
