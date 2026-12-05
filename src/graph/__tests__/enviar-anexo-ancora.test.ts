@@ -1326,6 +1326,26 @@ describe("Round 7 fix 2 (grafo) — 'nao_oferecida' fica abaixo de todo resultad
     expect(r.reply).toBe(ENVIO_NAO_FEITO);
   });
 
+  it("Round 7 fix 3: só chamada não oferecida e o modelo AFIRMA o envio -> ENVIO_NAO_FEITO (a afirmação falsa nunca sai)", async () => {
+    comPasta5();
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Pronto, matrícula enviada ✅", toolCalls: [], usage: uso } as never);
+    const r = await run5("preciso da matrícula");
+    expect(desfechos(r)).toEqual(["nao_oferecida"]);
+    expect(enviosAoCM()).toEqual([]);
+    expect(r.reply).toBe(ENVIO_NAO_FEITO);
+  });
+
+  it("Round 7 fix 3: só chamada não oferecida e 'aqui está o status' -> o texto fica", async () => {
+    comPasta5();
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Aqui está o status: o negócio da Paula está em Documentação.", toolCalls: [], usage: uso } as never);
+    const r = await run5("qual o status do negócio da Paula?");
+    expect(r.reply).toBe("Aqui está o status: o negócio da Paula está em Documentação.");
+  });
+
   it("(F) listar_documentos e depois chamada não oferecida com texto -> o texto do modelo fica", async () => {
     comPasta5();
     llm

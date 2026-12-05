@@ -12,6 +12,8 @@ import {
   linhasDeOpcoes,
   respostaDoEnvioDoTurno,
   reservaSemTextoDoModelo,
+  afirmaEnvio,
+  AFIRMACOES_DE_ENVIO,
   perguntaDoEnvioParaAPessoa,
   temInstrucaoInterna,
 } from "../resposta-do-envio";
@@ -120,6 +122,33 @@ describe("Round 7 fix — a resposta do turno de envio sai SEMPRE do servidor, p
       .toBe("Você citou o contrato e outro documento. Qual deles você quer receber agora?");
     expect(respostaDoEnvioDoTurno({ resultados: [envio({}), nao], trilha: [log("falha_na_consulta"), log("nao_oferecida")] })).toBe(ENVIO_FALHOU);
     expect(respostaDoEnvioDoTurno({ resultados: [envio({}), nao], trilha: [log("capability_negada"), log("nao_oferecida")] })).toBe(ENVIO_NAO_AUTORIZADO);
+  });
+
+  it("Round 7 fix 3: texto com afirmação de envio num turno só de não oferecidas -> ENVIO_NAO_FEITO", () => {
+    const nao = envio({ naoOferecida: true });
+    for (const t of [
+      "Pronto, matrícula enviada ✅", "Te enviei o laudo.", "ENVIEI agora", "O contrato foi enviado.", "Mandei o PDF.",
+      "Documento mandado.", "Anexei a certidão.", "Arquivo anexado.", "Enviamos o relatório.", "Já foi!", "Está a caminho.",
+      "Feito ✅", "Pronto, já te mandei", "Aqui está a matrícula:", "Aqui estão os documentos", "Segue o link do contrato",
+      "Segue em anexo o arquivo teste-cndt-marcos.pdf", "Aqui está: matricula-98765.pdf", "Segue https://x.y/z",
+    ]) {
+      expect(afirmaEnvio(t), t).toBe(true);
+      expect(reservaSemTextoDoModelo([nao], t), t).toBe(ENVIO_NAO_FEITO);
+    }
+  });
+
+  it("Round 7 fix 3: frase comum sem afirmação de envio fica (infinitivo, status, 'aqui está' sem documento)", () => {
+    const nao = envio({ naoOferecida: true });
+    for (const t of [
+      "Posso te enviar o documento se você pedir", "A matrícula está no negócio 2", "Aqui está o status do negócio da Paula: Documentação.",
+      "Segue abaixo o resumo da carteira de hoje com os negócios", "Quer que eu mande o contrato?", "O negócio está pronto para assinatura.",
+    ]) {
+      expect(afirmaEnvio(t), t).toBe(false);
+      expect(reservaSemTextoDoModelo([nao], t), t).toBeNull();
+    }
+    // A afirmação só troca o texto num turno de chamada não oferecida.
+    expect(reservaSemTextoDoModelo([{ tool: "listar_documentos", items: [], truncated: false }], "Pronto, enviada ✅")).toBeNull();
+    expect(AFIRMACOES_DE_ENVIO.length).toBeGreaterThan(0);
   });
 
   it("Round 7 fix 2: ENVIO_NAO_FEITO só como reserva para turno de chamadas não oferecidas com texto do modelo VAZIO", () => {

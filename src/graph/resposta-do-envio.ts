@@ -184,10 +184,40 @@ export function respostaDoEnvioDoTurno(p: {
 }
 
 /**
+ * Round 7 fix 3: afirmações de envio feito, sobre o texto sem acento e em minúsculas. Palavra inteira: o infinitivo
+ * ("enviar", "mandar") e o pedido ("mande") NÃO afirmam nada. "aqui está"/"segue" ficam de fora desta lista: só
+ * afirmam envio perto de um documento (`APRESENTA_DOCUMENTO`), senão "aqui está o status" seria trocado.
+ */
+export const AFIRMACOES_DE_ENVIO: readonly RegExp[] = [
+  /\b(?:enviei|enviad[oa]s?|enviamos|mandei|mandad[oa]s?|anexei|anexad[oa]s?)\b/,
+  /✅/,
+  /\bpronto,\s*(?:\S+\s+){0,4}?(?:envi|mand)\w*/,
+  /\bja foi\b/,
+  /\besta a caminho\b/,
+];
+/** "aqui está"/"segue" seguidos, em até 4 palavras, de um documento, um nome de arquivo ou um link. */
+const APRESENTA_DOCUMENTO = /\b(?:aqui estao?|seguem?)\b/g;
+const PALAVRAS_DE_DOCUMENTO = /^(?:arquivos?|documentos?|pdfs?|matriculas?|contratos?|laudos?|relatorios?|zip|links?|certid(?:ao|oes))$/;
+const FORMA_DE_ARQUIVO = /^(?:https?:\/\/\S+|\S+\.(?:pdf|docx?|xlsx?|zip|jpe?g|png|txt|csv))$/;
+
+/** Round 7 fix 3: o texto afirma que um documento foi enviado? (ver `AFIRMACOES_DE_ENVIO`). */
+export function afirmaEnvio(texto: string): boolean {
+  const t = semAcento(texto);
+  if (AFIRMACOES_DE_ENVIO.some((re) => re.test(t))) return true;
+  for (const m of t.matchAll(APRESENTA_DOCUMENTO)) {
+    const depois = t.slice((m.index ?? 0) + m[0].length).split(/\s+/).filter(Boolean).slice(0, 4);
+    const palavras = depois.map((p) => p.replace(/^[^\w]+|[^\w/]+$/g, ""));
+    if (palavras.some((p) => PALAVRAS_DE_DOCUMENTO.test(p) || FORMA_DE_ARQUIVO.test(p))) return true;
+  }
+  return false;
+}
+
+/**
  * Round 7 fix 2: turno cujas chamadas de `enviar_documento` foram TODAS não oferecidas e em que o modelo não escreveu
  * nada: a reserva `ENVIO_NAO_FEITO` (nunca resposta vazia). Com texto do modelo, `null`: o texto fica, nunca é trocado.
+ * Round 7 fix 3: exceto quando o texto AFIRMA um envio (`afirmaEnvio`): nada saiu, então vale a reserva no lugar dele.
  */
 export function reservaSemTextoDoModelo(resultados: readonly ResultadoDoTurno[], textoDoModelo: string): string | null {
-  if (textoDoModelo.trim()) return null;
-  return resultados.some((x) => x.tool === "enviar_documento" && x.naoOferecida === true) ? ENVIO_NAO_FEITO : null;
+  if (!resultados.some((x) => x.tool === "enviar_documento" && x.naoOferecida === true)) return null;
+  return !textoDoModelo.trim() || afirmaEnvio(textoDoModelo) ? ENVIO_NAO_FEITO : null;
 }
