@@ -974,7 +974,7 @@ describe("chamadas à Graph API", () => {
 
   it("meta sendDocument faz upload e depois envia a mensagem document com o id", async () => {
     vi.stubEnv("CONTRACTMAKER_API_URL", "https://imobpro.ia.br");
-    const link = "https://imobpro.ia.br/api/public/max-documento/abcdefgh12345678.assinatura";
+    const link = "https://imobpro.ia.br/api/public/max-documento?t=abcdefgh12345678.assinatura";
     const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 1, 2, 3]);
     fetchMock
       .mockResolvedValueOnce(new Response(pdf, { status: 200, headers: { "content-length": String(pdf.length) } }))
@@ -1033,7 +1033,7 @@ describe("chamadas à Graph API", () => {
       .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200 }))
       .mockResolvedValueOnce(json(200, {}));
     await expect(
-      sendDocument({ to: "5511987654321", url: "https://imobpro.ia.br/api/public/max-documento/abcdefgh12345678", filename: "a.pdf", mime: "application/pdf" })
+      sendDocument({ to: "5511987654321", url: "https://imobpro.ia.br/api/public/max-documento?t=abcdefgh12345678", filename: "a.pdf", mime: "application/pdf" })
     ).rejects.toThrow("meta_upload_sem_id");
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });

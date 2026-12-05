@@ -1,5 +1,6 @@
 import { capabilities } from "../lib/transport";
 import {
+  formaDoLinkDeDownloadValida,
   janelaDeAnexoAbertaPorInstante,
   LIMITE_PADRAO_DE_ANEXO_BYTES,
   limiteDeAnexoBytes,
@@ -192,7 +193,7 @@ export interface DocumentoParaEnviar {
   tamanhoBytes: number;
   /** Só o contrato traz a versão; os demais, `null`. */
   versao: number | null;
-  /** O link assinado do CM (`/api/public/max-documento/<token>`) ou, no `certidoes_link`, a página `/s/certidoes/<token>`. */
+  /** O link assinado do CM (`/api/public/max-documento?t=<token>`) ou, no `certidoes_link`, a página `/s/certidoes/<token>`. */
   linkAssinado: string;
   expiraEm: string;
 }
@@ -208,14 +209,15 @@ export interface AnexoDeSaida {
 }
 
 /**
- * As duas formas de link que o CM emite, e só elas: https, sem credencial, sem query, sem fragmento, sem espaço,
- * caminho EXATO. A origem NÃO é fixada na do `CONTRACTMAKER_API_URL`: o CM monta o link com a URL pública dele
+ * As duas formas de link que o CM emite, e só elas: https, sem credencial, sem porta, sem fragmento, sem espaço.
+ * O DOWNLOAD é `/api/public/max-documento?t=<token>` (caminho exato e a query só com o `t`, ver
+ * `formaDoLinkDeDownloadValida`); a forma antiga em path é recusada. O `certidoes_link` é `/s/certidoes/<token>`
+ * sem query. A origem NÃO é fixada na do `CONTRACTMAKER_API_URL`: o CM monta o link com a URL pública dele
  * (`NEXTAUTH_URL`), que pode diferir da que o motor usa para chamá-lo (subdomínio de rede, staging), e fixar a
  * origem faria TODO envio virar `falha_na_consulta` em silêncio. O que segura o link é a assinatura do CM (HMAC,
  * 10 min, 5 downloads) e este caminho fechado.
  */
 const LIMITE_LINK_DE_ENVIO = 600;
-const CAMINHO_DO_DOWNLOAD = /^\/api\/public\/max-documento\/[A-Za-z0-9_.-]{8,}$/;
 const CAMINHO_DAS_CERTIDOES = /^\/s\/certidoes\/[A-Za-z0-9_-]{4,}$/;
 
 function linkDeEnvioValido(v: unknown, tipo: TipoDeEnvio): v is string {
@@ -226,10 +228,13 @@ function linkDeEnvioValido(v: unknown, tipo: TipoDeEnvio): v is string {
   } catch {
     return false;
   }
-  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) return false;
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return false;
+  // `#` vazio some do `url.hash` mas fica no literal: recusa pelo texto recebido.
+  if (v.includes("#")) return false;
   // `URL` normaliza (`..`, `%2e`, caixa do host): o que se confere é o que o navegador abriria, e tem de ser o literal recebido.
   if (url.toString() !== v) return false;
-  return (tipo === "certidoes_link" ? CAMINHO_DAS_CERTIDOES : CAMINHO_DO_DOWNLOAD).test(url.pathname);
+  if (tipo === "certidoes_link") return !url.search && CAMINHO_DAS_CERTIDOES.test(url.pathname);
+  return formaDoLinkDeDownloadValida(url);
 }
 
 /** Lê UM item pelo contrato; `null` = fora do contrato (a resposta inteira vira falha). */
@@ -287,12 +292,17 @@ export function transportePodeAnexar(_telefone?: string, inboundEmMs?: number | 
 
 /**
  * Os links do CM que são credencial nunca vão ao banco nem à auditoria: a cópia que se grava traz este marcador no
- * lugar. São dois: o de DOWNLOAD (`/api/public/max-documento/<token>`, 10 minutos) e o de COMPARTILHAMENTO das
+ * lugar. São dois: o de DOWNLOAD (`/api/public/max-documento?t=<token>`, 10 minutos; a forma antiga em path também
+ * é coberta, por defesa) e o de COMPARTILHAMENTO das
  * certidões (`/s/certidoes/<token>`, bearer de longa duração que vai em `reply_text` e na auditoria se ficar no
  * texto). A pessoa recebe o link inteiro na mensagem do WhatsApp; só a cópia salva é redigida.
  */
 export const MARCADOR_LINK_ENVIADO = "[link enviado]";
-const LINK_DE_DOWNLOAD_NO_TEXTO = /https?:\/\/[^\s]*\/(?:api\/public\/max-documento|s\/certidoes)\/[^\s]*/gi;
+// A URL INTEIRA (token incluído, que está na query) até o próximo espaço. `max-documento` só conta se for o segmento
+// inteiro (fim, `?`, `#` ou `/`): `max-documentos` e texto comum seguem intactos. A 2ª alternativa pega o caminho
+// com query SEM esquema (`host/api/public/max-documento?t=...` ou só o caminho): o token nunca fica no texto gravado.
+const LINK_DE_DOWNLOAD_NO_TEXTO =
+  /https?:\/\/[^\s]*?\/(?:api\/public\/max-documento(?![^\s?#/])|s\/certidoes\/)[^\s]*|\/api\/public\/max-documento\?[^\s]*/gi;
 export function temLinkAssinado(texto: string): boolean {
   return new RegExp(LINK_DE_DOWNLOAD_NO_TEXTO.source, "i").test(texto);
 }
