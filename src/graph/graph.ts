@@ -19,6 +19,7 @@ import { iniciarAtividade, textoDeOcupado, textoAtividadeNaoLiberada, type Opera
 import { iniciarPreferencias, preferenciasPermitidas, TEXTO_PREFS_NAO_LIBERADO } from "./preferencias";
 import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
 import { respostaAoEnvioEmAberto } from "./ancora-do-envio";
+import { perguntaDoEnvioDoTurno, textoDoModeloPodeFicar } from "./resposta-do-envio";
 
 /**
  * A pergunta de envio que o Max deixou em aberto ("qual arquivo primeiro?", fix round 2). ATRAVESSA turnos (fora do
@@ -2921,7 +2922,21 @@ async function compose(state: MaxStateType): Promise<MaxUpdate> {
 
   // G6: o teto vale DEPOIS do sanitizador — cortar antes contaria linha que
   // ia cair de qualquer jeito. O resto fica guardado para o "quer ver?".
-  const final = limitarTamanho(trava.texto);
+  const limitado = limitarTamanho(trava.texto);
+  // Round 6 fix: turno em que o motor perguntou qual documento, ou enviou/encerrou um envio, responde pelo SERVIDOR.
+  // O texto do modelo só fica sem pergunta e sem instrução interna (`resposta-do-envio.ts`); a pergunta sai do modelo fixo.
+  const perguntaDoEnvio = perguntaDoEnvioDoTurno(state.toolResults ?? []);
+  const turnoDeEnvio = perguntaDoEnvio !== null || state.textosDeEnvio.length > 0;
+  // Confere o texto do MODELO (antes do teto): o "Quer ver o resto?" do teto é do sistema, não pergunta do modelo.
+  const modeloFica = !turnoDeEnvio || textoDoModeloPodeFicar(trava.texto);
+  if (!modeloFica && trava.texto.trim()) {
+    console.warn(`[compose] texto do modelo descartado em turno de envio de documento em ${state.identity.orgId}`);
+  }
+  const textoDoModelo = modeloFica ? limitado.texto : "";
+  const final = {
+    texto: perguntaDoEnvio ? (textoDoModelo.trim() ? `${textoDoModelo}\n\n${perguntaDoEnvio}` : perguntaDoEnvio) : textoDoModelo,
+    resto: modeloFica ? limitado.resto : null,
+  };
   // Ficha de crédito pausada por uma pergunta: volta ao campo em aberto.
   const pausada = (state.fluxo?.kind === "credito" || state.fluxo?.kind === "captacao") && state.fluxo.pausado ? state.fluxo : null;
   // O lembrete vale UMA vez por pausa (`lembradoEm`) e só se a pausa é recente (24h): sem isso ele ia

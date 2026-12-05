@@ -7,6 +7,7 @@ import {
   nomeDeArquivoSeguro,
 } from "../lib/transport/documento";
 import { linkSeguro, texto } from "./notificacao-projecao";
+import { INSTRUCAO_DO_ENVIO_FEITO, INSTRUCAO_DO_ENVIO_SEM_ITEM } from "./resposta-do-envio";
 
 // Fonte única em `lib/transport/documento.ts` (o transporte também as usa); reexportadas por quem sempre as leu daqui.
 export { LIMITE_PADRAO_DE_ANEXO_BYTES, limiteDeAnexoBytes, nomeDeArquivoSeguro };
@@ -365,13 +366,15 @@ function legendaDoAnexo(d: DocumentoParaEnviar): string {
  * é do sistema e vai por canal à parte, acrescentado à resposta DEPOIS do texto do modelo (`textosDeEnvio`).
  * Assim o link nunca entra no prompt nem no histórico, em nenhum caminho (uma ou várias leituras no turno).
  */
-export function resumoDoEnvioParaOModelo(r: { items: readonly DocumentoParaEnviar[] }): string {
+export function resumoDoEnvioParaOModelo(r: { items: readonly DocumentoParaEnviar[] }): { resumo: string; instrucao_interna: string } {
+  // Round 6 fix: o FATO (`resumo`) e a INSTRUÇÃO (`instrucao_interna`) em campos separados; a instrução nunca chega à
+  // pessoa (`resposta-do-envio.ts`: o texto do modelo que a repita é descartado).
   if (r.items.length === 0) {
-    return "Nada foi enviado. O sistema acrescenta o motivo ao fim da sua resposta: não o repita e não prometa tentar de novo.";
+    return { resumo: "Nada foi enviado.", instrucao_interna: INSTRUCAO_DO_ENVIO_SEM_ITEM };
   }
   const d = r.items[0];
   const versao = d.versao !== null ? ` (versão ${d.versao})` : "";
-  return `Enviado pelo sistema: "${nomeNaConversa(d.nome)}"${versao}. O sistema acrescenta o arquivo ou o link ao fim da sua resposta: não escreva link nem repita o nome e a versão.`;
+  return { resumo: `Enviado pelo sistema: "${nomeNaConversa(d.nome)}"${versao}.`, instrucao_interna: INSTRUCAO_DO_ENVIO_FEITO };
 }
 
 export function renderEnvioDeDocumento(

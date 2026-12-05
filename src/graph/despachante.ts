@@ -699,7 +699,7 @@ export async function despacharLeituras(params: {
       );
       anexos.push(...envio.anexos);
       textosDeEnvio.push(envio.texto);
-      resultados.push({ tool: chamada.name, items: [{ resumo: resumoDoEnvioParaOModelo({ items: validos }), _untrusted: true }], truncated: false });
+      resultados.push({ tool: chamada.name, items: [{ ...resumoDoEnvioParaOModelo({ items: validos }), _untrusted: true }], truncated: false });
       trilha.push({ name: chamada.name, args: chamada.args, outcome: "ok" });
       continue;
     }
