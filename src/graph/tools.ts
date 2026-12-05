@@ -945,7 +945,10 @@ const ENVIO_DESCRICAO =
   "Manda UM documento de um negócio que já apareceu numa lista para o WhatsApp DESTA conversa (de quem pediu), escolhido pelo número " +
   "(o \"n\" da lista anterior). tipo: contrato (SÓ o contrato do próprio negócio, a última versão aprovada; qualquer documento citado pelo nome, como contrato social, matrícula, RG ou escritura, é anexo), certidoes_zip (a pasta de certidões em ZIP), " +
   "certidoes_relatorio (só o relatório de certidões), certidoes_link (o link de compartilhamento das certidões) ou anexo (um arquivo da pasta). " +
-  "Para tipo anexo, chame listar_documentos antes e passe em documento_numero o número do arquivo na lista dele; nunca invente. " +
+  "Para tipo anexo, chame listar_documentos antes: cada arquivo que pode ser enviado traz na linha dele um código [envio: arq-xxxx]. " +
+  "Ache a linha do arquivo que a pessoa quer (seja como for que ela o cite: \"o primeiro\", \"item 1\", \"a matrícula\", \"o 2º\") e passe em documento_ref " +
+  "EXATAMENTE o código dessa linha; nunca um número, nunca a posição na lista, nunca invente. Se não houver linha que seja claramente a pedida, pergunte qual é, sem enviar. " +
+  "Não mostre o código à pessoa. " +
   "Chame SÓ se a pessoa pediu para mandar o arquivo; perguntar sobre o documento é consulta, use listar_documentos. " +
   "Só para a própria pessoa: nunca para cliente, parte ou terceiro; se pedirem para mandar a outra pessoa, diga que só envia para quem pediu. " +
   "O arquivo ou o link chega por este envio: depois dele, diga só o nome e a versão enviados, sem repetir link. " +
@@ -965,7 +968,7 @@ const EXTENDED_READS: Array<{nome:string;verb:ScopeQueryVerb;pattern:RegExp;desc
  {nome:"situacao_contrato",verb:"contract.status",pattern:/contrat|assinatur/i,description:"Consulta estado e versão do contrato de negócio autorizado. Use numero da lista de negócios; se não houver lista, consulte listar_negocios primeiro. Não retorna corpo nem signatários do contrato.",required:["numero"]},
  {nome:"situacao_certidoes",verb:"certidao.status",pattern:CERTIDAO_NA_FRASE,soUsuario:true,description:CERTIDOES_DESCRICAO,required:["numero"],props:{de:{type:"string",enum:["negocio","proposta"],description:"De onde é o número: da lista de negócios (padrão) ou da lista de propostas. Opcional."}}},
  {nome:"listar_documentos",verb:"document.list",pattern:DOCUMENTO_NA_FRASE,soUsuario:true,description:DOCUMENTOS_DESCRICAO,required:["numero"],props:{de:{type:"string",enum:["negocio","proposta"],description:"De onde é o número: da lista de negócios (padrão) ou da lista de propostas. Opcional."}}}, {nome:"status_cobranca",verb:"charge.status",pattern:COBRANCA_NA_FRASE,soUsuario:true,description:COBRANCA_DESCRICAO,required:["numero"]},
- {nome:"enviar_documento",verb:"document.send",pattern:ENVIO_NA_FRASE,soUsuario:true,description:ENVIO_DESCRICAO,required:["numero","tipo"],props:{tipo:{type:"string",enum:[...TIPOS_DE_ENVIO],description:"O que enviar: contrato, certidoes_zip, certidoes_relatorio, certidoes_link ou anexo."},documento_numero:{type:"integer",minimum:1,description:"Só para tipo anexo: o número do arquivo na lista de listar_documentos, nunca um ID interno."}}},
+ {nome:"enviar_documento",verb:"document.send",pattern:ENVIO_NA_FRASE,soUsuario:true,description:ENVIO_DESCRICAO,required:["numero","tipo"],props:{tipo:{type:"string",enum:[...TIPOS_DE_ENVIO],description:"O que enviar: contrato, certidoes_zip, certidoes_relatorio, certidoes_link ou anexo."},documento_ref:{type:"string",description:"Só para tipo anexo: o código [envio: arq-xxxx] da linha do arquivo no resultado de listar_documentos, copiado exatamente (ex.: arq-kpqz). Nunca a posição na lista nem um número que a pessoa disse."}}},
 ];
 /** Leituras que CONSOMEM o número da lista (não produzem lista nova, sem `mais` nem `estado`). */
 const CONSOME_NUMERO: ReadonlySet<string> = new Set(["certidao.status", "document.list", "charge.status", "document.send"]);
@@ -1471,8 +1474,9 @@ export function leiturasDeSegundaVolta(params: {
  * volta o modelo respondia "vou te enviar" sem enviar (aceite em staging, 04/12/2026).
  *
  * Reoferece SÓ `enviar_documento`, e só quando: (1) foi oferecido na volta 0; (2) `listar_documentos` deu certo
- * NESTE turno (o `toolLog` é zerado a cada turno) e o mapa já tem o arquivo numerado; (3) o envio ainda não foi
- * tentado neste turno (depois dele a volta é a de compor a resposta, sem ferramenta, e um erro não vira laço);
+ * NESTE turno (o `toolLog` é zerado a cada turno) e o mapa já tem o arquivo com código; (3) o envio ainda não foi
+ * tentado neste turno, ou a ÚNICA tentativa foi recusada por código de arquivo inválido (`documento_invalido`):
+ * uma segunda chance com o código certo, nunca um laço;
  * (4) a política e a identidade ainda permitem.
  */
 export function envioDeAnexoDaVolta(params: {
@@ -1484,8 +1488,12 @@ export function envioDeAnexoDaVolta(params: {
   packs?: readonly ToolPack[];
 }): EntradaDeLeitura[] {
   const listouDocumentos = params.toolLog.some((l) => l.name === "listar_documentos" && l.outcome === "ok");
-  const jaTentouEnviar = params.toolLog.some((l) => l.name === "enviar_documento");
-  if (!listouDocumentos || jaTentouEnviar) return [];
+  const tentativas = params.toolLog.filter((l) => l.name === "enviar_documento");
+  // Uma segunda chance, e só uma: o envio anterior foi recusado por código de arquivo que não resolve
+  // (`documento_invalido`), e o resultado já trouxe os arquivos com o código certo (A1 de staging: lista e envio
+  // na MESMA volta, com o código ainda não lido). Qualquer outro desfecho (ok, recusa do negócio, falha) encerra.
+  const podeTentar = tentativas.length === 0 || (tentativas.length === 1 && tentativas[0]!.outcome === "documento_invalido");
+  if (!listouDocumentos || !podeTentar) return [];
   if (!params.referencias?.itens.some((i) => i.tipo === "documento")) return [];
   return entradasDoDeploy(params.packs).filter(
     (e): e is EntradaDeLeitura =>

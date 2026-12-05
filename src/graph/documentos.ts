@@ -132,14 +132,15 @@ function origemLegivel(d: DocumentoItem): string {
   return "Anexo";
 }
 
-function linhaDoDocumento(d: DocumentoItem, numero?: number): string {
+function linhaDoDocumento(d: DocumentoItem, ref?: string): string {
   const nome = limpo(d.nome) || NOME_DE_RESERVA;
   // A categoria dos contratos repete a origem (`contrato`, `contrato_assinado`): só o anexo a mostra.
   // O sublinhado do código vira espaço ANTES da limpeza (`contrato_assinado` -> "contrato assinado").
   const categoria = d.origem === "anexo" && d.categoria ? limpo(d.categoria.replace(/_/g, " ")) : "";
   const quando = dataLocal(d.criadoEm);
   const origem = `${origemLegivel(d)}${categoria ? ` (${categoria})` : ""}${quando ? `, ${quando}` : ""}`;
-  return `${numero === undefined ? "-" : `${numero}.`} ${nome} — ${origem} — abra no sistema: ${linkSeguro(d.link)}`;
+  // O código de envio vem logo depois do nome, UMA vez, e só no anexo: é o único jeito de apontar o arquivo.
+  return `- ${nome}${ref ? ` [envio: ${ref}]` : ""} — ${origem} — abra no sistema: ${linkSeguro(d.link)}`;
 }
 
 /**
@@ -152,14 +153,15 @@ export function renderDocumentos(
   origem: "negocio" | "proposta",
   truncado: boolean,
   /**
-   * Número que o CÓDIGO deu a cada documento que pode ser ENVIADO (`anexo`), pelo id: com `document.send` na
-   * política a linha deles ganha "N." no lugar do "-", e é esse N que a pessoa diz ("manda o 3"). Ausente (padrão),
-   * a saída é byte a byte a de sempre.
+   * O código de envio (`arq-xxxx`, `REF_DE_DOCUMENTO`) que o CÓDIGO deu a cada documento que pode ser ENVIADO
+   * (`anexo`), pelo id: com `document.send` na política a linha dele ganha `[envio: arq-xxxx]` logo depois do nome,
+   * e é esse código (nunca uma posição nem um número) que vai em `documento_ref`. Toda linha continua com "-": a
+   * lista não tem número que se confunda com o do negócio. Ausente (padrão), a saída é byte a byte a de sempre.
    */
-  numeros?: ReadonlyMap<string, number>
+  refs?: ReadonlyMap<string, string>
 ): string {
   if (itens.length === 0) return origem === "proposta" ? SEM_DOCUMENTOS_PROPOSTA : SEM_DOCUMENTOS_NEGOCIO;
-  const linhas = [origem === "proposta" ? "Documentos da proposta:" : "Documentos do negócio:", ...itens.map((d) => linhaDoDocumento(d, numeros?.get(d.id)))];
+  const linhas = [origem === "proposta" ? "Documentos da proposta:" : "Documentos do negócio:", ...itens.map((d) => linhaDoDocumento(d, refs?.get(d.id)))];
   if (truncado) linhas.push(`Mostrando os ${itens.length} mais recentes.`);
   return linhas.join("\n");
 }

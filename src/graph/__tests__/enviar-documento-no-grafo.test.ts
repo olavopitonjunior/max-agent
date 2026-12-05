@@ -191,8 +191,10 @@ describe("regra de prompt do envio: só com a capability ligada", () => {
     expect(system).toMatch(/só envia um arquivo que já existe/);
     expect(system).toMatch(/gerar, alterar, aprovar, assinar ou enviar a outra pessoa, não envie nada e diga que isso você não faz/);
     expect(system).toMatch(/nunca escreva nem copie link/);
-    // Um arquivo específico da pasta: lista e depois envio (tipo anexo + documento_numero), sem prometer envio.
-    expect(system).toMatch(/listar_documentos e, na volta seguinte, enviar_documento com tipo anexo e o documento_numero da lista/);
+    // Um arquivo específico da pasta: lista e depois envio (tipo anexo + o código da linha em documento_ref), sem prometer envio.
+    expect(system).toMatch(/listar_documentos e, na volta seguinte, enviar_documento com tipo anexo e, em documento_ref, o código \[envio: arq-xxxx\] da linha desse arquivo/);
+    expect(system).toMatch(/Nunca passe número nem posição da lista/);
+    expect(system).toMatch(/Só diga que enviou se o resultado de enviar_documento disser "Enviado pelo sistema"/);
     expect(system).toMatch(/Nunca diga que vai enviar sem chamar enviar_documento/);
   });
 

@@ -288,6 +288,9 @@ export function humanizarCodigosInternos(texto: string): string {
   t = t.replace(/[ \t]*\(\s*n\s*=\s*\d+\s*\)/gi, "");
   // "n=5" solto vira "item 5" (a pessoa vê a lista numerada).
   t = t.replace(/\bn\s*=\s*(\d+)\b/gi, "item $1");
+  // O código de envio de anexo ("[envio: arq-kpqz]") é só do modelo: some da resposta, com o espaço que o antecede.
+  t = t.replace(/[ \t]*[[(]\s*envio\s*:\s*arq-[a-z]{4}\s*[\])]/gi, "");
+  t = t.replace(/[ \t]*\barq-[a-z]{4}\b/gi, "");
   return t;
 }
 

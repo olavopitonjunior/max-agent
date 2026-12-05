@@ -41,14 +41,14 @@ const escopo = vi.mocked(consultarEscopo);
 const gerente = { orgId: "org1", orgName: "RE/MAX Trio", kind: "user" as const, userId: "u1", userName: "Marcia" };
 const corretor = { orgId: "org1", orgName: "RE/MAX Trio", kind: "broker" as const, splitRecipientId: "sr1", label: "Rui" };
 
-/** Lista vigente: dois negócios (1, 2) e um documento (3) listado antes. */
+/** Lista vigente: dois negócios (1, 2) e um documento (código `arq-abcd`, do negócio 1) listado antes. */
 const mapa = (tipoDoDocumento: "documento" | "negocio" = "documento") => ({
   criadoEm: 1_000,
   turno: "t0",
   itens: [
     { n: 1, tipo: "negocio" as const, id: "negocio-id-1", rotulo: "Um" },
     { n: 2, tipo: "negocio" as const, id: "negocio-id-2", rotulo: "Dois" },
-    { n: 3, tipo: tipoDoDocumento as "documento", id: "att-id-3", rotulo: "RG do vendedor.pdf" },
+    { n: 3, tipo: tipoDoDocumento as "documento", id: "att-id-3", rotulo: "RG do vendedor.pdf", ref: "arq-abcd", pai: "negocio-id-1" },
   ],
 });
 
@@ -133,10 +133,10 @@ describe("enviar_documento — a oferta (negado primeiro)", () => {
     expect((e as { refs?: unknown }).refs).toBeUndefined();
   });
 
-  it("o modelo nunca vê id: os parâmetros são `numero`, `tipo` e `documento_numero`", () => {
+  it("o modelo nunca vê id: os parâmetros são `numero`, `tipo` e `documento_ref`", () => {
     const e = REGISTRO_DE_TOOLS.find((x) => x.nome === "enviar_documento");
     const params = e!.def.parameters as { properties: Record<string, { enum?: string[] }>; required: string[] };
-    expect(Object.keys(params.properties).sort()).toEqual(["documento_numero", "numero", "tipo"]);
+    expect(Object.keys(params.properties).sort()).toEqual(["documento_ref", "numero", "tipo"]);
     expect(params.required).toEqual(["numero", "tipo"]);
     expect(params.properties.tipo.enum).toEqual([...TIPOS_DE_ENVIO]);
   });
@@ -192,15 +192,34 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
     ["sem tipo", { numero: 1 }],
     ["tipo fora do enum", { numero: 1, tipo: "tudo" }],
     ["tipo em caixa alta", { numero: 1, tipo: "CONTRATO" }],
-    ["anexo sem documento_numero", { numero: 1, tipo: "anexo" }],
-    ["anexo com documento_numero fora da lista", { numero: 1, tipo: "anexo", documento_numero: 9 }],
-    ["anexo com número de NEGÓCIO no lugar do documento", { numero: 1, tipo: "anexo", documento_numero: 2 }],
-    ["anexo com id cru (documento_id)", { numero: 1, tipo: "anexo", documento_id: "att-id-3" }],
   ])("NEGADO: %s -> referencia_invalida, sem consulta", async (_t, args) => {
     const r = await despacharLeituras({ ...env, chamadas: chamada(args) });
     expect(escopo).not.toHaveBeenCalled();
     expect(r.resultados[0].items).toBeNull();
     expect(r.trilha[0].outcome).toBe("referencia_invalida");
+  });
+
+  // Contrato do arquivo mudou (rodada 3 de staging): o anexo é apontado pelo CÓDIGO da linha (`documento_ref`),
+  // nunca por número. A recusa continua sem consulta e sem item; o desfecho agora é `documento_invalido`, que traz
+  // ao modelo os arquivos que podem ser enviados.
+  it.each([
+    ["anexo sem documento_ref", { numero: 1, tipo: "anexo" }],
+    ["anexo com o parâmetro antigo documento_numero (mesmo o número que o mapa tem)", { numero: 1, tipo: "anexo", documento_numero: 3 }],
+    ["anexo com código fora da lista", { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" }],
+    ["anexo com número de NEGÓCIO no lugar do código", { numero: 1, tipo: "anexo", documento_ref: 2 }],
+    ["anexo com id cru (documento_id)", { numero: 1, tipo: "anexo", documento_id: "att-id-3" }],
+    ["anexo com id cru em documento_ref", { numero: 1, tipo: "anexo", documento_ref: "att-id-3" }],
+  ])("NEGADO: %s -> documento_invalido, sem consulta", async (_t, args) => {
+    const r = await despacharLeituras({ ...env, chamadas: chamada(args) });
+    expect(escopo).not.toHaveBeenCalled();
+    expect(r.resultados[0].items).toBeNull();
+    expect(r.trilha[0].outcome).toBe("documento_invalido");
+  });
+
+  it("NEGADO: código de um item que não é documento (mapa com o código num negócio) -> documento_invalido", async () => {
+    const r = await despacharLeituras({ ...env, referencias: mapa("negocio"), chamadas: chamada({ numero: 1, tipo: "anexo", documento_ref: "arq-abcd" }) });
+    expect(escopo).not.toHaveBeenCalled();
+    expect(r.trilha[0].outcome).toBe("documento_invalido");
   });
 
   it("o servidor recebe EXATAMENTE {negocio_id, tipo} e nada que o modelo inventou", async () => {
@@ -220,9 +239,9 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
     expect(escopo.mock.calls[0][0].args).toEqual({ negocio_id: "negocio-id-1", tipo });
   });
 
-  it("anexo: documento_numero vira documento_id (id vindo da lista), junto do negocio_id", async () => {
+  it("anexo: documento_ref vira documento_id (id vindo da lista), junto do negocio_id do dono do arquivo", async () => {
     escopo.mockResolvedValue({ items: [], truncated: false, motivo: "nao_encontrado" } as never);
-    await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "anexo", documento_numero: 3 }) });
+    await despacharLeituras({ ...env, chamadas: chamada({ numero: 1, tipo: "anexo", documento_ref: "arq-abcd" }) });
     expect(escopo.mock.calls[0][0].args).toEqual({ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-id-3" });
   });
 
@@ -566,12 +585,14 @@ describe("listar_documentos — numeração dos documentos só com document.send
     expect(r.referencias).toEqual(antes);
   });
 
-  it("ON (com document.send): só o ANEXO ganha número (os contratos saem por tipo), que CONTINUA a lista vigente, e o mapa guarda o id", async () => {
+  it("ON (com document.send): só o ANEXO ganha código de envio (os contratos saem por tipo), o mapa CONTINUA a lista vigente e guarda o id", async () => {
     escopo.mockResolvedValue(clone(vetorLista) as never);
     const doisNegocios = { ...mapa("negocio"), itens: mapa("negocio").itens.slice(0, 2) };
     const r = await despacharLeituras({ ...neg, referencias: doisNegocios, policy: ["document.list", "document.send"] as never, chamadas: [{ name: "listar_documentos", args: { numero: 1 } }] });
     const resumo = resumoDe(r);
-    expect(resumo).toMatch(/^3\. RG do vendedor\.pdf — Anexo \(rg\)/m);
+    // Contrato novo (rodada 3): nenhuma linha tem número; o anexo traz UM código opaco depois do nome.
+    expect(resumo).toMatch(/^- RG do vendedor\.pdf \[envio: arq-[a-z]{4}\] — Anexo \(rg\)/m);
+    expect(resumo).not.toMatch(/^\d+\. /m);
     expect(resumo).toMatch(/^- Contrato de Compra e Venda — Contrato aprovado v2/m);
     expect(resumo).toMatch(/^- Contrato de Compra e Venda — Contrato assinado/m);
     // Os negócios da lista vigente continuam valendo (1 e 2), e o documento entra depois, tipado.

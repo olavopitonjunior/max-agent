@@ -23,7 +23,7 @@ import {
   type EntradaDeTool,
   type PendingAction,
 } from "./tools";
-import { ITENS_POR_LISTA, REFERENCIA_TTL_MS, resolverReferencia, numerarLista, acrescentarReferencias, type MapaDeReferencias } from "./referencias";
+import { ITENS_POR_LISTA, REFERENCIA_TTL_MS, resolverReferencia, numerarLista, acrescentarReferencias, documentosEnviaveis, resolverDocumento, type MapaDeReferencias } from "./referencias";
 import type { StageClarification } from "./query-options";
 import { projetarParaOModelo } from "./preferencias";
 import { projetarNotificacao } from "./notificacao-projecao";
@@ -157,7 +157,12 @@ export interface ResultadoDeTool {
    * Sem isto o modelo dizia "não consegui verificar, tento de novo mais tarde"
    * para uma falha que nunca é transitória.
    */
-  motivo?: "referencia_invalida" | "negocio_nao_encontrado";
+  motivo?: "referencia_invalida" | "negocio_nao_encontrado" | "documento_invalido";
+  /**
+   * `enviar_documento` tipo anexo com `documento_ref` que não resolve (`documento_invalido`): os anexos que o mapa
+   * vigente sabe enviar (nome + código), para o modelo acertar pelo NOME ou perguntar. Nunca id.
+   */
+  documentos?: { nome: string; ref: string }[];
   /** Vários negócios têm o nome citado: `items` são os candidatos numerados; a resposta é uma pergunta. */
   desambiguar?: boolean;
 }
@@ -373,23 +378,34 @@ export async function despacharLeituras(params: {
       }
       args = { negocio_id: selected.item.id };
     }
-    // Envio de documento: o modelo aponta o negócio (e, no `anexo`, o arquivo) pelo NÚMERO da lista; o servidor
-    // recebe EXATAMENTE `negocio_id` + `tipo` (+ `documento_id` no anexo) e mais nada do que o modelo mandou.
-    // `tipo` é do enum, caixa exata; o arquivo vem de uma lista de `listar_documentos` deste mesmo mapa (tipo
-    // `documento`), nunca de um id cru nem de um número de negócio.
+    // Envio de documento: o modelo aponta o negócio pelo NÚMERO da lista e, no `anexo`, o arquivo pelo CÓDIGO da
+    // linha dele (`documento_ref`, `arq-xxxx`), nunca por número. O servidor recebe EXATAMENTE `negocio_id` + `tipo`
+    // (+ `documento_id` no anexo) e mais nada do que o modelo mandou. No anexo o negócio é o DONO do arquivo (o `pai`
+    // gravado na lista), não o `numero` do modelo: o código já diz qual arquivo de qual negócio, e o `numero` trocado
+    // (staging A2: `numero: 2` com a posição visual) não pode desviar o envio. Código que não resolve (número, nome,
+    // id cru, código de outra lista) não envia nada e devolve ao modelo os arquivos que podem ser enviados.
     let tipoDeEnvio: TipoDeEnvio | null = null;
     if (entrada.verb === "document.send") {
       const tipoPedido = TIPOS_DE_ENVIO.find((t) => t === args.tipo) ?? null;
-      const negocio = tipoPedido ? resolverReferencia(referencias, args.numero, { agora, tipo: "negocio" }) : null;
-      const arquivo =
-        tipoPedido === "anexo" && negocio?.ok ? resolverReferencia(referencias, args.documento_numero, { agora, tipo: "documento" }) : null;
-      if (!tipoPedido || !negocio?.ok || (tipoPedido === "anexo" && !arquivo?.ok)) {
-        resultados.push({ tool: chamada.name, items: null, truncated: false, motivo: "referencia_invalida" });
-        trilha.push({ name: chamada.name, args: chamada.args, outcome: "referencia_invalida" });
-        continue;
+      if (tipoPedido === "anexo") {
+        const arquivo = resolverDocumento(referencias, args.documento_ref, agora);
+        if (!arquivo.ok || !arquivo.item.pai) {
+          resultados.push({ tool: chamada.name, items: null, truncated: false, motivo: "documento_invalido", documentos: documentosEnviaveis(referencias, agora) });
+          trilha.push({ name: chamada.name, args: chamada.args, outcome: "documento_invalido" });
+          continue;
+        }
+        tipoDeEnvio = tipoPedido;
+        args = { negocio_id: arquivo.item.pai, tipo: tipoPedido, documento_id: arquivo.item.id };
+      } else {
+        const negocio = tipoPedido ? resolverReferencia(referencias, args.numero, { agora, tipo: "negocio" }) : null;
+        if (!tipoPedido || !negocio?.ok) {
+          resultados.push({ tool: chamada.name, items: null, truncated: false, motivo: "referencia_invalida" });
+          trilha.push({ name: chamada.name, args: chamada.args, outcome: "referencia_invalida" });
+          continue;
+        }
+        tipoDeEnvio = tipoPedido;
+        args = { negocio_id: negocio.item.id, tipo: tipoPedido };
       }
-      tipoDeEnvio = tipoPedido;
-      args = { negocio_id: negocio.item.id, tipo: tipoPedido, ...(arquivo?.ok ? { documento_id: arquivo.item.id } : {}) };
     }
     if (entrada.verb === "activity.get") {
       // O modelo aponta pelo número da lista; o id interno nunca passa por ele.
@@ -552,22 +568,23 @@ export async function despacharLeituras(params: {
         trilha.push({ name: chamada.name, args: chamada.args, outcome: "falha_na_consulta" });
         continue;
       }
-      // Com `document.send` na política, os ANEXOS da lista ganham número que CONTINUA o mapa vigente (sem
-      // reiniciá-lo: o "n" do negócio que a pessoa acabou de ler segue valendo) e o id fica só no mapa. Só o
-      // anexo é enviável por id: contrato e contrato assinado saem pelo `tipo`. Sem a capability, nada muda.
-      let numeros: Map<string, number> | undefined;
-      if (params.policy.includes("document.send") && documentosDe === "negocio") {
+      // Com `document.send` na política, cada ANEXO da lista ganha UM código opaco (`arq-xxxx`) no mapa vigente
+      // (sem reiniciá-lo: o "n" do negócio que a pessoa acabou de ler segue valendo), com o id e o negócio dono só
+      // no mapa. Só o anexo é enviável por código: contrato e contrato assinado saem pelo `tipo`. Sem a capability,
+      // nada muda. `args.negocio_id` é o id que saiu daqui (resolvido do número acima).
+      let refs: Map<string, string> | undefined;
+      if (params.policy.includes("document.send") && documentosDe === "negocio" && typeof args.negocio_id === "string") {
         const acrescimo = acrescentarReferencias({
           anterior: referencias,
           itens: (lidos as DocumentoItem[]).filter((d) => d.origem === "anexo").map((d) => ({ id: d.id, rotulo: d.nome })),
-          tipo: "documento",
+          pai: args.negocio_id,
           turno: params.turno,
           agora,
         });
         referencias = acrescimo.mapa;
-        numeros = acrescimo.numeros;
+        refs = acrescimo.refs;
       }
-      const resumo = renderDocumentos(lidos as DocumentoItem[], documentosDe, r.truncated, numeros);
+      const resumo = renderDocumentos(lidos as DocumentoItem[], documentosDe, r.truncated, refs);
       resultados.push({ tool: chamada.name, items: [{ resumo, _untrusted: true }], truncated: r.truncated });
       trilha.push({ name: chamada.name, args: chamada.args, outcome: "ok" });
       continue;
