@@ -36,6 +36,8 @@ const { MemorySaver } = await import("@langchain/langgraph");
 const { complete } = await import("@/lib/llm");
 const { fetchProfile } = await import("@/lib/cm");
 const { executarAcao } = await import("@/lib/acao");
+const { consultarEscopo } = await import("@/lib/scope");
+const { pedidoQueAbreOEnvio, textoDoPedidoDeEnvio } = await import("../tools");
 const acao = vi.mocked(executarAcao);
 type Capability = import("../policy").Capability;
 
@@ -252,9 +254,9 @@ describe("R4 — no grafo", () => {
   const uso = { model: "x", promptTokens: 1, completionTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, generationId: null, latencyMs: 1, success: true };
   let n = 0;
 
-  async function turno(app: unknown, texto: string, thread: string) {
+  async function turno(app: unknown, texto: string, thread: string, extra: Record<string, unknown> = {}) {
     return (app as { invoke: (s: unknown, c: unknown) => Promise<Record<string, unknown>> }).invoke(
-      { ...RESET_DO_TURN, inbound: { fromPhone: "+5511999990000", text: texto, messageId: `m_${++n}`, orgId: "org1", receivedAt: new Date().toISOString() }, identity: usuario },
+      { ...RESET_DO_TURN, inbound: { fromPhone: "+5511999990000", text: texto, messageId: `m_${++n}`, orgId: "org1", receivedAt: new Date().toISOString() }, identity: usuario, ...extra },
       { configurable: { thread_id: thread } }
     );
   }
@@ -351,5 +353,189 @@ describe("R4 — no grafo", () => {
     await turno(app, "Si", "t7");
     expect(nomesDaChamada(0)).not.toContain("enviar_documento");
     expect(llm.mock.calls[0][0].system as string).not.toMatch(/Envio de documento|enviar_documento/);
+  });
+
+  // ─── Fix round 1: "Si" ENVIA (âncora com o pedido anterior) e a continuação vale UM turno ───────────────────
+
+  describe("fix round 1", () => {
+    const escopo = vi.mocked(consultarEscopo);
+    const ROTULO = "Cód 21658 - Marcia Kamisaki - (Centro)";
+    const referencias = () => ({
+      criadoEm: Date.now(),
+      turno: "m_anterior",
+      itens: [{ n: 1, tipo: "negocio" as const, id: "negocio-id-1", rotulo: ROTULO }],
+    });
+    // Token com a forma do real (payload em base64url, ponto e assinatura), como em enviar-documento-no-grafo.test.ts.
+    const TOKEN =
+      Buffer.from(JSON.stringify({ oid: "o", uid: "u", did: "d", t: "contrato", aid: "att:a", v: 2, exp: 1_797_000_000, pad: "x".repeat(140) })).toString("base64url") +
+      ".k3J-9_xQmT7vB2nLw0aYpZ4cR8dFhS1uE6gXoKiN5Vs";
+    const item = {
+      tipo: "contrato", nome: "Contrato de Compra e Venda.pdf", mime: "application/pdf", tamanho_bytes: 183_204, versao: 2,
+      link_assinado: `https://staging.imobpro.ia.br/api/public/max-documento?t=${TOKEN}`, expira_em: "2026-12-04T20:10:00.000Z",
+    };
+    const enviosAoCM = () => escopo.mock.calls.filter((c) => (c[0] as { verb: string }).verb === "document.send");
+    const modeloEnvia = (args: Record<string, unknown> = { numero: 1, tipo: "contrato" }) =>
+      llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args }], usage: uso } as never);
+
+    beforeEach(() => {
+      escopo.mockImplementation((async (p: { verb: string }) =>
+        p.verb === "document.send" ? { items: [item], truncated: false } : { items: [], truncated: false }) as never);
+    });
+
+    it("pedidoQueAbreOEnvio: só o pedido do arquivo para a própria pessoa abre o envio", () => {
+      for (const t of [FRASE_1, FRASE_2, "quero o pdf deste contrato", "me manda o contrato do negócio 3", "manda a matrícula do item 2", "me manda o contrato assinado do negócio 3", "manda o pdf do contrato para o negócio 21658"]) {
+        expect(pedidoQueAbreOEnvio(t)).toBe(true);
+      }
+      for (const t of [
+        "o contrato já foi assinado?", "qual a versão do contrato?", "bom dia", "Si",
+        "gera o contrato do negócio 21658", "altera o contrato do João e manda o pdf", "aprova o contrato e me manda o pdf",
+        "manda o contrato pra assinatura", "manda o pdf do contrato para o João", "manda o contrato pro cliente",
+        "envia o contrato ao comprador",
+      ]) {
+        expect(pedidoQueAbreOEnvio(t)).toBe(false);
+      }
+      expect(pedidoQueAbreOEnvio("me manda o pdf do contrato pra mim")).toBe(true);
+    });
+
+    it("textoDoPedidoDeEnvio: só a confirmação curta, recente e com pedido guardado usa o pedido; o resto, o texto do turno", () => {
+      const agora = 1_000_000;
+      const ttlMs = 30 * 60_000;
+      const anterior = { em: agora - 1000, pedido: FRASE_2 };
+      expect(textoDoPedidoDeEnvio({ texto: "Si", anterior, agora, ttlMs })).toBe(`${FRASE_2} Si`);
+      expect(textoDoPedidoDeEnvio({ texto: "manda o 3", anterior, agora, ttlMs })).toBe("manda o 3");
+      expect(textoDoPedidoDeEnvio({ texto: "Si", anterior: { em: agora - 31 * 60_000, pedido: FRASE_2 }, agora, ttlMs })).toBe("Si");
+      expect(textoDoPedidoDeEnvio({ texto: "Si", anterior: { em: agora - 1000, pedido: null }, agora, ttlMs })).toBe("Si");
+      expect(textoDoPedidoDeEnvio({ texto: "Si", anterior: null, agora, ttlMs })).toBe("Si");
+    });
+
+    it("cenário 3 inteiro: pedido -> 'Si' -> o contrato é pedido ao CM, e só uma vez", async () => {
+      politica(...COM_TUDO);
+      const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+      llm.mockResolvedValue({ text: "Consigo sim. Quer o PDF do contrato do negócio 21658", toolCalls: [], usage: uso } as never);
+      await turno(app, FRASE_2, "f1", { referencias: referencias() });
+      expect(enviosAoCM()).toHaveLength(0);
+
+      llm.mockClear();
+      modeloEnvia();
+      llm.mockResolvedValue({ text: "ok", toolCalls: [], usage: uso } as never);
+      const r = await turno(app, "Si", "f1", { referencias: referencias() });
+      expect(nomesDaChamada(0)).toContain("enviar_documento");
+      expect(enviosAoCM()).toHaveLength(1);
+      expect(enviosAoCM()[0][0]).toMatchObject({ verb: "document.send", args: { negocio_id: "negocio-id-1", tipo: "contrato" } });
+      expect(String(r.reply)).toMatch(/^Enviei "Contrato de Compra e Venda\.pdf"/);
+    });
+
+    it("a confirmação se encadeia: 'Si' -> o Max pergunta o negócio -> 'sim' ainda envia (o pedido original segue valendo)", async () => {
+      politica(...COM_TUDO);
+      const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+      llm.mockResolvedValue({ text: "Qual negócio?", toolCalls: [], usage: uso } as never);
+      await turno(app, FRASE_2, "f2", { referencias: referencias() });
+      await turno(app, "Si", "f2", { referencias: referencias() });
+      expect(enviosAoCM()).toHaveLength(0);
+
+      llm.mockClear();
+      modeloEnvia();
+      llm.mockResolvedValue({ text: "ok", toolCalls: [], usage: uso } as never);
+      await turno(app, "sim", "f2", { referencias: referencias() });
+      expect(enviosAoCM()).toHaveLength(1);
+    });
+
+    it("o pedido anterior era PERGUNTA ('o contrato já foi assinado?'): o Max oferece o PDF, a pessoa diz 'Si' e NADA sai", async () => {
+      politica(...COM_TUDO);
+      const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+      llm.mockResolvedValue({ text: "Ainda não foi assinado. Quer o PDF do contrato desse negócio?", toolCalls: [], usage: uso } as never);
+      await turno(app, "o contrato já foi assinado?", "f3", { referencias: referencias() });
+
+      llm.mockClear();
+      modeloEnvia();
+      llm.mockResolvedValue({ text: "Qual contrato?", toolCalls: [], usage: uso } as never);
+      await turno(app, "Si", "f3", { referencias: referencias() });
+      expect(enviosAoCM()).toHaveLength(0);
+    });
+
+    it.each([
+      ["gerar", "gera o contrato do negócio 21658 e me manda o pdf"],
+      ["outra pessoa", "manda o pdf do contrato para o João"],
+    ])("o pedido anterior era para %s: 'Si' não envia nada", async (_n, pedido) => {
+      politica(...COM_TUDO);
+      const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+      llm.mockResolvedValue({ text: "Quer o PDF do contrato desse negócio?", toolCalls: [], usage: uso } as never);
+      await turno(app, pedido, "f4", { referencias: referencias() });
+
+      llm.mockClear();
+      modeloEnvia();
+      llm.mockResolvedValue({ text: "Qual contrato?", toolCalls: [], usage: uso } as never);
+      await turno(app, "Si", "f4", { referencias: referencias() });
+      expect(enviosAoCM()).toHaveLength(0);
+    });
+
+    it("sem document.send, o dispatcher segue ancorado só no texto do turno (inércia): o 'Si' não envia", async () => {
+      politica("deal.list", "document.list");
+      const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+      llm.mockResolvedValue({ text: "Quer o PDF do contrato?", toolCalls: [], usage: uso } as never);
+      await turno(app, FRASE_2, "f5", { referencias: referencias() });
+      llm.mockClear();
+      modeloEnvia();
+      llm.mockResolvedValue({ text: "ok", toolCalls: [], usage: uso } as never);
+      await turno(app, "Si", "f5", { referencias: referencias() });
+      expect(enviosAoCM()).toHaveLength(0);
+    });
+
+    it("'ok' depois de um envio concluído NÃO oferece enviar_documento de novo", async () => {
+      politica(...COM_TUDO);
+      const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+      modeloEnvia();
+      llm.mockResolvedValue({ text: "ok", toolCalls: [], usage: uso } as never);
+      await turno(app, FRASE_2, "f6", { referencias: referencias() });
+      expect(enviosAoCM()).toHaveLength(1);
+
+      llm.mockClear();
+      llm.mockResolvedValue({ text: "De nada!", toolCalls: [], usage: uso } as never);
+      await turno(app, "ok", "f6", { referencias: referencias() });
+      expect(nomesDaChamada(0)).not.toContain("enviar_documento");
+      llm.mockClear();
+      await turno(app, "Si", "f6", { referencias: referencias() });
+      expect(nomesDaChamada(0)).not.toContain("enviar_documento");
+    });
+
+    it("'Si' depois de um turno de fluxo determinístico não oferece nada (a oferta valia só para o turno seguinte)", async () => {
+      politica(...COM_TUDO);
+      const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+      llm.mockResolvedValue({ text: "Consigo sim. Quer o PDF do contrato do negócio 21658", toolCalls: [], usage: uso } as never);
+      await turno(app, FRASE_2, "f7", { referencias: referencias() });
+      expect(nomesDaChamada(0)).toContain("enviar_documento");
+
+      // Turno do fluxo de envio de PROPOSTA: não passa pelo `answer`.
+      llm.mockClear();
+      await turno(app, "manda a proposta da Letícia pra assinatura", "f7");
+      expect(llm).not.toHaveBeenCalled();
+
+      llm.mockClear();
+      llm.mockResolvedValue({ text: "Sim o quê?", toolCalls: [], usage: uso } as never);
+      await turno(app, "Si", "f7");
+      expect(nomesDaChamada(0)).not.toContain("enviar_documento");
+    });
+
+    it("um turno qualquer entre a oferta e o 'Si' também zera a continuação", async () => {
+      politica(...COM_TUDO);
+      const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+      llm.mockResolvedValue({ text: "Consigo sim. Quer o PDF do contrato do negócio 21658", toolCalls: [], usage: uso } as never);
+      await turno(app, FRASE_2, "f8", { referencias: referencias() });
+      llm.mockResolvedValue({ text: "Bom dia!", toolCalls: [], usage: uso } as never);
+      await turno(app, "bom dia", "f8");
+      llm.mockClear();
+      llm.mockResolvedValue({ text: "Sim o quê?", toolCalls: [], usage: uso } as never);
+      await turno(app, "Si", "f8");
+      expect(nomesDaChamada(0)).not.toContain("enviar_documento");
+    });
+
+    it("checkpoint antigo, sem o canal: o default é 'sem oferta' e o 'Si' não oferece nada", async () => {
+      politica(...COM_TUDO);
+      const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+      llm.mockResolvedValue({ text: "Sim o quê?", toolCalls: [], usage: uso } as never);
+      const r = await turno(app, "Si", "f9");
+      expect(nomesDaChamada(0)).not.toContain("enviar_documento");
+      expect(r.envioOfertado ?? null).toBeNull();
+    });
   });
 });

@@ -21,6 +21,13 @@ import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL
 import { respostaAoEnvioEmAberto } from "./ancora-do-envio";
 import { ENVIO_FALHOU, linhasDeOpcoes, reservaSemTextoDoModelo, respostaDoEnvioDoTurno } from "./resposta-do-envio";
 
+/** A oferta de envio de um turno (ver `MaxState.envioOfertado`). */
+export interface EnvioOfertado {
+  em: number;
+  /** O pedido de arquivo que abriu o envio; `null` quando o turno não foi um pedido (ex.: a pergunta do Max). */
+  pedido: string | null;
+}
+
 /**
  * A pergunta de envio que o Max deixou em aberto ("qual arquivo primeiro?", fix round 2). ATRAVESSA turnos (fora do
  * `RESET_DO_TURN`): a resposta chega na mensagem seguinte. `refs` são os códigos que a pergunta listou (vazio = todos
@@ -86,6 +93,8 @@ import {
   buscarNoRegistro,
   ferramentasDoTurno,
   continuaOEnvio,
+  pedidoQueAbreOEnvio,
+  textoDoPedidoDeEnvio,
   pedidoEmAberto,
   lerConfirmacao,
   podeEscrever,
@@ -737,12 +746,23 @@ export const MaxState = Annotation.Root({
   }),
 
   /**
-   * Quando o turno anterior OFERECEU `enviar_documento` ao modelo (relógio, ms). ATRAVESSA turns de propósito (não está
-   * no `RESET_DO_TURN`): "Si" depois de "quer o PDF do contrato?" não tem verbo nem substantivo, e só a oferta do turno
-   * anterior diz que é a continuação do envio. Cada `answer` na volta 0 o regrava (data ou `null`); vale por
-   * `REFERENCIA_TTL_MS`. Default `null`: checkpoint antigo não quebra.
+   * O que o turno que ACABOU de responder deixou de oferta de envio: quando ofereceu `enviar_documento` (relógio, ms) e
+   * o PEDIDO de arquivo que abriu o envio (texto da pessoa; `null` se o turno não foi um pedido de arquivo). Atravessa
+   * turns de propósito (não está no `RESET_DO_TURN`), mas só por UM: o `gate` (todo turno passa por ele, inclusive os de
+   * fluxo determinístico) o move para `envioAnterior` e o zera; o `answer` o regrava se oferecer de novo; o `tools` o
+   * zera quando um envio se completa. "Si" depois de "quer o PDF do contrato?" não tem verbo nem substantivo: só isto diz
+   * que é a continuação, e o pedido guardado é o que o despachante usa de âncora. Default `null`: checkpoint antigo não
+   * quebra e nada é oferecido.
    */
-  envioOfertadoEm: Annotation<number | null>({
+  envioOfertado: Annotation<EnvioOfertado | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
+  }),
+
+  /**
+   * `envioOfertado` do turno ANTERIOR, lido pelo `gate` no começo deste turno. Do turn: zerado no `RESET_DO_TURN`.
+   */
+  envioAnterior: Annotation<EnvioOfertado | null>({
     reducer: (_prev, next) => next,
     default: () => null,
   }),
@@ -2210,7 +2230,7 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     envioNoPrompt &&
     continuaOEnvio({
       texto: userText,
-      ofertadoEm: state.envioOfertadoEm,
+      ofertadoEm: state.envioAnterior?.em,
       falaDoMax: ultimaDoMax?.role === "assistant" ? ultimaDoMax.content : null,
       agora: Date.now(),
       ttlMs: REFERENCIA_TTL_MS,
@@ -2296,7 +2316,9 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
   const oferecidas =
     state.toolRounds === 0 ? [...oferta.entradas.map((e) => e.nome), ...googleDefs.map(e => e.name)] : daSegundaVolta.map((e) => e.nome);
   // Só a volta 0 grava: as seguintes herdam a oferta do turn.
-  const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null, envioOfertadoEm: oferecidas.includes("enviar_documento") ? Date.now() : null, ...(envioAberto?.resposta === "fora" ? { envioEmAberto: null } : {}) }
+  // O pedido que abriu o envio: o desta mensagem, se ela pede o arquivo; na confirmação ("Si"), o que o turno anterior guardou.
+  const pedidoDoEnvio = continuaEnvio !== "" ? state.envioAnterior?.pedido ?? null : pedidoQueAbreOEnvio(userText) ? userText : null;
+  const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null, envioOfertado: oferecidas.includes("enviar_documento") ? { em: Date.now(), pedido: pedidoDoEnvio } : null, ...(envioAberto?.resposta === "fora" ? { envioEmAberto: null } : {}) }
     : clarification?.options.length ? { queryOptions: { subjectKey: stageSubject, createdAt: Date.now(),
         options: clarification.options, offset: 0, numbered: false } } : {};
   // Turno que responde à pergunta de envio em aberto: a tool de envio diz que só o anexo listado vale (fix round 3).
@@ -2745,7 +2767,10 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     fromPhone: state.inbound.fromPhone,
     referencias: state.referencias,
     turno: state.inbound.messageId,
-    texto: textoDoTurno(state),
+    // "Si" depois de um pedido de arquivo: o pedido que abriu o envio vale junto com a confirmação (só para envio).
+    texto: chamadas.some((c) => c.name === "enviar_documento")
+      ? textoDoPedidoDeEnvio({ texto: textoDoTurno(state), anterior: state.envioAnterior, agora: Date.now(), ttlMs: REFERENCIA_TTL_MS })
+      : textoDoTurno(state),
     inboundEmMs: state.inbound.timestampMs,
     arquivosDoPedido: state.envioEmAberto?.refs ?? null,
   });
@@ -2816,6 +2841,8 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     // Mesma regra: nunca espalha lista vazia (o reducer a lê como reset).
     ...(anexos.length > 0 ? { anexos } : {}),
     ...(textosDeEnvio.length > 0 ? { textosDeEnvio } : {}),
+    // Envio concluído: a oferta acabou; um "ok" depois não pode convidar o modelo a mandar de novo.
+    ...(trilha.some((t) => t.name === "enviar_documento" && t.outcome === "ok") ? { envioOfertado: null } : {}),
   };
 }
 
@@ -3183,7 +3210,10 @@ function cronometrar(
   return async (state) => {
     const iniciadoEm = Date.now();
     runEvent("agent.started", no);
-    const update = blindarEnvioDeDocumento(state, blindarFalaV2(state, blindarFormularioV2(state, blindarCredito(state, await fn(state)))));
+    const bruto = blindarEnvioDeDocumento(state, blindarFalaV2(state, blindarFormularioV2(state, blindarCredito(state, await fn(state)))));
+    // A oferta de envio vale só para o turno SEGUINTE ao que a fez: o gate (toda mensagem passa por ele, mesmo a que
+    // um fluxo determinístico responde sem `answer`) a passa para `envioAnterior` e a zera. Quem oferecer de novo a regrava.
+    const update = no === "gate" ? { ...bruto, envioAnterior: state.envioOfertado, envioOfertado: null } : bruto;
     const specialized = (update.fluxo as {kind?:string}|null|undefined)?.kind ?? (no === "conduzir" ? state.fluxo?.kind : undefined);
     if (specialized) { runEvent("specialist.completed", specialized, { implementation: "deterministic-flow", model: null }); }
     runEvent("agent.completed", no, { durationMs: Date.now() - iniciadoEm });
@@ -3412,6 +3442,8 @@ export const RESET_DO_TURN = {
     // A oferta é do turn: herdada, deixaria o despachante aceitar chamada de
     // uma tool que este turn nem mostrou ao modelo.
     toolsOferecidas: [],
+    // Lido do turno anterior pelo `gate`, no começo de cada turno.
+    envioAnterior: null,
     timings: [],
     politicaIndisponivel: false,
     // M1 (PII) — mapa de tokenização é DO TURN. Ver o comentário no Annotation.

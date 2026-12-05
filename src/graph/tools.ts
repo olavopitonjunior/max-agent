@@ -7,7 +7,7 @@ import { ESTADOS_DE_PROPOSTA, PERIODOS_DE_METRICA, QUEBRAS_DE_METRICA } from "./
 import { ALIAS_DE_TIPO_DE_AVISO } from "./preferencias-contract";
 import { TIPOS_DE_ENVIO, REGRA_DO_CODIGO_DE_ENVIO } from "./documentos";
 import { NOMES_DE_ANEXO } from "./ancora-do-envio";
-import { SUBSTANTIVO_DE_DOCUMENTO } from "./pedido-de-documento";
+import { SUBSTANTIVO_DE_DOCUMENTO, pedeDocumento } from "./pedido-de-documento";
 import type { Candidate } from "@/lib/identity";
 import { captacaoLigada } from "./captacao-flags";
 import { normalizarParaIntencao, PEDE_CRIACAO, PEDE_CRIACAO_SEM_VERBO, toleranteNaOrg } from "./formularios/intencao";
@@ -1000,6 +1000,40 @@ export function continuaOEnvio(params: {
   if (!ehConfirmacaoCurta(params.texto)) return false;
   const recente = typeof params.ofertadoEm === "number" && params.ofertadoEm <= params.agora && params.agora - params.ofertadoEm <= params.ttlMs;
   return recente || perguntaDeEnvio(params.falaDoMax);
+}
+
+/**
+ * O pedido que ABRE um envio, a ponto de a confirmação seguinte ("Si") poder usá-lo como âncora do despachante: pede o
+ * ARQUIVO (verbo de envio ou de pedido + substantivo de documento, não proposta) E é só para a própria pessoa, sem
+ * gerar, alterar, aprovar, assinar nem mandar a outro. Pergunta sobre o documento ("já foi assinado?") nunca passa:
+ * a confirmação dela não é pedido de arquivo. Falha para o lado de não enviar.
+ */
+const ACAO_QUE_NAO_E_ENVIO = "(?:ger(?:a|ar|e|em)|cri(?:a|ar|e|em)|alter(?:a|ar|e|em)|edit(?:a|ar|e|em)|mud(?:a|ar|e|em)|troc(?:a|ar|e|em)|corrig(?:e|ir|ia)|aprov(?:a|ar|e|em)|assin(?:a|ar|e|em)|cancel(?:a|ar|e|em)|exclu(?:i|ir|a|am)|apag(?:a|ar|ue|uem)|reenvi(?:a|ar|e|em))";
+const OUTRA_ACAO_OU_DESTINATARIO = new RegExp(
+  `\\b${ACAO_QUE_NAO_E_ENVIO}\\b` +
+    "|\\b(?:pra|para|pro|ao)\\s+(?:(?:o|a|os|as|um|uma)\\s+)?(?!(?:mim|me|eu|negocio|contrato|assinatura|pasta|imovel|este|esse|esta|essa|ver|conferir)\\b)[a-z]{2,}",
+  "i"
+);
+export function pedidoQueAbreOEnvio(texto: string): boolean {
+  const t = normalizar(texto);
+  return ENVIO_NA_FRASE.test(t) && pedeDocumento(t) && !OUTRA_ACAO_OU_DESTINATARIO.test(t);
+}
+
+/**
+ * O texto contra o qual o despachante confere o envio. Na confirmação curta ("Si") logo depois de um turno que ofereceu
+ * o envio por um PEDIDO de arquivo, vale o pedido guardado junto com a confirmação; em qualquer outro turno, o texto
+ * da própria mensagem, como sempre. O pedido guardado só existe se ele passou por `pedidoQueAbreOEnvio`.
+ */
+export function textoDoPedidoDeEnvio(params: {
+  texto: string;
+  anterior: { em: number; pedido: string | null } | null | undefined;
+  agora: number;
+  ttlMs: number;
+}): string {
+  const { anterior } = params;
+  if (!anterior?.pedido || !ehConfirmacaoCurta(params.texto)) return params.texto;
+  if (anterior.em > params.agora || params.agora - anterior.em > params.ttlMs) return params.texto;
+  return `${anterior.pedido} ${params.texto}`;
 }
 
 const ENVIO_DESCRICAO =
