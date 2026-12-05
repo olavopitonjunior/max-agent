@@ -389,7 +389,7 @@ export async function conduzirV2(f0: FluxoFormularioV2, ctx: ContextoDoTurno, de
   // 1b. o envio para assinatura (PR-D, T13/T14): testemunhas, tipo, preflight, resumo e o "sim" que
   // manda. Roda antes do passo 2 porque a `chave` de um envio sem resposta é dele. `null` = a fala não é
   // do envio (o resto do condutor segue: extração, ficha).
-  if (f0.assinatura || (pedeEnvio(ctx.texto) && f0.proposalId)) {
+  if (f0.assinatura || (pedeEnvio(ctx.texto, ctx) && f0.proposalId)) {
     const envio = await conduzirAssinatura({ f0, options, obrigatorios, ctx, deps, cancelar, temPendencia });
     if (envio) return envio;
   }

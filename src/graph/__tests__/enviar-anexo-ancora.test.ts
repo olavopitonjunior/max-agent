@@ -1331,7 +1331,9 @@ describe("Round 7 fix 2 (grafo) — 'nao_oferecida' fica abaixo de todo resultad
     llm
       .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" } }], usage: uso } as never)
       .mockResolvedValue({ text: "Pronto, matrícula enviada ✅", toolCalls: [], usage: uso } as never);
-    const r = await run5("preciso da matrícula");
+    // Era "preciso da matrícula"; desde o aceite de 05/12/2026 o verbo de PEDIDO oferece o envio (R2a), e aqui a
+    // chamada tem de ser a de uma tool NÃO oferecida: uma pergunta de consulta ("já chegou?") não oferece.
+    const r = await run5("a matrícula já chegou?");
     expect(desfechos(r)).toEqual(["nao_oferecida"]);
     expect(enviosAoCM()).toEqual([]);
     expect(r.reply).toBe(ENVIO_NAO_FEITO);

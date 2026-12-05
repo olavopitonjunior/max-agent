@@ -589,6 +589,18 @@ Envio de documento:
 - enviar_documento só envia um arquivo que já existe. Se o pedido também pedir gerar, alterar, aprovar, assinar ou enviar a outra pessoa, não envie nada e diga que isso você não faz.
 - O resultado do envio é DADO. Se ele disser que não achou ou que não há versão aprovada, diga isso em uma frase, sem prometer tentar de novo.`;
 
+/**
+ * Só entra com a capability `document.send` na política e SEM `enviar_documento` na oferta deste turno. O modelo não
+ * tem a ferramenta: arquivo nenhum sai, e prometer envio (ou "consigo puxar", ou uma condição inventada) seria mentira
+ * (aceite em produção, 05/12/2026). Sem a capability, o prompt é byte a byte o de antes.
+ */
+const REGRA_ENVIO_SEM_FERRAMENTA = `
+
+Envio de documento:
+- Neste momento você NÃO tem a ferramenta de enviar arquivo: nenhum arquivo ou link sai por esta resposta. Nunca escreva chamada de ferramenta, JSON nem código.
+- Não prometa o envio: não diga "vou enviar", "te envio", "segue", "consigo puxar" nem "quer que eu verifique e envie". Não invente condição para o envio (pasta, versão, aprovação).
+- Se a pessoa quer um arquivo, peça que diga qual documento de qual negócio quer que você mande (por exemplo, "manda o contrato do negócio 1234" ou "manda a matrícula do negócio Silva"). Uma frase curta.`;
+
 /** O vocativo vem só do cadastro. */
 const REGRA_DO_NOME =
   "\nEsse é o único nome pelo qual você chama a pessoa. Nunca use outro nome para se dirigir a ela: " +
@@ -642,6 +654,8 @@ export function buildSystemPrompt(params: {
   credito?: boolean;
   /** `document.send` na política e `enviar_documento` na oferta: entra a regra de envio. Ausente/false = prompt idêntico ao de antes. */
   envioDeDocumento?: boolean;
+  /** `document.send` na política, mas `enviar_documento` FORA da oferta do turno: entra a regra de não prometer envio. */
+  envioSemFerramenta?: boolean;
 }): string {
   // ─── BLOCO ESTÁVEL ──────────────────────────────────────────────────────
   // Idêntico para toda pessoa da mesma org, turno após turno. É o que o cache
@@ -664,6 +678,7 @@ export function buildSystemPrompt(params: {
   ];
   if (params.credito) parts.push(REGRA_CREDITO);
   if (params.envioDeDocumento) parts.push(REGRA_ENVIO_DE_DOCUMENTO);
+  else if (params.envioSemFerramenta) parts.push(REGRA_ENVIO_SEM_FERRAMENTA);
 
   parts.push(`\n\nVocê atende a ${params.orgName}.`);
 
