@@ -1,6 +1,7 @@
 import type { KnowledgeHit } from "@/lib/cm";
 import { nomeDoAgente } from "@/lib/deploy-profile";
 import { REGRA_DO_CODIGO_DE_ENVIO } from "./documentos";
+import type { PerguntaDoEnvio } from "./ancora-do-envio";
 
 /**
  * Prompt do Max.
@@ -439,12 +440,36 @@ const RECEBIDO_POR: Record<"audio" | "image", string> = {
  * primeira como a segunda mentiria para a pessoa sobre a carteira dela.
  */
 export function fenceToolResults(
-  results: { tool: string; items: unknown[] | null; truncated: boolean; hasMore?: boolean; clarification?: { field: "estado"; options: string[] }; motivo?: "referencia_invalida" | "negocio_nao_encontrado" | "documento_invalido"; documentos?: { nome: string; ref: string; negocio?: string }[]; desambiguar?: boolean }[]
+  results: { tool: string; items: unknown[] | null; truncated: boolean; hasMore?: boolean; clarification?: { field: "estado"; options: string[] }; motivo?: "referencia_invalida" | "negocio_nao_encontrado" | "documento_invalido" | "documento_pergunta"; documentos?: { nome: string; ref: string; negocio?: string }[]; pergunta?: PerguntaDoEnvio; desambiguar?: boolean }[]
 ): string {
   if (results.length === 0) return "";
 
   const blocos = results
     .map((r) => {
+      if (r.items === null && r.motivo === "documento_pergunta") {
+        // A âncora do envio (`ancora-do-envio.ts`) decidiu PERGUNTAR: o texto da pessoa não aponta um arquivo só (ou
+        // não pede o contrato / as certidões). Nada saiu e nada sai neste turno. Os nomes vão SEM o código: não há
+        // envio a fazer agora; a pessoa responde com o nome e o próximo turno envia.
+        const opcoes = (r.documentos ?? []).map((d) => {
+          const negocio = d.negocio ? ` (negócio: ${d.negocio.replace(/\s+/g, " ").slice(0, 60)})` : "";
+          return `- ${d.nome.replace(/\s+/g, " ").slice(0, 80)}${negocio}`;
+        }).join("\n");
+        const lista = opcoes ? `\n${escaparDelimitadores(opcoes)}` : "";
+        const causa = {
+          varios: `Mais de um arquivo combina com o que a pessoa pediu. Pergunte qual deles é, pelo nome (e o negócio, se forem de negócios diferentes):${lista}`,
+          nenhum: `Nenhum arquivo da pasta tem o nome que a pessoa pediu. Diga que não encontrou esse documento na pasta e pergunte qual arquivo ela quer, pelo nome.${lista ? ` Arquivos que podem ser enviados:${lista}` : ""}`,
+          sem_nome: `A pessoa não disse o NOME do arquivo (número ou posição na lista não identificam arquivo). Pergunte qual arquivo ela quer, pelo nome.${lista ? ` Arquivos que podem ser enviados:${lista}` : ""}`,
+          contrato_nao_pedido: "A pessoa não pediu o contrato do negócio (contrato social, matrícula, RG e afins são arquivos da pasta). Pergunte qual documento ela quer, pelo nome.",
+          certidoes_nao_pedidas: "A pessoa não pediu as certidões. Pergunte qual documento ela quer, pelo nome.",
+          um_por_vez: `A pessoa pediu mais de um arquivo de uma vez (ou pediu excluindo algum). O envio é UM arquivo por vez: pergunte qual arquivo ela quer primeiro, pelo nome, e diga que depois ela pode pedir os outros, um de cada vez.${lista ? ` Arquivos que podem ser enviados:${lista}` : ""}`,
+          contrato_ou_anexo: "A pessoa citou o contrato do negócio e outro documento. Pergunte qual documento ela quer receber agora, pelo nome.",
+          qual_negocio: `A pessoa citou mais de um negócio. Pergunte de qual negócio é o documento:${lista}`,
+        }[r.pergunta ?? "sem_nome"];
+        return `<dados_do_sistema origem="${r.tool}" documento_pergunta="true">
+Nada foi enviado e nada será enviado neste turno. Nunca diga que enviou ou que vai enviar, e não chame enviar_documento de novo agora.
+${causa}
+</dados_do_sistema>`;
+      }
       if (r.items === null && r.motivo === "documento_invalido") {
         // Envio de anexo com código que não resolve: nada saiu. Nunca "não há negócio" (o negócio não era o problema)
         // nem "tente mais tarde". As opções são do mapa vigente; o nome é de terceiro e passa pela cerca.
@@ -615,7 +640,7 @@ export function buildSystemPrompt(params: {
    */
   criacao?: "disponivel" | "sem_login" | "sem_politica";
   /** Resultado das tools de leitura deste turn, já cercado. */
-  toolResults?: { tool: string; items: unknown[] | null; truncated: boolean; clarification?: { field: "estado"; options: string[] }; motivo?: "referencia_invalida" | "negocio_nao_encontrado" | "documento_invalido"; documentos?: { nome: string; ref: string; negocio?: string }[]; desambiguar?: boolean }[];
+  toolResults?: { tool: string; items: unknown[] | null; truncated: boolean; clarification?: { field: "estado"; options: string[] }; motivo?: "referencia_invalida" | "negocio_nao_encontrado" | "documento_invalido" | "documento_pergunta"; documentos?: { nome: string; ref: string; negocio?: string }[]; pergunta?: PerguntaDoEnvio; desambiguar?: boolean }[];
   /** Flag `MAX_CREDITO` ligada: entra a regra de crédito. */
   credito?: boolean;
   /** `document.send` na política e `enviar_documento` na oferta: entra a regra de envio. Ausente/false = prompt idêntico ao de antes. */

@@ -288,7 +288,7 @@ describe("o link assinado nunca vai ao modelo, e o texto do sistema sai depois d
     expect(historico).toContain("[link enviado]");
   });
 
-  it("dois enviar_documento no mesmo turno: os dois textos chegam inteiros, sem chamar o modelo para compô-los", async () => {
+  it("dois enviar_documento IGUAIS no mesmo turno: UMA chamada ao CM (fix round 1, C1), o texto chega inteiro, sem chamar o modelo", async () => {
     servidor();
     llm.mockResolvedValueOnce({
       text: "",
@@ -299,13 +299,15 @@ describe("o link assinado nunca vai ao modelo, e o texto do sistema sai depois d
 
     const r = await run("me manda o contrato do negócio 1 duas vezes");
 
-    expect(escopo).toHaveBeenCalledTimes(2);
+    expect(escopo).toHaveBeenCalledTimes(1);
     expect(llm).toHaveBeenCalledTimes(1);
-    expect((r.reply as string).split(LINK_REAL)).toHaveLength(3);
+    expect((r.reply as string).split(LINK_REAL)).toHaveLength(2);
     expect(tudoQueFoiAoModelo()).not.toContain(TOKEN_REAL);
   });
 
-  it("envio que falha ao lado de um que deu certo: o modelo compõe (sem link) e o texto do sistema do que deu certo vem depois", async () => {
+  // Fix round 2 (minor a): um envio por turno para TODOS os tipos. "Contrato + certidões" na mesma volta não envia
+  // nenhum dos dois (pergunta qual primeiro); o caso "um falha ao lado de um que deu certo" deixou de existir na volta.
+  it("contrato + certidões na mesma volta: nada chega ao CM, o modelo pergunta e nenhum link sai", async () => {
     escopo.mockImplementation((async (p: { args?: { tipo?: string } }) =>
       p.args?.tipo === "contrato" ? { items: [itemReal()], truncated: false } : null) as never);
     llm.mockResolvedValueOnce({
@@ -317,9 +319,9 @@ describe("o link assinado nunca vai ao modelo, e o texto do sistema sai depois d
 
     const r = await run("me manda o contrato e as certidões do negócio 1");
 
+    expect(escopo).not.toHaveBeenCalled();
     expect(llm).toHaveBeenCalledTimes(2);
-    expect(r.reply).toMatch(/^O ZIP das certidões não consegui agora\./);
-    expect(r.reply).toContain(LINK_REAL);
+    expect(r.reply).not.toContain(LINK_REAL);
     expect(tudoQueFoiAoModelo()).not.toContain(TOKEN_REAL);
   });
 
