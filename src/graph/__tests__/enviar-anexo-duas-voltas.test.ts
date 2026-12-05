@@ -57,6 +57,16 @@ async function run(text: string, comLista: boolean) {
   } as never);
 }
 
+/**
+ * O modelo roteirizado da volta `volta`: lê o código `[envio: arq-xxxx]` da linha do RG no que recebeu e o passa em
+ * `documento_ref` (contrato da rodada 3; antes era `documento_numero` com o número do mapa).
+ */
+const envioPeloCodigo = (volta: number) => async () => {
+  const lido = JSON.stringify(llm.mock.calls[volta]?.[0] ?? {});
+  const ref = lido.match(/RG do vendedor\.pdf \[envio: (arq-[a-z]{4})\]/)?.[1] ?? null;
+  return { text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: ref } }], usage: uso };
+};
+
 const nomesDasTools = (chamada: number) =>
   ((llm.mock.calls[chamada]?.[0].tools ?? []) as { name: string }[]).map((t) => t.name);
 const verbos = () => escopo.mock.calls.map((c) => (c[0] as { verb: string }).verb);
@@ -86,8 +96,8 @@ describe("enviar_documento tipo anexo: a volta seguinte à lista de documentos T
   it("lista de negócios do turno anterior: listar_documentos na volta 0, enviar_documento na volta 1", async () => {
     llm
       .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_documentos", args: { numero: 1 } }], usage: uso } as never)
-      // O vetor tem UM anexo (att-1): o código o numera depois do negócio 1, então ele é o "2".
-      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_numero: 2 } }], usage: uso } as never)
+      // O vetor tem UM anexo (att-1): o modelo copia o código da linha dele.
+      .mockImplementationOnce(envioPeloCodigo(1) as never)
       .mockResolvedValue({ text: "Mandei.", toolCalls: [], usage: uso } as never);
 
     const r = await run("manda o documento do RG do item 1", true);
@@ -103,8 +113,8 @@ describe("enviar_documento tipo anexo: a volta seguinte à lista de documentos T
     llm
       .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: { busca: "Rua A" } }], usage: uso } as never)
       .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_documentos", args: { numero: 1 } }], usage: uso } as never)
-      // Negócio 1; o anexo, numerado depois dele, é o 2.
-      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_numero: 2 } }], usage: uso } as never)
+      // Negócio 1; o modelo copia o código da linha do anexo.
+      .mockImplementationOnce(envioPeloCodigo(2) as never)
       .mockResolvedValue({ text: "Mandei.", toolCalls: [], usage: uso } as never);
 
     await run("manda o documento do RG do negócio Rua A", false);
@@ -117,7 +127,7 @@ describe("enviar_documento tipo anexo: a volta seguinte à lista de documentos T
   it("depois do envio nada é oferecido (a volta que compõe a resposta não manda de novo)", async () => {
     llm
       .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_documentos", args: { numero: 1 } }], usage: uso } as never)
-      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_numero: 2 } }], usage: uso } as never)
+      .mockImplementationOnce(envioPeloCodigo(1) as never)
       .mockResolvedValue({ text: "Mandei.", toolCalls: [], usage: uso } as never);
 
     await run("manda o documento do RG do item 1", true);

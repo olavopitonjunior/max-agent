@@ -118,7 +118,7 @@ import {
   textoSemLeituraDeMidia,
   TEXTO_ASSUNTO_BLOQUEADO,
 } from "./prompt";
-import { limitarTamanho, paraWhatsApp, sanitizar, travarCriacaoFalsa } from "./compose";
+import { limitarTamanho, paraWhatsApp, sanitizar, semCodigoDeEnvio, travarCriacaoFalsa } from "./compose";
 import { corrigirContagemMostrada, limparRotuloInterno } from "./lista-contagem";
 import { resolverPolitica, type Capability } from "./policy";
 import {
@@ -2470,7 +2470,10 @@ function anexarTextosDeEnvio(state: MaxStateType, modelo: string): { reply: stri
 async function compose(state: MaxStateType): Promise<MaxUpdate> {
   if (state.draft === null) return {};
 
-  const { texto, bloqueios } = sanitizar(TURNO_CRU.get(state.inbound.messageId)?.draft ?? state.draft);
+  const saneado = sanitizar(TURNO_CRU.get(state.inbound.messageId)?.draft ?? state.draft);
+  const { bloqueios } = saneado;
+  // O código de envio de anexo (`arq-xxxx`) é interno: nunca vai à pessoa.
+  const texto = semCodigoDeEnvio(saneado.texto);
 
   if (bloqueios.length > 0) {
     // Nível de aviso e não de erro: o turno saiu, e o que se quer é o padrão
