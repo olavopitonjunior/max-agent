@@ -897,8 +897,14 @@ const CERTIDOES_DESCRICAO =
   "Se não houver lista anterior, chame listar_negocios primeiro; nunca escolha um negócio por conta própria. " +
   "Proposta já convertida em negócio: consulte pelo negócio.";
 
-/** Prefiltro de `listar_documentos`: generoso (documento, anexo, arquivo, pasta). */
-const DOCUMENTO_NA_FRASE = /documento|anexo|arquivo|pasta/i;
+/**
+ * Nomes de arquivo da pasta do negócio que a pessoa pede pelo nome ("manda a matrícula", "o RG", "o contrato social").
+ * UMA lista para os dois prefiltros (`listar_documentos` e `enviar_documento`): com listas separadas, o pedido pelo
+ * nome oferecia uma tool só (ou nenhuma) e o envio do anexo não fechava (aceite em staging, 04/12/2026).
+ */
+const NOMES_DE_ANEXO = "matr[ií]cula|\\brg\\b|\\bcnh\\b|escritura|comprovante|\\biptu\\b|laudo|procura[cç][aã]o|contrato social|habite";
+/** Prefiltro de `listar_documentos`: generoso (documento, anexo, arquivo, pasta e os nomes de anexo). */
+const DOCUMENTO_NA_FRASE = new RegExp(`documento|anexo|arquivo|pasta|${NOMES_DE_ANEXO}`, "i");
 const DOCUMENTOS_DESCRICAO =
   "Lista os documentos de UM negócio (ou de uma proposta) que já apareceu numa lista, escolhido pelo número " +
   "(o \"n\" da lista anterior): nome, de onde vem (anexo, contrato aprovado ou contrato assinado), categoria, data e onde abrir na tela. " +
@@ -927,14 +933,14 @@ const COBRANCA_DESCRICAO =
  * identidade e o servidor, e o texto da tool diz que é só para a própria pessoa.
  */
 const VERBO_DE_ENVIO = "(?:mand(?:a|e|ar)|envi(?:a|e|ar)|pass(?:a|e|ar)|baix(?:a|e|ar))";
-const SUBSTANTIVO_DE_DOCUMENTO = "(?:contrato|certid|relat[oó]rio|\\bzip\\b|pasta|documento|anexo|arquivo|\\bpdf\\b)";
+const SUBSTANTIVO_DE_DOCUMENTO = `(?:contrato|certid|relat[oó]rio|\\bzip\\b|pasta|documento|anexo|arquivo|\\bpdf\\b|${NOMES_DE_ANEXO})`;
 const ENVIO_NA_FRASE = new RegExp(
   `\\b${VERBO_DE_ENVIO}\\b[^.?!]{0,80}${SUBSTANTIVO_DE_DOCUMENTO}|${SUBSTANTIVO_DE_DOCUMENTO}[^.?!]{0,80}\\b${VERBO_DE_ENVIO}\\b|^\\s*(?:me\\s+)?${VERBO_DE_ENVIO}\\s+(?:o|a)?\\s*(?:n[uú]mero\\s*)?\\d+\\b`,
   "i"
 );
 const ENVIO_DESCRICAO =
   "Manda UM documento de um negócio que já apareceu numa lista para o WhatsApp DESTA conversa (de quem pediu), escolhido pelo número " +
-  "(o \"n\" da lista anterior). tipo: contrato (a última versão aprovada do contrato), certidoes_zip (a pasta de certidões em ZIP), " +
+  "(o \"n\" da lista anterior). tipo: contrato (SÓ o contrato do próprio negócio, a última versão aprovada; qualquer documento citado pelo nome, como contrato social, matrícula, RG ou escritura, é anexo), certidoes_zip (a pasta de certidões em ZIP), " +
   "certidoes_relatorio (só o relatório de certidões), certidoes_link (o link de compartilhamento das certidões) ou anexo (um arquivo da pasta). " +
   "Para tipo anexo, chame listar_documentos antes e passe em documento_numero o número do arquivo na lista dele; nunca invente. " +
   "Só para a própria pessoa: nunca para cliente, parte ou terceiro; se pedirem para mandar a outra pessoa, diga que só envia para quem pediu. " +
@@ -1390,10 +1396,20 @@ export function ferramentasDoTurno(params: {
     fluxoV2: params.fluxoV2,
     catalogo: catalogoDeLeitura,
   });
+  // `enviar_documento` do anexo precisa do número que só o `listar_documentos` dá: oferecido o envio, a lista vai junto
+  // (se a política a concede; o catálogo já está filtrado por identidade e por `MAX_EXTENDED_QUERIES`). Nunca o contrário.
+  const lista = catalogoDeLeitura.find((e) => e.verb === "document.list");
+  const leituraComLista =
+    lista &&
+    leitura.tools.some((t) => t.verb === "document.send") &&
+    !leitura.tools.some((t) => t.verb === "document.list") &&
+    params.policy.includes(lista.capability)
+      ? [...leitura.tools, lista]
+      : leitura.tools;
   return {
     entradas: [
       ...escrita.map((e) => comDataDeHoje(e, params.agora)),
-      ...leitura.tools.map((e) => comFiltroDeAvisos(e, params.policy, params.identity)),
+      ...leituraComLista.map((e) => comFiltroDeAvisos(e, params.policy, params.identity)),
     ],
     cortadas: leitura.cortadas,
   };
@@ -1436,6 +1452,42 @@ export function leiturasDeSegundaVolta(params: {
       params.oferecidas.includes(e.nome) &&
       CONSOME_LISTA_DE_NEGOCIOS.has(e.verb) &&
       (e.def.parameters as { required?: string[] }).required?.includes("numero") === true &&
+      params.policy.includes(e.capability) &&
+      !(e.soUsuario && params.identity.kind !== "user")
+  );
+}
+
+/**
+ * O `enviar_documento` da volta que vem DEPOIS de um `listar_documentos` deste turno (envio de UM anexo).
+ *
+ * O anexo é o único tipo de envio que precisa de duas leituras em sequência: a lista dá o número do arquivo
+ * (o código o numera, o modelo nunca vê id) e só depois o envio o aponta. `leiturasDeSegundaVolta` não cobre
+ * isso: ela exige lista de NEGÓCIOS deste turno (aqui a lista costuma ser do turno anterior) e só vale na
+ * volta 1 (com busca por nome, os documentos são listados na 1 e o envio cai na 2). Sem a ferramenta nessa
+ * volta o modelo respondia "vou te enviar" sem enviar (aceite em staging, 04/12/2026).
+ *
+ * Reoferece SÓ `enviar_documento`, e só quando: (1) foi oferecido na volta 0; (2) `listar_documentos` deu certo
+ * NESTE turno (o `toolLog` é zerado a cada turno) e o mapa já tem o arquivo numerado; (3) o envio ainda não foi
+ * tentado neste turno (depois dele a volta é a de compor a resposta, sem ferramenta, e um erro não vira laço);
+ * (4) a política e a identidade ainda permitem.
+ */
+export function envioDeAnexoDaVolta(params: {
+  oferecidas: readonly string[];
+  toolLog: readonly { name: string; outcome: string }[];
+  referencias: { itens: readonly { tipo: string }[] } | null;
+  policy: readonly Capability[];
+  identity: Candidate;
+  packs?: readonly ToolPack[];
+}): EntradaDeLeitura[] {
+  const listouDocumentos = params.toolLog.some((l) => l.name === "listar_documentos" && l.outcome === "ok");
+  const jaTentouEnviar = params.toolLog.some((l) => l.name === "enviar_documento");
+  if (!listouDocumentos || jaTentouEnviar) return [];
+  if (!params.referencias?.itens.some((i) => i.tipo === "documento")) return [];
+  return entradasDoDeploy(params.packs).filter(
+    (e): e is EntradaDeLeitura =>
+      e.tipo === "leitura" &&
+      e.verb === "document.send" &&
+      params.oferecidas.includes(e.nome) &&
       params.policy.includes(e.capability) &&
       !(e.soUsuario && params.identity.kind !== "user")
   );

@@ -191,6 +191,9 @@ describe("regra de prompt do envio: só com a capability ligada", () => {
     expect(system).toMatch(/só envia um arquivo que já existe/);
     expect(system).toMatch(/gerar, alterar, aprovar, assinar ou enviar a outra pessoa, não envie nada e diga que isso você não faz/);
     expect(system).toMatch(/nunca escreva nem copie link/);
+    // Um arquivo específico da pasta: lista e depois envio (tipo anexo + documento_numero), sem prometer envio.
+    expect(system).toMatch(/listar_documentos e, na volta seguinte, enviar_documento com tipo anexo e o documento_numero da lista/);
+    expect(system).toMatch(/Nunca diga que vai enviar sem chamar enviar_documento/);
   });
 
   it("capability desligada: o prompt NÃO traz a regra", async () => {

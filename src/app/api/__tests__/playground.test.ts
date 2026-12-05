@@ -10,6 +10,8 @@ vi.mock('@/lib/checkpointer-reset',()=>({limparThreadDoCheckpointer:vi.fn(async(
 const {POST}=await import('@/app/api/admin/playground/v1/route');
 const {resolveIdentity}=await import('@/lib/identity');
 const {limparThreadDoCheckpointer}=await import('@/lib/checkpointer-reset');
+const {invokeIsolatedGraph}=await import('@/graph/graph');
+const {savePlaygroundMessage}=await import('@/lib/runtime/playground');
 const {bindPlaygroundSession,startTask}=await import('@/lib/runtime/store');
 const body={orgId:'org-1',phone:'+5511999990000',sessionId:'11111111-1111-4111-8111-111111111111',requestId:'22222222-2222-4222-8222-222222222222',text:'oi'};
 function req(data:unknown,signed=true){const raw=JSON.stringify(data),ts=String(Date.now());return new NextRequest('https://max.test/api/admin/playground/v1',{method:'POST',body:raw,headers:signed?{'x-max-timestamp':ts,'x-max-signature':sign(ts,raw,'fixture-secret')}:{}});}
@@ -24,4 +26,26 @@ describe('isolated playground route',()=>{
  it('rejects session reused across tenant/person/mode',async()=>{vi.mocked(bindPlaygroundSession).mockResolvedValue(false);expect((await POST(req(body))).status).toBe(409);});
  it('reserves request atomically before reset/graph invocation',async()=>{vi.mocked(startTask).mockResolvedValue(false);expect((await POST(req({...body,novo:true}))).status).toBe(409);expect(limparThreadDoCheckpointer).not.toHaveBeenCalled();});
  it('staging validates resolved tenant before binding session',async()=>{vi.stubEnv('MAX_PLAYGROUND_STAGING_IDENTITIES',JSON.stringify([{orgId:body.orgId,phone:body.phone}]));vi.mocked(resolveIdentity).mockResolvedValue({kind:'unknown'});expect((await POST(req({...body,mode:'staging'}))).status).toBe(409);expect(bindPlaygroundSession).not.toHaveBeenCalled();});
+});
+describe('playground: a cópia gravada não guarda link assinado',()=>{
+ const TOKEN='TOKEN-DE-TESTE.ASSINATURA-DE-TESTE';
+ const DOWNLOAD=`https://staging.imobpro.ia.br/api/public/max-documento?t=${TOKEN}`;
+ const CERTIDOES=`https://staging.imobpro.ia.br/s/certidoes/${TOKEN}`;
+ it('grava o marcador no lugar do link de download e do link das certidões; a resposta ao admin segue com o link',async()=>{
+  const reply=`Contrato v3. Baixe aqui: ${DOWNLOAD} (vale por 10 minutos)\nCertidões: ${CERTIDOES} Válido até 05/12/2026`;
+  vi.mocked(invokeIsolatedGraph).mockResolvedValueOnce({reply,toolLog:[],usage:[],timings:[]} as never);
+  const response=await POST(req(body));
+  expect(response.status).toBe(200);
+  const gravados=vi.mocked(savePlaygroundMessage).mock.calls.map(c=>c[3]);
+  const assistant=vi.mocked(savePlaygroundMessage).mock.calls.find(c=>c[2]==='assistant')![3];
+  expect(assistant).toContain('[link enviado]');
+  for(const texto of gravados){expect(texto).not.toContain(TOKEN);expect(texto).not.toContain('max-documento');expect(texto).not.toContain('/s/certidoes/');}
+  const resposta=await response.json();
+  expect(resposta.reply).toContain(DOWNLOAD);
+ });
+ it('texto sem link grava igual',async()=>{
+  vi.mocked(invokeIsolatedGraph).mockResolvedValueOnce({reply:'Sem link aqui.',toolLog:[],usage:[],timings:[]} as never);
+  await POST(req(body));
+  expect(vi.mocked(savePlaygroundMessage).mock.calls.find(c=>c[2]==='assistant')![3]).toBe('Sem link aqui.');
+ });
 });
