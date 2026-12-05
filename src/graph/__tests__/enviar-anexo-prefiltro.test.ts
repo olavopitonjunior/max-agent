@@ -51,7 +51,8 @@ describe("prefiltro: o arquivo pedido pelo nome oferece a lista E o envio", () =
   });
 
   it("só document.list na política: a lista é oferecida e o envio nunca", () => {
-    const nomes = oferta("manda a matrícula do item 1", ["deal.list", "document.list"]);
+    // Sem document.send o prefiltro é o de antes do envio: o nome do arquivo sozinho não oferece a lista (ver o bloco abaixo).
+    const nomes = oferta("manda o documento do item 1", ["deal.list", "document.list"]);
     expect(nomes).toContain("listar_documentos");
     expect(nomes).not.toContain("enviar_documento");
   });
@@ -86,6 +87,30 @@ describe("prefiltro: o arquivo pedido pelo nome oferece a lista E o envio", () =
 
   it("'manda o contrato social do item 1' não cai na recusa de contrato (com a capacidade ligada)", () => {
     expect(pedeAcaoForaDoMax("manda o contrato social do item 1", { envioDeDocumento: true })).toBeNull();
+  });
+});
+
+describe("prefiltro de listar_documentos: o nome de arquivo só amplia com document.send na política", () => {
+  const SEM_ENVIO: Capability[] = ["deal.list", "document.list", "charge.status"];
+
+  it("sem document.send: 'valor do IPTU' NÃO oferece listar_documentos (prefiltro de antes do envio)", () => {
+    expect(oferta("qual o valor do IPTU do negócio 2?", SEM_ENVIO)).not.toContain("listar_documentos");
+  });
+
+  it("sem document.send: o pedido pela palavra 'documentos' continua oferecendo listar_documentos", () => {
+    expect(oferta("lista os documentos do negócio 2", SEM_ENVIO)).toContain("listar_documentos");
+  });
+
+  it("sem document.send: nome de arquivo (matrícula, RG) não oferece listar_documentos", () => {
+    for (const frase of ["manda a matrícula do negócio 2", "qual o RG do cliente do negócio 2?"]) {
+      expect(oferta(frase, SEM_ENVIO)).not.toContain("listar_documentos");
+    }
+  });
+
+  it("com document.send + document.list: 'manda a matrícula' oferece a lista e o envio", () => {
+    const nomes = oferta("manda a matrícula do negócio 2", ["deal.list", "document.list", "document.send"]);
+    expect(nomes).toContain("listar_documentos");
+    expect(nomes).toContain("enviar_documento");
   });
 });
 
