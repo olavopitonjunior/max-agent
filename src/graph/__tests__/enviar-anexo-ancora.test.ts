@@ -1034,10 +1034,11 @@ describe("Round 6 fix (grafo) — no turno de envio a resposta é do servidor; o
     expect(reply).not.toMatch(/não escreva|acrescenta|Pergunte|A pessoa/);
   });
 
-  it("ENVIOU, modelo escreve uma frase curta sem pergunta -> ela fica, antes do bloco do servidor", async () => {
+  it("Round 7 fix: ENVIOU, modelo escreve uma frase curta sem pergunta -> ela também sai; só o bloco do servidor", async () => {
     comPasta5();
     const r = await envioComFala("manda o teste-cndt-marcos.pdf", ERRADO, "Certo.");
-    expect((r.reply as string).startsWith('Certo.\n\nAqui está "teste-cndt-marcos.pdf"')).toBe(true);
+    expect((r.reply as string).startsWith('Aqui está "teste-cndt-marcos.pdf"')).toBe(true);
+    expect(r.reply).not.toMatch(/Certo\./);
   });
 
   it.each(FALAS_DO_MODELO)("PERGUNTOU ('já recebi o contrato, manda a matrícula'), modelo '%s' -> o modelo fixo do servidor", async (_caso, fala) => {
@@ -1103,5 +1104,257 @@ describe("Round 6 fix (grafo) — no turno de envio a resposta é do servidor; o
       .mockResolvedValue({ text: "Encontrei 11 arquivos. Qual você quer?", toolCalls: [], usage: uso } as never);
     const r = await run5("lista os documentos do negócio 1");
     expect(r.reply).toBe("Encontrei 11 arquivos. Qual você quer?");
+  });
+});
+
+// ─── Round 7 fix: em TODO turno de documento a resposta é SÓ do servidor (staging rodada 7, pós #253) ─────────────
+
+const { ENVIO_FALHOU, ENVIO_NAO_AUTORIZADO } = await import("../resposta-do-envio");
+
+/** As falas reais da rodada 7: afirmação falsa de envio e pedido de negócio que contradiz o servidor. */
+const FALAS_R7 = ["Perfeito — matrícula enviada ✅", "Consigo sim — só preciso que você me diga qual negócio"];
+const LIMITE = "Você chegou ao limite de envios de documentos por hora. Tente de novo mais tarde.";
+const SEM_LINK = "Esse negócio não tem um link de certidões ativo no momento.";
+
+function semFalaDoModelo(reply: string) {
+  expect(reply).not.toMatch(/enviada ✅|Perfeito|Consigo sim|qual negócio/);
+}
+function comEnvioRespondendo(resposta: unknown) {
+  escopo.mockImplementation((async (p: { verb: string }) => {
+    if (p.verb === "document.list") return pasta5();
+    if (p.verb === "document.send") return resposta;
+    return { items: [], truncated: false };
+  }) as never);
+}
+
+describe("Round 7 fix (grafo) — o texto livre do modelo nunca sai num turno de documento", () => {
+  const ERRADO = (i: number) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") });
+
+  it.each(FALAS_R7)("ENVIOU por link (fallback), modelo '%s' -> só o bloco do servidor", async (fala) => {
+    comPasta5();
+    const r = await envioComFala("manda o teste-cndt-marcos.pdf", ERRADO, fala);
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-marcos" }]);
+    const reply = r.reply as string;
+    expect(reply.split("\n").filter((l) => !/^https:\/\//.test(l))).toEqual(['Aqui está "teste-cndt-marcos.pdf":', "O link vale por 10 minutos."]);
+    semFalaDoModelo(reply);
+  });
+
+  it.each(FALAS_R7)("ZIP das certidões, modelo '%s' -> só o bloco do servidor", async (fala) => {
+    comPasta5();
+    const r = await envioComFala("manda a pasta de certidões", () => ({ numero: 1, tipo: "certidoes_zip" }), fala);
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "certidoes_zip" }]);
+    const reply = r.reply as string;
+    expect(reply.split("\n").filter((l) => !/^https:\/\//.test(l))).toEqual(['Aqui está "Relatorio de certidoes.pdf":', "O link vale por 10 minutos."]);
+    semFalaDoModelo(reply);
+  });
+
+  it.each(FALAS_R7)("LIMITE, modelo '%s' -> a frase do limite, e nada mais", async (fala) => {
+    comEnvioRespondendo({ items: [], truncated: false, motivo: "limite_excedido" });
+    const r = await envioComFala("manda o teste-cndt-marcos.pdf", ERRADO, fala);
+    expect(r.reply).toBe(LIMITE);
+  });
+
+  it.each(FALAS_R7)("SEM LINK ATIVO, modelo '%s' -> a frase do servidor, e nada mais", async (fala) => {
+    comEnvioRespondendo({ items: [], truncated: false, motivo: "sem_link_ativo" });
+    const r = await envioComFala("manda o link das certidões", () => ({ numero: 1, tipo: "certidoes_link" }), fala);
+    expect(r.reply).toBe(SEM_LINK);
+  });
+
+  it.each(FALAS_R7.flatMap((fala) => [[fala, null], [fala, { items: [{ estranho: true }], truncated: false }]] as const))(
+    "ERRO do CM, modelo '%s' (resposta %j) -> o modelo fixo de erro",
+    async (fala, resposta) => {
+      comEnvioRespondendo(resposta);
+      const r = await envioComFala("manda o teste-cndt-marcos.pdf", ERRADO, fala);
+      expect(r.reply).toBe(ENVIO_FALHOU);
+    }
+  );
+
+  it("Round 7 fix 2: sem document.send a tool nem é oferecida; a chamada (não oferecida) não reescreve a fala do modelo", async () => {
+    profile.mockResolvedValue({ enabled: true, model: "x", maxPolicy: { byRole: { admin: ["deal.list", "document.list"] } } } as never);
+    comPasta5();
+    // Sem document.send a lista não leva código de envio: o modelo inventa um.
+    const fala = "Não consigo mandar documento por aqui.";
+    const r = await envioComFala("manda o teste-cndt-marcos.pdf", () => ({ numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" }), fala);
+    expect(enviosAoCM()).toEqual([]);
+    expect(r.reply).toBe(fala);
+    expect(r.reply).not.toBe(ENVIO_NAO_AUTORIZADO);
+  });
+
+  it.each(FALAS_R7)("PERGUNTOU, modelo '%s' -> só o modelo fixo da pergunta", async (fala) => {
+    comPasta5();
+    const r = await envioComFala("já recebi o contrato, manda a matrícula", () => ({ numero: 1, tipo: "contrato" }), fala);
+    expect(r.reply).toBe("Você citou o contrato e outro documento. Qual deles você quer receber agora?");
+  });
+
+  it("o modelo escreve na MESMA volta da chamada e depois de novo -> nenhuma das falas sai", async () => {
+    comPasta5();
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_documentos", args: { numero: 1 } }], usage: uso } as never)
+      .mockImplementationOnce((async () => ({ text: "Perfeito — matrícula enviada ✅", usage: uso, toolCalls: [{ name: "enviar_documento", args: ERRADO(1) }] })) as never)
+      .mockResolvedValue({ text: "Consigo sim — só preciso que você me diga qual negócio", toolCalls: [], usage: uso } as never);
+    const r = await run5("manda o teste-cndt-marcos.pdf");
+    semFalaDoModelo(r.reply as string);
+    expect((r.reply as string).startsWith('Aqui está "teste-cndt-marcos.pdf"')).toBe(true);
+  });
+
+  it("turno SEM documento não entra no caminho do servidor: a fala do modelo segue", async () => {
+    comPasta5();
+    llm.mockResolvedValue({ text: "Consigo sim — só preciso que você me diga qual negócio", toolCalls: [], usage: uso } as never);
+    const r = await run5("oi");
+    expect(r.reply).toBe("Consigo sim — só preciso que você me diga qual negócio");
+  });
+});
+
+/** A pasta da rodada 7: 9 relatórios homônimos, o laudo e a matrícula. */
+const pasta9 = () => ({
+  items: [
+    ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => doc(`att-rel${n}`, "Relatorio_certidoes_cmwnvs.pdf", "certidao")),
+    doc("att-laudo", "LAUDO DE VISTORIA Rua Ernesto Cardaro, nº 77.pdf", null),
+    doc("att-mat", "matricula-98765-teste.pdf", "matricula"),
+  ],
+  truncated: false,
+});
+function comPasta9() {
+  escopo.mockImplementation((async (p: { verb: string; args: Record<string, unknown> }) => {
+    if (p.verb === "document.list") return pasta9();
+    if (p.verb === "document.send") {
+      const item = JSON.parse(VETOR_DOCUMENT_SEND_USER).items[0];
+      return { items: [{ ...item, tipo: "anexo", nome: NOMES5[p.args.documento_id as string] ?? "OUTRO.pdf", versao: null }], truncated: false };
+    }
+    return { items: [], truncated: false };
+  }) as never);
+}
+
+describe("Round 7 fix (grafo) — a pergunta com 9 homônimos lista UMA linha com a contagem", () => {
+  it("'manda uma certidão' -> uma linha 'Relatorio_certidoes_cmwnvs.pdf (9 arquivos com esse nome)', sem código, nada sai", async () => {
+    comPasta9();
+    roteiro((i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
+    const r = await run5("manda uma certidão");
+    expect(enviosAoCM()).toEqual([]);
+    const linhas = (r.reply as string).split("\n").filter((l) => l.startsWith("- "));
+    expect(linhas.filter((l) => l.includes("Relatorio_certidoes_cmwnvs.pdf"))).toEqual([
+      "- Relatorio_certidoes_cmwnvs.pdf (9 arquivos com esse nome) (negócio: Paula Reis / Marcos Lima)",
+    ]);
+    expect(r.reply).not.toMatch(/arq-|\[envio:/);
+  });
+
+  it("'manda um documento' (sem nome) -> lista juntada; a resposta 'o laudo' manda o laudo", async () => {
+    comPasta9();
+    roteiro((i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "matricula-98765-teste.pdf") }));
+    const r1 = await run5("manda um documento");
+    expect(enviosAoCM()).toEqual([]);
+    expect(r1.envioEmAberto).toBeTruthy();
+    expect((r1.reply as string).split("\n").filter((l) => l.includes("Relatorio_certidoes_cmwnvs.pdf"))).toHaveLength(1);
+    llm.mockReset();
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Perfeito — matrícula enviada ✅", toolCalls: [], usage: uso } as never);
+    const r2 = await buildGraph().compile().invoke({
+      inbound: inbound("o laudo"), identity: gerente, reply: null, halt: null, draft: null, bloqueios: [], policy: [],
+      referencias: r1.referencias, messages: r1.messages, envioEmAberto: r1.envioEmAberto,
+    } as never);
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-laudo" }]);
+    semFalaDoModelo(r2.reply as string);
+  });
+});
+
+// ─── Round 7 fix 2: chamada NÃO oferecida nunca decide a resposta do turno de documento ──────────────────────────
+
+const { ENVIO_NAO_FEITO } = await import("../resposta-do-envio");
+
+/** Volta 0 lista; volta 1 chama `enviar_documento(args)`; volta 2 chama de novo (não oferecida); depois `fala`. */
+async function envioEReChamada(text: string, args: (i: number) => Record<string, unknown>, fala: string) {
+  llm
+    .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_documentos", args: { numero: 1 } }], usage: uso } as never)
+    .mockImplementationOnce((async () => ({ text: "", usage: uso, toolCalls: [{ name: "enviar_documento", args: args(1) }] })) as never)
+    .mockResolvedValueOnce({ text: "", usage: uso, toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" } }] } as never)
+    .mockResolvedValue({ text: fala, toolCalls: [], usage: uso } as never);
+  return run5(text);
+}
+const desfechos = (r: Estado) => ((r.toolLog ?? []) as { name: string; outcome: string }[]).filter((t) => t.name === "enviar_documento").map((t) => t.outcome);
+
+describe("Round 7 fix 2 (grafo) — 'nao_oferecida' fica abaixo de todo resultado real", () => {
+  const MARCOS = (i: number) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "teste-cndt-marcos.pdf") });
+
+  it("(A) envio OK e depois uma re-chamada não oferecida -> o bloco do envio, sem 'Não enviei'", async () => {
+    comPasta5();
+    const r = await envioEReChamada("manda o teste-cndt-marcos.pdf", MARCOS, "Perfeito — matrícula enviada ✅");
+    expect(desfechos(r)).toEqual(["ok", "nao_oferecida"]);
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-marcos" }]);
+    const reply = r.reply as string;
+    expect(reply.split("\n").filter((l) => !/^https:\/\//.test(l))).toEqual(['Aqui está "teste-cndt-marcos.pdf":', "O link vale por 10 minutos."]);
+    expect(reply).not.toContain(ENVIO_NAO_FEITO);
+  });
+
+  it("(B) LIMITE e depois uma re-chamada não oferecida -> só a frase do limite", async () => {
+    comEnvioRespondendo({ items: [], truncated: false, motivo: "limite_excedido" });
+    const r = await envioEReChamada("manda o teste-cndt-marcos.pdf", MARCOS, "Consigo sim — só preciso que você me diga qual negócio");
+    expect(desfechos(r)).toEqual(["ok", "nao_oferecida"]);
+    expect(r.reply).toBe(LIMITE);
+  });
+
+  it("(C) PERGUNTA na volta 1 e re-chamada não oferecida na volta 2 -> a pergunta com a lista; a pergunta segue em aberto", async () => {
+    comPasta5();
+    const r = await envioEReChamada("manda a matrícula e o laudo", (i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "matricula-98765-teste.pdf") }), "Pronto, enviado.");
+    expect(desfechos(r)).toEqual(["documento_pergunta", "nao_oferecida"]);
+    expect(enviosAoCM()).toEqual([]);
+    const reply = r.reply as string;
+    expect(reply.startsWith("Envio um arquivo por vez. Qual você quer primeiro?\n- ")).toBe(true);
+    expect(reply).toContain("- matricula-98765-teste.pdf");
+    expect(reply).not.toContain(ENVIO_NAO_FEITO);
+    expect(r.envioEmAberto).toBeTruthy();
+  });
+
+  it("(D) pergunta de status: o modelo chama enviar_documento (não oferecida) e responde o status -> a pessoa lê o status", async () => {
+    comPasta5();
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "O negócio da Paula está em Documentação.", toolCalls: [], usage: uso } as never);
+    const r = await run5("qual o status do negócio da Paula?");
+    expect(desfechos(r)).toEqual(["nao_oferecida"]);
+    expect(enviosAoCM()).toEqual([]);
+    expect(r.reply).toBe("O negócio da Paula está em Documentação.");
+  });
+
+  it("(E) só chamada não oferecida e o modelo não escreve nada -> a reserva ENVIO_NAO_FEITO (nunca vazio)", async () => {
+    comPasta5();
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "", toolCalls: [], usage: uso } as never);
+    const r = await run5("qual o status do negócio da Paula?");
+    expect(desfechos(r)).toEqual(["nao_oferecida"]);
+    expect(r.reply).toBe(ENVIO_NAO_FEITO);
+  });
+
+  it("Round 7 fix 3: só chamada não oferecida e o modelo AFIRMA o envio -> ENVIO_NAO_FEITO (a afirmação falsa nunca sai)", async () => {
+    comPasta5();
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Pronto, matrícula enviada ✅", toolCalls: [], usage: uso } as never);
+    const r = await run5("preciso da matrícula");
+    expect(desfechos(r)).toEqual(["nao_oferecida"]);
+    expect(enviosAoCM()).toEqual([]);
+    expect(r.reply).toBe(ENVIO_NAO_FEITO);
+  });
+
+  it("Round 7 fix 3: só chamada não oferecida e 'aqui está o status' -> o texto fica", async () => {
+    comPasta5();
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Aqui está o status: o negócio da Paula está em Documentação.", toolCalls: [], usage: uso } as never);
+    const r = await run5("qual o status do negócio da Paula?");
+    expect(r.reply).toBe("Aqui está o status: o negócio da Paula está em Documentação.");
+  });
+
+  it("(F) listar_documentos e depois chamada não oferecida com texto -> o texto do modelo fica", async () => {
+    comPasta5();
+    llm
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_documentos", args: { numero: 1 } }], usage: uso } as never)
+      .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" } }], usage: uso } as never)
+      .mockResolvedValue({ text: "Encontrei 11 arquivos na pasta.", toolCalls: [], usage: uso } as never);
+    const r = await run5("lista os documentos do negócio 1");
+    expect(desfechos(r)).toEqual(["nao_oferecida"]);
+    expect(enviosAoCM()).toEqual([]);
+    expect(r.reply).toBe("Encontrei 11 arquivos na pasta.");
   });
 });
