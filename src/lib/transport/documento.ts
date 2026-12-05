@@ -56,10 +56,11 @@ export function janelaDeAnexoAbertaPorInstante(inboundAtMs: number | null | unde
  * (`/api/public/max-documento/<token>`) nunca esteve no ar e é RECUSADA de propósito (sem compatibilidade).
  *
  * Vetor de paridade com o CM (`apps/web/src/lib/max/documento-link.ts` + `__tests__/documento-link.test.ts`, que
- * afirma `/api/public/max-documento?t=` e o token `[A-Za-z0-9_.-]`): o mesmo literal está nos testes do bridge.
+ * afirma `/api/public/max-documento?t=` e o token `<b64url>.<b64url>`): o mesmo literal está nos testes do bridge.
  */
 export const CAMINHO_DO_DOWNLOAD = "/api/public/max-documento";
-const QUERY_DO_DOWNLOAD = /^\?t=[A-Za-z0-9_.-]{8,}$/;
+// O token real do CM é base64url(payload) + "." + base64url(mac): DOIS segmentos não vazios (nada de `t=........`, `a.b.c`).
+const QUERY_DO_DOWNLOAD = /^\?t=(?=.{8,}$)[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 
 /**
  * A FORMA do link de download (sem olhar o host): `pathname` exato, sem barra final, e a query composta SÓ do
@@ -128,6 +129,8 @@ export function urlDeDocumentoPermitida(bruta: unknown): URL | null {
   }
   if (url.protocol !== "https:") return null;
   if (url.username || url.password || url.port) return null;
+  // Host com ponto final (`host.`) é outro nome para o mesmo host: o CM nunca o emite, recusa.
+  if (url.hostname.endsWith(".")) return null;
   if (bruta.includes("#") || url.href !== bruta) return null;
   const host = hostLimpo(url.hostname);
   if (hostInterno(host)) return null;

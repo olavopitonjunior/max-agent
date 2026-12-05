@@ -1033,7 +1033,7 @@ describe("chamadas à Graph API", () => {
       .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200 }))
       .mockResolvedValueOnce(json(200, {}));
     await expect(
-      sendDocument({ to: "5511987654321", url: "https://imobpro.ia.br/api/public/max-documento?t=abcdefgh12345678", filename: "a.pdf", mime: "application/pdf" })
+      sendDocument({ to: "5511987654321", url: "https://imobpro.ia.br/api/public/max-documento?t=abcdefgh12345678.assinatura", filename: "a.pdf", mime: "application/pdf" })
     ).rejects.toThrow("meta_upload_sem_id");
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });

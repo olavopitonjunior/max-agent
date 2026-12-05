@@ -229,6 +229,8 @@ function linkDeEnvioValido(v: unknown, tipo: TipoDeEnvio): v is string {
     return false;
   }
   if (url.protocol !== "https:" || url.username || url.password || url.port) return false;
+  // Host com ponto final não é o que o CM emite.
+  if (url.hostname.endsWith(".")) return false;
   // `#` vazio some do `url.hash` mas fica no literal: recusa pelo texto recebido.
   if (v.includes("#")) return false;
   // `URL` normaliza (`..`, `%2e`, caixa do host): o que se confere é o que o navegador abriria, e tem de ser o literal recebido.
