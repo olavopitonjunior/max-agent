@@ -195,6 +195,28 @@ export const CAPABILITIES = [
   "certidao.status",
   "document.list",
   "charge.status",
+  /**
+   * Leitura de documento (posição 37, FIXA, par do contractmaker §18.13.13). Neste ramo de
+   * produção do motor é RESERVADA: só o nome, para a lista bater literal a literal com a do
+   * ImobPro (teste de paridade). Sem verbo e sem tool (`CAPABILITIES_RESERVADAS`): ligada na
+   * política, não oferece nada. Nunca vai ao comissionado (`SO_USUARIO`).
+   */
+  "document.read",
+  /**
+   * Correção de texto do documento por IA (posição 38, FIXA, par do contractmaker §18.13.14).
+   * RESERVADA neste ramo, como a 37: só o nome, sem verbo e sem tool. Nunca vai ao comissionado.
+   */
+  "document.text.edit",
+  /**
+   * Envio de documento ao WhatsApp de quem pede (4/12/2026, par do contractmaker, max.md
+   * §19.5.1): o contrato aprovado, o ZIP ou o relatório das certidões, o link de compartilhamento
+   * das certidões ou um anexo da pasta. Um verbo de LEITURA (`document.send`): o servidor valida
+   * escopo e permissão da tela, e devolve um link assinado de 10 minutos; o arquivo só sai para a
+   * PRÓPRIA pessoa que pediu. Nasce DESLIGADA e FORA do `POLITICA_PADRAO` do ImobPro, e só para
+   * `kind: "user"` (`SO_USUARIO`): o corretor comissionado nunca a recebe, nem por `brokerDefault`
+   * nem por `byRecipient.allow`. Posição 39 (0-based), FIXA, a última deste lado.
+   */
+  "document.send",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -227,6 +249,14 @@ export interface MaxPolicy {
   /** Preset de quem é corretor comissionado sem override. Fail-closed. */
   brokerDefault?: string[] | null;
 }
+
+/**
+ * Capabilities que só um USUÁRIO da plataforma pode ter. O corretor comissionado
+ * não passa pelo RBAC do servidor, e estas leem documento de cliente: o `allow`
+ * de um override ou o `brokerDefault` as listarem não as concede a ele. O
+ * servidor também recusa; esta é a segunda trava, do lado que oferece.
+ */
+const SO_USUARIO: ReadonlySet<Capability> = new Set<Capability>(["document.read", "document.text.edit", "document.send"]);
 
 /**
  * Capability desconhecida é IGNORADA, não é erro.
@@ -309,7 +339,7 @@ export function resolverPolitica(params: {
       mapa && typeof mapa === "object" && Object.hasOwn(mapa, sujeito.splitRecipientId)
         ? mapa[sujeito.splitRecipientId]
         : undefined;
-    return aplicarOverride(base, over);
+    return aplicarOverride(base, over).filter((c) => !SO_USUARIO.has(c));
   }
 
   // Sem chave de papel (telefone que não resolve, membership degenerada) é

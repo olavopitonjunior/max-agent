@@ -1,4 +1,6 @@
+import { randomInt } from "node:crypto";
 import type { TipoDeReferencia } from "./tools";
+import type { ArquivoEnviavel } from "./ancora-do-envio";
 
 /**
  * G2 — referências numeradas, não IDs.
@@ -36,6 +38,15 @@ export interface ItemReferenciado {
   id: string;
   /** O que a pessoa leu ao lado do número (título, código ou referência). */
   rotulo: string;
+  /**
+   * Só no `documento`: o código opaco (`arq-xxxx`, `REF_DE_DOCUMENTO`) que o modelo lê na linha do arquivo e
+   * devolve em `documento_ref`. O `n` do documento é interno (unicidade no mapa) e NUNCA aponta arquivo.
+   */
+  ref?: string;
+  /** Só no `documento`: o id do negócio dono do arquivo (o CM exige o par negócio + arquivo). Nunca vai ao prompt. */
+  pai?: string;
+  /** Só no `documento`, quando o CM a manda: a categoria da pasta ("rg", "matricula"). A âncora do envio a lê. */
+  categoria?: string;
 }
 
 export interface MapaDeReferencias {
@@ -70,7 +81,7 @@ function rotuloDe(item: Record<string, unknown>, tipo: TipoDeReferencia): string
     const v = item[campo];
     if (typeof v === "string" && v.trim()) return v.trim().slice(0, 80);
   }
-  return ({proposta:"Proposta",negocio:"Negócio",imovel:"Imóvel",atividade:"Atividade",notificacao:"Notificação",contrato:"Contrato"})[tipo];
+  return ({proposta:"Proposta",negocio:"Negócio",imovel:"Imóvel",atividade:"Atividade",notificacao:"Notificação",contrato:"Contrato",documento:"Documento"})[tipo];
 }
 
 /**
@@ -125,6 +136,118 @@ export function numerarLista(params: {
     mapa: { criadoEm: base.criadoEm, turno: base.turno, itens: [...base.itens, ...novos] },
     cortados: validos.length - mostrados.length,
   };
+}
+
+/**
+ * O código de envio de UM anexo: `arq-` + 4 letras minúsculas sem as confundíveis (i, l, o). Sem dígito de
+ * propósito: a posição na lista ("o 2º"), o número do negócio ("item 1") e o número que a pessoa disse nunca
+ * se parecem com ele, e um número passado no lugar dele é recusado, nunca "o mais parecido".
+ */
+export const REF_DE_DOCUMENTO = /^arq-[a-hjkmnp-z]{4}$/;
+const LETRAS_DA_REF = "abcdefghjkmnpqrstuvwxyz";
+
+function novaRef(usadas: ReadonlySet<string>): string {
+  for (;;) {
+    let r = "arq-";
+    for (let i = 0; i < 4; i++) r += LETRAS_DA_REF[randomInt(LETRAS_DA_REF.length)];
+    if (!usadas.has(r)) return r;
+  }
+}
+
+/** Teto de anexos com código por lista: o mesmo `DOCUMENTOS_LIMITE_PADRAO` do CM (a lista inteira que ele devolve). */
+export const DOCUMENTOS_COM_CODIGO = 30;
+
+/**
+ * Soma os ANEXOS de um negócio ao mapa vigente SEM reiniciá-lo, mesmo que ele seja de outro turno (`numerarLista`
+ * reiniciaria, e a lista de negócios que a pessoa acabou de ler deixaria de valer). O instante e o turno do mapa
+ * ficam os mesmos (o TTL é o da lista original) e o `id` real nunca sai daqui.
+ *
+ * Cada anexo ganha UM código opaco (`ref`, ver `REF_DE_DOCUMENTO`) e guarda o negócio dono (`pai`). Listar de novo
+ * o mesmo negócio REAPROVEITA a entrada e o código (o código que o modelo já leu continua apontando o mesmo arquivo).
+ * Item sem `id` string fica de fora; o teto é o `limite`. Devolve o código de cada id para o render.
+ */
+export function acrescentarReferencias(params: {
+  anterior: MapaDeReferencias | null;
+  itens: readonly { id: unknown; rotulo: string; categoria?: string | null }[];
+  /** O id do negócio dono dos arquivos. */
+  pai: string;
+  turno: string;
+  agora: number;
+  limite?: number;
+}): { mapa: MapaDeReferencias; refs: Map<string, string> } {
+  const base = params.anterior ?? { criadoEm: params.agora, turno: params.turno, itens: [] };
+  let proximo = base.itens.reduce((m, i) => Math.max(m, i.n), 0) + 1;
+  const usadas = new Set(base.itens.map((i) => i.ref).filter((r): r is string => !!r));
+  const refs = new Map<string, string>();
+  const novos: ItemReferenciado[] = [];
+  for (const it of params.itens) {
+    if (typeof it.id !== "string" || !it.id || refs.has(it.id)) continue;
+    if (refs.size >= (params.limite ?? DOCUMENTOS_COM_CODIGO)) break;
+    const existente = base.itens.find((i) => i.tipo === "documento" && i.id === it.id && i.pai === params.pai && i.ref);
+    if (existente?.ref) {
+      refs.set(it.id, existente.ref);
+      continue;
+    }
+    const ref = novaRef(usadas);
+    usadas.add(ref);
+    refs.set(it.id, ref);
+    const categoria = typeof it.categoria === "string" && it.categoria.trim() ? it.categoria.trim().slice(0, 40) : null;
+    novos.push({ n: proximo++, tipo: "documento", id: it.id, rotulo: it.rotulo.trim().slice(0, 80) || "Documento", ref, pai: params.pai, ...(categoria ? { categoria } : {}) });
+  }
+  return { mapa: { ...base, itens: [...base.itens, ...novos] }, refs };
+}
+
+/** Os anexos que o mapa vigente sabe enviar, como o modelo os lê (nome + código). Mapa vencido ou sem lista: nenhum. */
+export function documentosEnviaveis(
+  mapa: MapaDeReferencias | null | undefined,
+  agora: number,
+  negocioId?: string | null,
+): { nome: string; ref: string; negocio: string }[] {
+  if (!mapa || agora - mapa.criadoEm > REFERENCIA_TTL_MS) return [];
+  // O rótulo do negócio dono ao lado de cada arquivo: dois negócios podem ter um "Matricula.pdf" (review de 2c11aa9).
+  const rotuloDoNegocio = new Map(mapa.itens.filter((i) => i.tipo === "negocio").map((i) => [i.id, i.rotulo]));
+  const todos = mapa.itens
+    .filter((i) => i.tipo === "documento" && i.ref && i.pai)
+    .map((i) => ({ nome: i.rotulo, ref: i.ref!, negocio: rotuloDoNegocio.get(i.pai!) ?? "", pai: i.pai! }));
+  // Com o negócio citado (o `numero` que resolveu), só os arquivos DELE; se ele não tem anexo no mapa, todos.
+  const doNegocio = negocioId ? todos.filter((d) => d.pai === negocioId) : [];
+  return (doNegocio.length > 0 ? doNegocio : todos).map(({ nome, ref, negocio }) => ({ nome, ref, negocio }));
+}
+
+/**
+ * Os anexos do mapa vigente como a âncora do envio os lê (`ancora-do-envio.ts`): código, nome, categoria, negócio dono
+ * e o rótulo dele. Mapa vencido ou sem lista: nenhum. Nunca vai ao prompt (tem o id do negócio).
+ */
+export function arquivosEnviaveis(mapa: MapaDeReferencias | null | undefined, agora: number): ArquivoEnviavel[] {
+  if (!mapa || agora - mapa.criadoEm > REFERENCIA_TTL_MS) return [];
+  const rotuloDoNegocio = new Map(mapa.itens.filter((i) => i.tipo === "negocio").map((i) => [i.id, i.rotulo]));
+  return mapa.itens
+    .filter((i) => i.tipo === "documento" && i.ref && i.pai)
+    .map((i) => ({ ref: i.ref!, nome: i.rotulo, categoria: i.categoria ?? null, pai: i.pai!, negocio: rotuloDoNegocio.get(i.pai!) ?? "" }));
+}
+
+/** Os negócios do mapa vigente (id e rótulo), para achar o negócio que a pessoa cita pelo nome. Vencido: nenhum. */
+export function negociosDoMapa(mapa: MapaDeReferencias | null | undefined, agora: number): { id: string; rotulo: string }[] {
+  if (!mapa || agora - mapa.criadoEm > REFERENCIA_TTL_MS) return [];
+  return mapa.itens.filter((i) => i.tipo === "negocio").map((i) => ({ id: i.id, rotulo: i.rotulo }));
+}
+
+/** Os rótulos dos negócios do mapa vigente (as palavras deles apontam o negócio, não o arquivo). */
+export function rotulosDeNegocio(mapa: MapaDeReferencias | null | undefined): string[] {
+  return (mapa?.itens ?? []).filter((i) => i.tipo === "negocio").map((i) => i.rotulo);
+}
+
+/**
+ * O código `arq-xxxx` → o anexo do mapa vigente, ou recusa. Igualdade EXATA do código (aparado, em minúsculas):
+ * número, nome de arquivo, id cru ou código que não está no mapa são recusados, nunca aproximados.
+ */
+export function resolverDocumento(mapa: MapaDeReferencias | null | undefined, ref: unknown, agora: number): Resolucao {
+  if (!mapa || mapa.itens.length === 0) return { ok: false, motivo: "sem_lista" };
+  if (agora - mapa.criadoEm > REFERENCIA_TTL_MS) return { ok: false, motivo: "expirada" };
+  const codigo = typeof ref === "string" ? ref.trim().toLowerCase() : "";
+  if (!REF_DE_DOCUMENTO.test(codigo)) return { ok: false, motivo: "fora_da_lista" };
+  const item = mapa.itens.find((i) => i.tipo === "documento" && i.ref === codigo && !!i.pai);
+  return item ? { ok: true, item } : { ok: false, motivo: "fora_da_lista" };
 }
 
 export type Resolucao =

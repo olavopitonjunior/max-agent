@@ -1,3 +1,4 @@
+import { META_TIMEOUT_MS } from "../../http";
 import * as meta from "../../meta";
 import type { TransportAdapter } from "../types";
 
@@ -7,11 +8,14 @@ import type { TransportAdapter } from "../types";
  */
 export const metaAdapter: TransportAdapter = {
   name: "meta",
-  capabilities: { templates: true, window24h: true, media: true, groups: false, status: true, typing: true, interactive: true, reactions: true },
+  capabilities: { templates: true, window24h: true, media: true, groups: false, status: true, typing: true, interactive: true, reactions: true, documents: true },
+  textTimeoutMs: META_TIMEOUT_MS,
   sendText: (params) => meta.sendText(params),
   sendTemplate: (params) => meta.sendTemplate(params),
   sendInteractive: (params) => meta.sendInteractive(params),
   sendReaction: (params) => meta.sendReaction(params),
+  prepareDocument: (params) => meta.prepararDocumento(params),
+  sendPreparedDocument: (prepared) => meta.enviarDocumentoPreparado(prepared),
   markReadTyping: (messageId) => meta.markReadTyping(messageId),
   connectionStatus: () => meta.connectionStatus(),
   downloadMedia: (ref) => meta.downloadMedia(ref),

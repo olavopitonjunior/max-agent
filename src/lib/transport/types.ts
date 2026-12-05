@@ -110,6 +110,32 @@ export interface SendResult {
   messageId: string | null;
 }
 
+/**
+ * Documento pronto para a mensagem; nada foi entregue ainda. Dois formatos, um por família de provedor:
+ *  - Meta: o motor já baixou e subiu o arquivo; vale `mediaId`.
+ *  - newton-bridge: o motor NÃO baixa; vale `url` (link assinado do CM, já validado) + `mime`, e o bridge baixa.
+ *    A `url` é credencial: nunca vai a log, erro ou banco.
+ */
+export interface DocumentoPreparado {
+  to: string;
+  /** Meta: id da mídia já subida. */
+  mediaId?: string;
+  /** newton-bridge: link assinado já validado por `urlDeDocumentoPermitida`. */
+  url?: string;
+  /** newton-bridge: tipo declarado (pdf ou zip). */
+  mime?: string;
+  /** Instante (epoch ms) até o qual o envio deve terminar (orçamento do turno); cada passo de rede se limita a ele. */
+  prazoFinalMs?: number;
+  filename: string;
+  caption?: string;
+  quoteMessageId?: string;
+}
+
+/** O anexo não saiu e NADA foi entregue por ele: quem chama manda o link assinado em texto. */
+export interface DocumentoFallback {
+  fallback: "link";
+}
+
 export type ProviderName = "meta" | "newton-bridge" | "log";
 
 /**
@@ -129,12 +155,22 @@ export interface TransportCapabilities {
   interactive: boolean;
   /** Reação com emoji a uma mensagem recebida (Meta). Sem isso, `sendReaction` devolve `false`. */
   reactions: boolean;
+  /**
+   * Anexar um ARQUIVO à conversa (`enviar_documento`, PR4). Só a Meta (upload em `/media` + mensagem `document`).
+   * Sem isto, `sendDocument` devolve `{ fallback: "link" }` e o envio sai como link no texto.
+   */
+  documents: boolean;
 }
 
 export interface TransportAdapter {
   name: ProviderName;
   capabilities: TransportCapabilities;
-  sendText(params: { to: string; body: string; quoteMessageId?: string }): Promise<SendResult>;
+  /**
+   * Teto de rede do texto deste provedor (ms). O anexo de documento reserva este tempo (mais folga) para o link de
+   * fallback, e `sendText` aceita `timeoutMs` MENOR para caber no que resta do turno (nunca maior). Ausente = 10 s.
+   */
+  textTimeoutMs?: number;
+  sendText(params: { to: string; body: string; quoteMessageId?: string; timeoutMs?: number }): Promise<SendResult>;
   /** Ausente quando `capabilities.templates` é `false`. */
   sendTemplate?(params: {
     to: string;
@@ -149,6 +185,24 @@ export interface TransportAdapter {
   sendInteractive?(params: { to: string; interativo: Interativo; quoteMessageId?: string }): Promise<SendResult>;
   /** Ausente quando `capabilities.reactions` é `false`. Lança em erro do provedor. */
   sendReaction?(params: { to: string; messageId: string; emoji: string }): Promise<SendResult>;
+  /**
+   * 1º passo do anexo: valida a URL (já assinada pelo CM), baixa o arquivo (sem redirect, com teto de bytes) e o
+   * sobe ao provedor. NÃO entrega nada à pessoa, então roda FORA do cinto de transporte. Ausente quando
+   * `capabilities.documents` é `false`. `{ fallback: "link" }` = não vai anexar (URL recusada, grande demais);
+   * lança em erro do provedor (quem chama, `transport/index.ts::sendDocument`, converte em fallback).
+   */
+  prepareDocument?(params: {
+    to: string;
+    url: string;
+    filename: string;
+    mime: string;
+    caption?: string;
+    quoteMessageId?: string;
+    /** Instante (epoch ms) em que o anexo deve ter acabado; cada passo de rede usa o menor entre o seu teto e o que resta. */
+    prazoFinalMs?: number;
+  }): Promise<DocumentoPreparado | DocumentoFallback>;
+  /** 2º passo: entrega o documento preparado. É o único que roda DENTRO do cinto. Ausente junto com `prepareDocument`. */
+  sendPreparedDocument?(prepared: DocumentoPreparado): Promise<SendResult>;
   /**
    * Marca a mensagem recebida como lida e mostra "digitando…". Ausente quando
    * `capabilities.typing` é `false`. Nunca lança; `false` = não foi.

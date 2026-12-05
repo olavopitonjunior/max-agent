@@ -17,7 +17,20 @@ import { ehPayloadDeAviso, rotearBotaoDeAviso } from "@/lib/aviso-botao";
 import { payloadDoNumero } from "@/lib/aviso/numero";
 import { iniciarAtividade, textoDeOcupado, textoAtividadeNaoLiberada, type OperacaoDeAtividade } from "./atividades";
 import { iniciarPreferencias, preferenciasPermitidas, TEXTO_PREFS_NAO_LIBERADO } from "./preferencias";
-import { resolverReferencia } from "./referencias";
+import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
+import { respostaAoEnvioEmAberto } from "./ancora-do-envio";
+import { ENVIO_FALHOU, linhasDeOpcoes, reservaSemTextoDoModelo, respostaDoEnvioDoTurno } from "./resposta-do-envio";
+
+/**
+ * A pergunta de envio que o Max deixou em aberto ("qual arquivo primeiro?", fix round 2). ATRAVESSA turnos (fora do
+ * `RESET_DO_TURN`): a resposta chega na mensagem seguinte. `refs` são os códigos que a pergunta listou (vazio = todos
+ * os do mapa); `falhas`, as perguntas seguidas sem envio (na 2ª o motor para e pede o nome exato).
+ */
+export interface EnvioEmAberto {
+  refs: string[];
+  falhas: number;
+  criadoEm: number;
+}
 import { lerBusca } from "./busca";
 import { iniciarContinuidade, pedeContinuidade } from "./continuidade";
 import { iniciarGestao, pedeGestao } from "./gestao";
@@ -74,6 +87,8 @@ import {
   MUDAR_MINHAS_NOTIFICACOES,
   MINHAS_PENDENCIAS,
   leiturasDeSegundaVolta,
+  envioDeAnexoDaVolta,
+  envioSoDeAnexo,
   type PendingAction,
 } from "./tools";
 import { respostaDePendencias } from "./resumo-pendencias";
@@ -107,7 +122,7 @@ import { registrarTurn, type ToolLogEntry } from "@/lib/turnlog";
 import { rotaDoTurn } from "./rota";
 import { houveEscritaNoTurno } from "./escrita-do-turno";
 import { nomeDeNegocioCitado, resolverNegocioPorNome, textoDeNegocioExistente } from "./negocio-por-nome";
-import { tokenizar, destokenizarResposta, destokenizarArgs, redigir, redigirProfundo, redigirCredito, type MapaPii } from "@/lib/pii";
+import { tokenizar, destokenizarResposta, destokenizarArgs, redigir, redigirProfundo, redigirCredito, CAMPOS_DA_AUDITORIA, type MapaPii } from "@/lib/pii";
 import {
   assuntoBloqueado,
   buildSystemPrompt,
@@ -117,7 +132,7 @@ import {
   textoSemLeituraDeMidia,
   TEXTO_ASSUNTO_BLOQUEADO,
 } from "./prompt";
-import { limitarTamanho, paraWhatsApp, sanitizar, travarCriacaoFalsa } from "./compose";
+import { limitarTamanho, paraWhatsApp, sanitizar, semCodigoDeEnvio, travarCriacaoFalsa } from "./compose";
 import { corrigirContagemMostrada, limparRotuloInterno } from "./lista-contagem";
 import { resolverPolitica, type Capability } from "./policy";
 import {
@@ -128,6 +143,7 @@ import {
   type ResultadoDeTool,
 } from "./despachante";
 import { renderizarNegociosSelecionados, type MapaDeReferencias } from "./referencias";
+import { MARCADOR_LINK_ENVIADO, semLinkAssinado, temLinkAssinado, type AnexoDeSaida } from "./documentos";
 import {
   aposRetomada,
   citaOutraProposta,
@@ -213,7 +229,16 @@ export type { ResultadoDeTool };
  * Vive só durante o `invoke` (limpo no `finally` do `runTurn`). O fallback
  * `state.inbound.text` existe só para os testes que chamam `buildGraph` direto.
  */
-interface TurnoCru { texto?: string; reply?: string; draft?: string }
+interface TurnoCru {
+  texto?: string; reply?: string; draft?: string;
+  /**
+   * Envio de documento (I3): o link assinado de download e o texto do sistema que o carrega são credencial
+   * (10 minutos; o de certidões dura mais). Ficam só aqui, de onde `runTurnCore` os entrega depois do grafo;
+   * o state (e o checkpoint) guarda a versão sem link, com o MESMO tamanho de lista.
+   */
+  anexos?: AnexoDeSaida[];
+  textosDeEnvio?: string[];
+}
 const TURNO_CRU = new Map<string, TurnoCru>();
 function textoDoTurno(state: { inbound: InboundMessage }): string {
   return TURNO_CRU.get(state.inbound.messageId)?.texto ?? state.inbound.text ?? "";
@@ -264,6 +289,51 @@ function blindarCredito(state: MaxStateType, update: MaxUpdate): MaxUpdate {
   if ("piiMap" in update) out.piiMap = {};
   TURNO_CRU.set(id, cru);
   return out;
+}
+
+/**
+ * I3: o link assinado de um documento nunca vai para o checkpoint (tabelas `checkpoints`,
+ * `checkpoint_writes` e `checkpoint_blobs`, sem TTL). O que o `tools` e o `compose` devolvem com ele
+ * (`anexos[].url`, `textosDeEnvio`, `reply`) fica em `TURNO_CRU`; o state recebe o mesmo dado com o link trocado
+ * por `[link enviado]` e listas do mesmo tamanho (os desvios por `length` seguem valendo). Quem entrega depois do
+ * grafo (`runTurnCore`) e quem compõe a resposta dentro dele (`textosDeEnvioDoTurno`) leem o real daqui.
+ *
+ * Só atua com o turno registrado em `TURNO_CRU` (todo caminho de produção registra): um teste que chama
+ * `buildGraph` sem registrar vê o state como sempre foi.
+ */
+function blindarEnvioDeDocumento(state: MaxStateType, update: MaxUpdate): MaxUpdate {
+  const id = state.inbound.messageId;
+  const cru = TURNO_CRU.get(id);
+  if (!cru) return update;
+  const anexos = update.anexos as AnexoDeSaida[] | undefined;
+  const textos = update.textosDeEnvio as string[] | undefined;
+  const reply = typeof update.reply === "string" && temLinkAssinado(update.reply) ? update.reply : null;
+  if (!anexos?.length && !textos?.length && reply === null) return update;
+  const out: MaxUpdate = { ...update };
+  if (anexos?.length) {
+    cru.anexos = [...(cru.anexos ?? []), ...anexos];
+    out.anexos = anexos.map((a) => ({ ...a, url: MARCADOR_LINK_ENVIADO }));
+  }
+  if (textos?.length) {
+    cru.textosDeEnvio = [...(cru.textosDeEnvio ?? []), ...textos];
+    out.textosDeEnvio = textos.map(semLinkAssinado);
+  }
+  if (reply !== null) {
+    // Se um blindador anterior (crédito, ficha v2) já guardou a resposta real, ela é a que vale.
+    if (cru.reply === undefined) cru.reply = reply;
+    out.reply = semLinkAssinado(reply);
+  }
+  return out;
+}
+
+/** Os textos reais de envio deste turno (com link); sem turno registrado, o que o state tem. */
+function textosDeEnvioDoTurno(state: MaxStateType): string[] {
+  return TURNO_CRU.get(state.inbound.messageId)?.textosDeEnvio ?? state.textosDeEnvio;
+}
+
+/** Os anexos reais deste turno (com URL), lidos do `TURNO_CRU` antes do `.finally` que o apaga. */
+function anexosDoTurno(messageId: string): AnexoDeSaida[] | undefined {
+  return TURNO_CRU.get(messageId)?.anexos;
 }
 
 export const MaxState = Annotation.Root({
@@ -484,6 +554,28 @@ export const MaxState = Annotation.Root({
   }),
 
   /**
+   * Arquivos a ANEXAR à resposta deste turn (`enviar_documento`). Canal à parte do `toolResults` de
+   * propósito: o que vai ao modelo é só o resumo, e o link assinado do servidor não entra no prompt como dado
+   * solto. Mesmo reducer de reset dos de cima (`[]` = zerar; o nó `tools` nunca espalha lista vazia) e
+   * zerado no `RESET_DO_TURN`: anexo de um turn nunca pode ser reenviado no seguinte.
+   */
+  anexos: Annotation<AnexoDeSaida[]>({
+    reducer: (prev, next) => (next.length === 0 ? [] : [...prev, ...next]),
+    default: () => [],
+  }),
+
+  /**
+   * O texto REAL do envio de documento (com o link assinado), um por `enviar_documento` do turn, na ordem.
+   * Canal à parte: o modelo só lê um marcador SEM link (`resumoDoEnvioParaOModelo`). O texto do sistema entra na
+   * resposta DEPOIS do texto do modelo e fora do `compose` (que cortaria o link em 500 caracteres e julgaria a
+   * linha), seja qual for o número de resultados do turn. Mesmo reducer de reset; zerado no `RESET_DO_TURN`.
+   */
+  textosDeEnvio: Annotation<string[]>({
+    reducer: (prev, next) => (next.length === 0 ? [] : [...prev, ...next]),
+    default: () => [],
+  }),
+
+  /**
    * Nomes das tools OFERECIDAS neste turn — a trava (b) do despachante.
    *
    * Do turn, não da volta: a oferta acontece só na volta 0, e as voltas
@@ -523,6 +615,11 @@ export const MaxState = Annotation.Root({
    * (como a pendência): se a mensagem seguinte pede o resto, o `continuar`
    * manda; qualquer outra coisa o descarta.
    */
+  envioEmAberto: Annotation<EnvioEmAberto | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
+  }),
+
   restoDaResposta: Annotation<{ texto: string; criadoEm: number } | null>({
     reducer: (_prev, next) => next,
     default: () => null,
@@ -1202,7 +1299,9 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
   // "Não converte a proposta da X" é o contrário do pedido: a negação vem antes.
   const negada = !atual ? negaAcao(userText) : null;
   const continuidade = podeEscrever(state.identity) && !negada && pedeContinuidade(userText);
-  const foraDoMax = coletando || gestao || assinatura || continuidade ? null : pedeAcaoForaDoMax(userText);
+  // Com `document.send` na política efetiva (e a oferta da tool aberta), "me manda o contrato" é pedido do arquivo.
+  const envioDoContrato = !state.politicaIndisponivel && state.identity.kind === "user" && state.policy.includes("document.send") && featureEnabled("queries", state.identity.orgId);
+  const foraDoMax = coletando || gestao || assinatura || continuidade ? null : pedeAcaoForaDoMax(userText, { envioDeDocumento: envioDoContrato });
   // "O contrato já foi enviado?" e "não exclui a proposta X": respostas do
   // sistema (eval 09/10 — o modelo confundia o contrato com o envio da
   // proposta e dizia "não consigo excluir"). A negação só sem fluxo aberto:
@@ -1607,14 +1706,32 @@ async function answer(state: MaxStateType): Promise<MaxUpdate> {
  * Volta 1, e SÓ ela: a leitura que consome o número da lista que a volta 0 acabou de montar (ver
  * `leiturasDeSegundaVolta`). Na volta 2 em diante nada é oferecido: o modelo tem de responder em texto —
  * sem esse teto, `situacao_certidoes` (que não monta lista nova) seguia oferecida até `TOOL_MAX_ROUNDS` e o
- * turno acabava sem resposta (review #192).
+ * turno acabava sem resposta (review #192). Única exceção, em qualquer volta: o `enviar_documento` depois de
+ * um `listar_documentos` do turno, que ainda não foi tentado (`envioDeAnexoDaVolta`).
  */
 function leiturasDaVolta(state: MaxStateType) {
-  if (state.toolRounds !== 1) return [];
-  return leiturasDeSegundaVolta({
-    oferecidas: state.toolsOferecidas, referencias: state.referencias, turno: state.inbound.messageId,
-    policy: state.policy, identity: state.identity,
-  });
+  if (state.toolRounds < 1) return [];
+  const segunda = state.toolRounds === 1
+    ? leiturasDeSegundaVolta({
+        oferecidas: state.toolsOferecidas, referencias: state.referencias, turno: state.inbound.messageId,
+        policy: state.policy, identity: state.identity,
+      })
+    : [];
+  // Envio de UM anexo: o `enviar_documento` volta depois de um `listar_documentos` deste turno, em qualquer volta
+  // (ver `envioDeAnexoDaVolta`). Nunca duplica o que a segunda volta já reoferece.
+  // Na última volta (`TOOL_MAX_ROUNDS`) uma chamada não roda mais (`afterAnswer`): então a ferramenta nem é oferecida.
+  const envio = state.toolRounds < TOOL_MAX_ROUNDS
+    ? envioDeAnexoDaVolta({
+        oferecidas: state.toolsOferecidas, toolLog: state.toolLog, referencias: state.referencias,
+        policy: state.policy, identity: state.identity,
+      }).filter((e) => !segunda.some((s) => s.nome === e.nome))
+    : [];
+  // Turno em que a âncora do envio PERGUNTOU (`documento_pergunta`): nenhuma volta seguinte reoferece o envio.
+  // Turno que pergunta não envia (rodada 4 do aceite: perguntava o nome e mandava o Relatório no mesmo turno).
+  // Fix round 1 (C1): o mesmo vale depois de um envio que chegou ao CM: UM envio por turno. Só a recusa por código
+  // (`documento_invalido`) deixa o envio voltar (`envioDeAnexoDaVolta`).
+  const encerrouOEnvio = state.toolLog.some((l) => l.name === "enviar_documento" && l.outcome !== "documento_invalido");
+  return [...segunda, ...envio].filter((e) => !(encerrouOEnvio && e.verb === "document.send"));
 }
 
 /**
@@ -1671,6 +1788,19 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     );
     if (draft !== null) return { draft };
   }
+  // Envio de documento: quando TODO resultado do turno é um envio com texto do sistema (um ou vários), a resposta
+  // é só esse texto, sem chamar o modelo. Com qualquer outra leitura no turno (ex.: `listar_negocios` e depois
+  // `enviar_documento` na segunda volta), ou um envio que falhou, o modelo compõe com o marcador SEM link e o
+  // `compose` acrescenta o texto do sistema depois do dele (`anexarTextosDeEnvio`). O link nunca vai ao prompt.
+  const soEnvios = state.toolResults.length > 0 && state.toolResults.every((r) => r.tool === "enviar_documento" && r.items !== null);
+  if (state.toolRounds > 0 && soEnvios && state.textosDeEnvio.length === state.toolResults.length) {
+    const reply = textosDeEnvioDoTurno(state).join("\n\n");
+    return {
+      reply,
+      restoDaResposta: null,
+      messages: [{ role: "assistant", content: semLinkNoHistorico(reply) }],
+    };
+  }
   if (state.toolRounds === 0 && state.queryOptions) {
     const pending = state.queryOptions;
     const choice = queryChoice(text, pending);
@@ -1695,6 +1825,18 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
       const updated = choice.kind === "more" && same ? nextQueryPage(current) : current;
       return { ...respond(renderQueryOptions(updated), updated), referencias: null, toolLog: refresh.trilha };
     }
+  }
+
+  // Pergunta de envio em aberto (fix round 2): a resposta é casada com os arquivos que a pergunta listou. Um só:
+  // segue e o envio é oferecido. Vários ou nenhum: o motor pergunta de novo, sem modelo, e na 2ª falha seguida para.
+  const envioAberto = state.toolRounds === 0 ? respostaAoEnvioAberto(state, text) : null;
+  if (envioAberto?.resposta === "perguntar") {
+    return {
+      reply: envioAberto.reply,
+      envioEmAberto: envioAberto.proximo,
+      toolsOferecidas: [],
+      messages: [{ role: "user", content: text }, { role: "assistant", content: envioAberto.reply }],
+    };
   }
 
   /**
@@ -1744,6 +1886,13 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     // Vazio na primeira volta; preenchido quando o `tools` já rodou.
     toolResults: state.toolResults,
     credito: creditoLigado(),
+    // A regra de envio só existe com a capability E a oferta do verbo (mesmos predicados de `ferramentasDoTurno`):
+    // desligada, o prompt é byte a byte o de antes.
+    envioDeDocumento:
+      !state.politicaIndisponivel &&
+      state.identity.kind === "user" &&
+      state.policy.includes("document.send") &&
+      featureEnabled("queries", state.identity.orgId),
   });
 
   const userText = textoDoTurno(state).trim() || "(mensagem sem texto)";
@@ -1755,7 +1904,10 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     ? state.referencias?.continuacao?.tool ?? "" : "";
   const selecao = /^\d+[.!?\s]*$/.test(userText) && state.referencias && ultimaConsulta
     ? /contrat/i.test(ultimaConsulta) ? "contrato" : "imóvel" : "";
-  const contextoLeitura = `${continuacao} ${selecao} ${perguntaDoContrato(userText) ? "negócios" : ""}`;
+  // A resposta à pergunta "qual arquivo?" ("o relatório") não tem verbo de envio: com a pergunta em aberto e a
+  // resposta apontando UM arquivo listado, o envio volta a ser oferecido (fix round 2). A âncora decide pelo texto.
+  const respostaDoEnvio = state.toolRounds === 0 && envioAberto?.resposta === "enviar" ? "manda o documento" : "";
+  const contextoLeitura = `${continuacao} ${selecao} ${perguntaDoContrato(userText) ? "negócios" : ""} ${respostaDoEnvio}`;
 
   /**
    * O que entra no prompt deste turn — escrita E leitura pelo MESMO crivo
@@ -1795,10 +1947,14 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
   const oferecidas =
     state.toolRounds === 0 ? [...oferta.entradas.map((e) => e.nome), ...googleDefs.map(e => e.name)] : daSegundaVolta.map((e) => e.nome);
   // Só a volta 0 grava: as seguintes herdam a oferta do turn.
-  const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null }
+  const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null, ...(envioAberto?.resposta === "fora" ? { envioEmAberto: null } : {}) }
     : clarification?.options.length ? { queryOptions: { subjectKey: stageSubject, createdAt: Date.now(),
         options: clarification.options, offset: 0, numbered: false } } : {};
-  const defs = [...oferta.entradas.map((e) => e.def), ...googleDefs, ...daSegundaVolta.map((e) => e.def)];
+  // Turno que responde à pergunta de envio em aberto: a tool de envio diz que só o anexo listado vale (fix round 3).
+  const respondendoAoEnvio = state.envioEmAberto !== null && state.envioEmAberto !== undefined &&
+    (state.toolRounds > 0 || envioAberto?.resposta === "enviar");
+  const defs = [...oferta.entradas.map((e) => e.def), ...googleDefs, ...daSegundaVolta.map((e) => e.def)]
+    .map((d) => (respondendoAoEnvio ? envioSoDeAnexo(d) : d));
   const tools = defs.length > 0 ? defs : undefined;
 
   /**
@@ -1855,9 +2011,15 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     const usage = (err as { usage?: LlmUsage }).usage;
     if (usage) void reportUsage(state.identity.orgId, usage);
     console.error("[graph] modelo falhou:", err instanceof Error ? err.message : err);
+    // Um `enviar_documento` que JÁ deu certo neste turno (texto do sistema montado e, quando o canal anexa, o
+    // arquivo na fila de anexos) não pode se perder porque o modelo falhou depois: a resposta é o texto do envio,
+    // e o histórico guarda o marcador no lugar do link.
+    const envio = state.textosDeEnvio.length > 0 ? textosDeEnvioDoTurno(state).join("\n\n") : null;
     return {
       ...daOferta,
-      messages: [{ role: "user", content: userText }],
+      messages: envio
+        ? [{ role: "user", content: userText }, { role: "assistant", content: semLinkNoHistorico(envio) }]
+        : [{ role: "user", content: userText }],
       // O turn que falhou também custou, e a auditoria precisa mostrar isso —
       // um agente que só erra não pode aparecer como um agente que não gasta.
       //
@@ -1872,8 +2034,9 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
       // propagar aqui ela tokenizaria de novo com numeração reiniciada.
       piiMap: mapaTurno,
       reply:
+        envio ??
         "Tive um problema pra responder agora. Tenta de novo em instantes, " +
-        "ou fala com seu corretor se for urgente.",
+          "ou fala com seu corretor se for urgente.",
     };
   }
 
@@ -2226,6 +2389,8 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     referencias: state.referencias,
     turno: state.inbound.messageId,
     texto: textoDoTurno(state),
+    inboundEmMs: state.inbound.timestampMs,
+    arquivosDoPedido: state.envioEmAberto?.refs ?? null,
   });
   let prepared = chamadas;
   const preflightLog: ToolLogEntry[] = [];
@@ -2246,7 +2411,10 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     if (!stage && !semFiltro) blocked.push(...missing.map(call => ({ tool: call.name, items: null, truncated: false,
       clarification: { field: "estado" as const, options } })));
   }
-  let { resultados, trilha, referencias } = await dispatch(prepared);
+  const despachado = await dispatch(prepared);
+  let { resultados, trilha, referencias } = despachado;
+  const anexos = despachado.anexos;
+  const textosDeEnvio = despachado.textosDeEnvio;
   resultados = [...resultados, ...blocked];
   trilha = [...preflightLog, ...trilha];
 
@@ -2275,10 +2443,12 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     referencias = corrected.referencias;
   }
 
+  const envioEmAberto = envioEmAbertoDaVolta(state, trilha, resultados);
   return {
     pendingToolCalls: [],
     googleRefs: referencias !== state.referencias ? null : state.googleRefs,
     toolRounds: state.toolRounds + 1,
+    ...(envioEmAberto !== undefined ? { envioEmAberto } : {}),
     // Só quando mudou: uma volta sem lista não pode apagar a numeração que a
     // pessoa acabou de ler.
     ...(referencias !== state.referencias ? { referencias } : {}),
@@ -2286,7 +2456,59 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     // chamada tinha nome inventado.
     ...(resultados.length > 0 ? { toolResults: resultados } : {}),
     ...(trilha.length > 0 ? { toolLog: trilha } : {}),
+    // Mesma regra: nunca espalha lista vazia (o reducer a lê como reset).
+    ...(anexos.length > 0 ? { anexos } : {}),
+    ...(textosDeEnvio.length > 0 ? { textosDeEnvio } : {}),
   };
+}
+
+/**
+ * A pergunta de envio que esta volta deixou em aberto (fix round 2). Envio que chegou ao CM fecha (`null`); pergunta
+ * da âncora abre (ou reabre, contando a falha seguida) com os códigos que ela listou; pergunta de QUAL NEGÓCIO não abre
+ * (a resposta não é um arquivo). `undefined`: esta volta não mexe nela.
+ */
+function envioEmAbertoDaVolta(state: MaxStateType, trilha: readonly ToolLogEntry[], resultados: readonly ResultadoDeTool[]): EnvioEmAberto | null | undefined {
+  const envios = trilha.filter((t) => t.name === "enviar_documento");
+  if (envios.length === 0) return undefined;
+  if (envios.some((t) => t.outcome === "ok")) return null;
+  const perguntas = resultados.filter((r) => r.motivo === "documento_pergunta");
+  if (perguntas.length === 0) return undefined;
+  if (perguntas.some((r) => r.pergunta === "qual_negocio")) return null;
+  const refs = [...new Set(perguntas.flatMap((r) => (r.documentos ?? []).map((d) => d.ref)).filter((ref) => ref !== ""))];
+  return { refs, falhas: state.envioEmAberto ? state.envioEmAberto.falhas + 1 : 0, criadoEm: Date.now() };
+}
+
+/**
+ * Responde à pergunta de envio em aberto, no começo do turno (volta 0). `null`: não há pergunta vigente.
+ *  - `enviar`: a resposta aponta UM arquivo listado; o turno segue e o envio é oferecido.
+ *  - `fora`: pedido novo ou outro assunto; a pergunta cai e o turno segue normal.
+ *  - `perguntar`: o motor pergunta de novo, sem modelo, com a lista estreitada; na 2ª falha seguida, para e pede o
+ *    nome exato (nunca laço).
+ */
+function respostaAoEnvioAberto(
+  state: MaxStateType,
+  text: string
+): { resposta: "enviar" | "fora" } | { resposta: "perguntar"; reply: string; proximo: EnvioEmAberto | null } | null {
+  const aberto = state.envioEmAberto;
+  if (!aberto) return null;
+  const agora = Date.now();
+  const todos = arquivosEnviaveis(state.referencias, agora);
+  const listados = aberto.refs.length > 0 ? todos.filter((a) => aberto.refs.includes(a.ref)) : todos;
+  if (agora - aberto.criadoEm > REFERENCIA_TTL_MS || listados.length === 0 || !state.policy.includes("document.send")) return { resposta: "fora" };
+  const r = respostaAoEnvioEmAberto(text, listados, rotulosDeNegocio(state.referencias));
+  if (r.acao !== "perguntar") return { resposta: r.acao };
+  const falhas = aberto.falhas + 1;
+  if (falhas >= 2) {
+    return { resposta: "perguntar", proximo: null,
+      reply: "Não consegui identificar o arquivo. Me mande o nome exato do arquivo, como aparece na lista, que eu envio." };
+  }
+  // Round 7 fix: a mesma lista juntada da pergunta (iguais viram uma linha com a contagem; sem código).
+  const linhas = linhasDeOpcoes(r.candidatos);
+  const cabeca = r.candidatos.length < listados.length
+    ? "Mais de um arquivo combina com isso. Qual destes você quer?"
+    : "Não encontrei esse arquivo entre os que posso enviar. Qual destes você quer?";
+  return { resposta: "perguntar", reply: `${cabeca}\n${linhas}`,
+    proximo: { refs: r.candidatos.map((a) => a.ref), falhas, criadoEm: agora } };
 }
 
 /**
@@ -2324,10 +2546,29 @@ function afterAnswer(state: MaxStateType): "tools" | "compose" {
  * atravessam sem serem tocados — o link de formulário sai byte a byte como o
  * template escreveu.
  */
+/** O histórico nunca guarda link assinado (credencial de 10 minutos): o link vira um marcador. */
+function semLinkNoHistorico(texto: string): string {
+  return texto.replace(/https?:\/\/\S+/g, "[link enviado]");
+}
+
+/**
+ * Acrescenta o texto do sistema (envio de documento) DEPOIS do texto do modelo, cru: não passa por
+ * `sanitizar`/`limitarTamanho`. O histórico guarda o marcador no lugar do link.
+ */
+function anexarTextosDeEnvio(state: MaxStateType, modelo: string): { reply: string; historico: string } {
+  if (state.textosDeEnvio.length === 0) return { reply: modelo, historico: modelo };
+  const sistema = textosDeEnvioDoTurno(state).join("\n\n");
+  const juntar = (a: string, b: string) => (a.trim() ? `${a}\n\n${b}` : b);
+  return { reply: juntar(modelo, sistema), historico: juntar(modelo, semLinkNoHistorico(sistema)) };
+}
+
 async function compose(state: MaxStateType): Promise<MaxUpdate> {
   if (state.draft === null) return {};
 
-  const { texto, bloqueios } = sanitizar(TURNO_CRU.get(state.inbound.messageId)?.draft ?? state.draft);
+  const saneado = sanitizar(TURNO_CRU.get(state.inbound.messageId)?.draft ?? state.draft);
+  const { bloqueios } = saneado;
+  // O código de envio de anexo (`arq-xxxx`) é interno: nunca vai à pessoa.
+  const texto = semCodigoDeEnvio(saneado.texto);
 
   if (bloqueios.length > 0) {
     // Nível de aviso e não de erro: o turno saiu, e o que se quer é o padrão
@@ -2355,7 +2596,25 @@ async function compose(state: MaxStateType): Promise<MaxUpdate> {
 
   // G6: o teto vale DEPOIS do sanitizador — cortar antes contaria linha que
   // ia cair de qualquer jeito. O resto fica guardado para o "quer ver?".
-  const final = limitarTamanho(trava.texto);
+  const limitado = limitarTamanho(trava.texto);
+  // Round 7 fix: em TODO turno que chamou `enviar_documento` (pergunta, envio, link, limite, sem link ativo, falha,
+  // recusa) a pessoa lê só o SERVIDOR; o texto livre do modelo desse turno é descartado sempre. Decide o último
+  // resultado de documento do turno (`resposta-do-envio.ts`). Turno sem documento: nada muda.
+  // Round 7 fix 2: chamada não oferecida nunca decide; turno só com elas não é de documento (o texto do modelo fica,
+  // saneado). Só quando o modelo não escreveu nada entra a reserva fixa (nunca resposta vazia).
+  const doServidor = respostaDoEnvioDoTurno({
+    resultados: state.toolResults ?? [],
+    trilha: state.toolLog ?? [],
+  }) ?? reservaSemTextoDoModelo(state.toolResults ?? [], limitado.texto);
+  const turnoDeEnvio = doServidor !== null || state.textosDeEnvio.length > 0;
+  if (turnoDeEnvio && trava.texto.trim()) {
+    console.warn(`[compose] texto do modelo descartado em turno de envio de documento em ${state.identity.orgId}`);
+  }
+  // `""` = o texto é o do sistema (`anexarTextosDeEnvio`); sem ele (não deveria acontecer), a falha fixa: nunca vazio.
+  const textoDoServidor = doServidor === "" && state.textosDeEnvio.length === 0 ? ENVIO_FALHOU : doServidor ?? "";
+  const final = turnoDeEnvio
+    ? { texto: textoDoServidor, resto: null }
+    : { texto: limitado.texto, resto: limitado.resto };
   // Ficha de crédito pausada por uma pergunta: volta ao campo em aberto.
   const pausada = (state.fluxo?.kind === "credito" || state.fluxo?.kind === "captacao") && state.fluxo.pausado ? state.fluxo : null;
   // O lembrete vale UMA vez por pausa (`lembradoEm`) e só se a pausa é recente (24h): sem isso ele ia
@@ -2365,17 +2624,18 @@ async function compose(state: MaxStateType): Promise<MaxUpdate> {
   const saida = pausada && lembrar
     ? `${final.texto}\n\n${pausada.kind === "captacao" ? continuacaoCaptacao(pausada) : continuacaoCredito(pausada)}`
     : final.texto;
+  const comEnvio = anexarTextosDeEnvio(state, saida);
 
   return {
     ...(pausada ? { fluxo: { ...pausada, pausado: false, ...(lembrar ? { lembradoEm: agoraCompose } : {}) } } : {}),
-    reply: saida,
+    reply: comEnvio.reply,
     restoDaResposta: final.resto ? { texto: final.resto, criadoEm: Date.now() } : null,
     // Consumido: se sobrasse no checkpoint, o turno seguinte que respondesse
     // por template encontraria um `draft` velho e o `compose` publicaria a
     // resposta do turno passado por cima.
     draft: null,
     bloqueios,
-    messages: [{ role: "assistant", content: saida }],
+    messages: [{ role: "assistant", content: comEnvio.historico }],
   };
 }
 
@@ -2535,7 +2795,7 @@ function cronometrar(
   return async (state) => {
     const iniciadoEm = Date.now();
     runEvent("agent.started", no);
-    const update = blindarCredito(state, await fn(state));
+    const update = blindarEnvioDeDocumento(state, blindarCredito(state, await fn(state)));
     const specialized = (update.fluxo as {kind?:string}|null|undefined)?.kind ?? (no === "conduzir" ? state.fluxo?.kind : undefined);
     if (specialized) { runEvent("specialist.completed", specialized, { implementation: "deterministic-flow", model: null }); }
     runEvent("agent.completed", no, { durationMs: Date.now() - iniciadoEm });
@@ -2680,6 +2940,20 @@ export interface TurnResult {
    * (`inbound_queue`) apaga o texto e redige a resposta. Ausente = não.
    */
   sensivel?: boolean;
+  /**
+   * Cópia da resposta que pode ser GRAVADA (`inbound_queue.reply_text`). Hoje só a resposta com o link assinado
+   * de download (envio de documento) a usa: a cópia troca o link por `[link enviado]`. Ausente = grava a
+   * resposta, redigida como sempre. A resposta real continua indo à pessoa; só esta cópia vai ao banco.
+   */
+  replyGravado?: string;
+  /**
+   * Arquivos a anexar à resposta (`enviar_documento`), na ordem. Ausente = nenhum. Só há itens quando o
+   * transporte do deploy anexa (`transportePodeAnexar`: Meta, janela aberta); senão o envio sai como link no
+   * texto e esta lista fica vazia. Quem envia a resposta (`inbound.ts`) anexa cada um DEPOIS do texto e, se o
+   * anexo não sair, manda o link num segundo texto curto. O `url` é o link assinado do servidor: credencial de
+   * 10 minutos, nunca vai ao log, ao modelo nem ao banco.
+   */
+  anexos?: AnexoDeSaida[];
 }
 
 /**
@@ -2728,6 +3002,9 @@ export const RESET_DO_TURN = {
     pendingToolCalls: [],
     toolRounds: 0,
     toolResults: [],
+    // Anexo é DO TURN: restaurado pelo checkpointer, reenviaria o arquivo do turn passado.
+    anexos: [],
+    textosDeEnvio: [],
     // A oferta é do turn: herdada, deixaria o despachante aceitar chamada de
     // uma tool que este turn nem mostrou ao modelo.
     toolsOferecidas: [],
@@ -2980,6 +3257,7 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
 
   TURNO_CRU.set(inbound.messageId, { texto: turnText });
   let replyCru: string | undefined;
+  let anexosCru: AnexoDeSaida[] | undefined;
   const result = await comRastro(() => app.invoke(
     {
       // Sem texto: o checkpoint guarda o `inbound`; os nós leem o cru de `TURNO_CRU`.
@@ -3008,6 +3286,7 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
     }
   ).then((r) => {
     replyCru = TURNO_CRU.get(inbound.messageId)?.reply;
+    anexosCru = anexosDoTurno(inbound.messageId);
     return r;
   }).finally(() => TURNO_CRU.delete(inbound.messageId)), orgId);
 
@@ -3038,7 +3317,14 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
 
   return {
     reply,
+    ...((anexosCru ?? result.anexos)?.length ? { anexos: anexosCru ?? result.anexos } : {}),
     sensivel: deCredito,
+    // Resposta com o link assinado de download (envio de documento por link no texto): a cópia que vai ao
+    // banco troca o link por `[link enviado]` (a credencial de 10 minutos não fica em `inbound_queue`).
+    // A mesma redação de sempre vale por cima, porque `replyGravado` dispensa a de `inbound.ts`.
+    ...(reply && temLinkAssinado(reply)
+      ? { replyGravado: deCredito ? redigirCredito(semLinkAssinado(reply)) : redigir(semLinkAssinado(reply), CAMPOS_DA_AUDITORIA) }
+      : {}),
     // Só vale extrair de um turn que teve as duas pontas: sem resposta não há
     // conversa da qual aprender, e um turn que falhou no modelo ensinaria o
     // erro.
@@ -3061,7 +3347,7 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
         // Só quando houve mídia: repetir o texto digitado nas duas colunas
         // encheria a tabela sem acrescentar informação.
         transcript: fromMedia ? (deCredito ? redigirCredito(turnText) : turnText) : null,
-        replyText: deCredito && reply ? redigirCredito(reply) : reply,
+        replyText: deCredito && reply ? redigirCredito(semLinkAssinado(reply)) : reply ? semLinkAssinado(reply) : reply,
         tools,
         usage,
         timings,

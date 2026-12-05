@@ -8,6 +8,7 @@ import {
   parseWebhook,
   sendTemplate,
   sendInteractive,
+  sendDocument,
   sendReaction,
   sendText,
   verifyChallenge,
@@ -787,6 +788,21 @@ describe("chamadas à Graph API", () => {
     ]);
   });
 
+  it("sendText: timeoutMs reduz o teto de 10 s (reserva do link do anexo), nunca o aumenta", async () => {
+    const timeouts: number[] = [];
+    const original = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+      timeouts.push(ms);
+      return original(ms);
+    });
+    fetchMock.mockImplementation(async () => json(200, { messages: [{ id: "wamid.X" }] }));
+    await sendText({ to: "5511987654321", body: "oi" });
+    await sendText({ to: "5511987654321", body: "oi", timeoutMs: 3_000 });
+    await sendText({ to: "5511987654321", body: "oi", timeoutMs: 60_000 });
+    vi.restoreAllMocks();
+    expect(timeouts).toEqual([10_000, 3_000, 10_000]);
+  });
+
   it("sendText: erro vira MetaHttpError com o código — é ele que classifica canal × mensagem", async () => {
     fetchMock.mockResolvedValue(
       json(401, { error: { message: "Error validating access token", type: "OAuthException", code: 190 } })
@@ -902,6 +918,72 @@ describe("chamadas à Graph API", () => {
       type: "reaction",
       reaction: { message_id: "wamid.IN9", emoji: "✅" },
     });
+  });
+
+  it("meta sendDocument faz upload e depois envia a mensagem document com o id", async () => {
+    vi.stubEnv("CONTRACTMAKER_API_URL", "https://imobpro.ia.br");
+    const link = "https://imobpro.ia.br/api/public/max-documento?t=abcdefgh12345678.assinatura";
+    const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 1, 2, 3]);
+    fetchMock
+      .mockResolvedValueOnce(new Response(pdf, { status: 200, headers: { "content-length": String(pdf.length) } }))
+      .mockResolvedValueOnce(json(200, { id: "MEDIA-77" }))
+      .mockResolvedValueOnce(json(200, { messages: [{ id: "wamid.DOC" }] }));
+
+    const res = await sendDocument({
+      to: "5511987654321",
+      url: link,
+      filename: "../../Contrato Final.pdf",
+      mime: "application/pdf",
+      caption: "Contrato Final (versão 2)",
+      quoteMessageId: "wamid.Q",
+    });
+    expect(res).toEqual({ messageId: "wamid.DOC" });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    // 1) o download do CM, sem credencial e sem seguir redirect.
+    const [urlDown, down] = fetchMock.mock.calls[0];
+    expect(urlDown).toBe(link);
+    expect(down.redirect).toBe("error");
+    expect(new Headers(down.headers).get("authorization")).toBeNull();
+
+    // 2) o upload multipart: o Content-Type JSON some (o fetch põe o boundary).
+    const [urlUp, up] = fetchMock.mock.calls[1];
+    expect(urlUp).toBe(`https://graph.facebook.com/v24.0/${PNID}/media`);
+    expect(up.method).toBe("POST");
+    expect(up.headers.Authorization).toBe("Bearer TOKEN");
+    expect(Object.keys(up.headers).map((k) => k.toLowerCase())).not.toContain("content-type");
+    expect(up.body).toBeInstanceOf(FormData);
+    const form = up.body as FormData;
+    expect(form.get("messaging_product")).toBe("whatsapp");
+    expect(form.get("type")).toBe("application/pdf");
+    const arquivo = form.get("file") as File;
+    expect(arquivo.name).toBe("Contrato Final.pdf"); // nomeDeArquivoSeguro: sem ../
+    expect(arquivo.type).toBe("application/pdf");
+    expect(arquivo.size).toBe(pdf.length);
+
+    // 3) a mensagem, com o id devolvido pelo upload.
+    const [urlMsg, msg] = fetchMock.mock.calls[2];
+    expect(urlMsg).toBe(`https://graph.facebook.com/v24.0/${PNID}/messages`);
+    expect(msg.headers["Content-Type"]).toBe("application/json");
+    expect(JSON.parse(msg.body)).toEqual({
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: "5511987654321",
+      type: "document",
+      document: { id: "MEDIA-77", filename: "Contrato Final.pdf", caption: "Contrato Final (versão 2)" },
+      context: { message_id: "wamid.Q" },
+    });
+  });
+
+  it("sendDocument: o upload sem id da Meta lança (quem chama cai no link)", async () => {
+    vi.stubEnv("CONTRACTMAKER_API_URL", "https://imobpro.ia.br");
+    fetchMock
+      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200 }))
+      .mockResolvedValueOnce(json(200, {}));
+    await expect(
+      sendDocument({ to: "5511987654321", url: "https://imobpro.ia.br/api/public/max-documento?t=abcdefgh12345678.assinatura", filename: "a.pdf", mime: "application/pdf" })
+    ).rejects.toThrow("meta_upload_sem_id");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   describe("markReadTyping", () => {

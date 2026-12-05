@@ -1,5 +1,8 @@
 import type { KnowledgeHit } from "@/lib/cm";
 import { nomeDoAgente } from "@/lib/deploy-profile";
+import { REGRA_DO_CODIGO_DE_ENVIO } from "./documentos";
+import type { PerguntaDoEnvio } from "./ancora-do-envio";
+import { INSTRUCAO_A_PERGUNTA_E_DO_SISTEMA, INSTRUCAO_NADA_SAIU, instrucaoDaPergunta } from "./resposta-do-envio";
 
 /**
  * Prompt do Max.
@@ -444,12 +447,51 @@ const RECEBIDO_POR: Record<"audio" | "image", string> = {
  * primeira como a segunda mentiria para a pessoa sobre a carteira dela.
  */
 export function fenceToolResults(
-  results: { tool: string; items: unknown[] | null; truncated: boolean; hasMore?: boolean; clarification?: { field: "estado"; options: string[] }; motivo?: "referencia_invalida" | "negocio_nao_encontrado"; desambiguar?: boolean }[]
+  results: { tool: string; items: unknown[] | null; truncated: boolean; hasMore?: boolean; clarification?: { field: "estado"; options: string[] }; motivo?: "referencia_invalida" | "negocio_nao_encontrado" | "documento_invalido" | "documento_pergunta"; documentos?: { nome: string; ref: string; negocio?: string }[]; pergunta?: PerguntaDoEnvio; desambiguar?: boolean }[]
 ): string {
   if (results.length === 0) return "";
 
   const blocos = results
     .map((r) => {
+      if (r.items === null && r.motivo === "documento_pergunta") {
+        // A âncora do envio (`ancora-do-envio.ts`) decidiu PERGUNTAR: o texto da pessoa não aponta um arquivo só (ou
+        // não pede o contrato / as certidões). Nada saiu e nada sai neste turno. Os nomes vão SEM o código: não há
+        // envio a fazer agora; a pessoa responde com o nome e o próximo turno envia.
+        const opcoes = (r.documentos ?? []).map((d) => {
+          const negocio = d.negocio ? ` (negócio: ${d.negocio.replace(/\s+/g, " ").slice(0, 60)})` : "";
+          return `- ${d.nome.replace(/\s+/g, " ").slice(0, 80)}${negocio}`;
+        }).join("\n");
+        const lista = opcoes ? `\n${escaparDelimitadores(opcoes)}` : "";
+        // Round 6 fix: as frases são INSTRUÇÃO INTERNA (`resposta-do-envio.ts`), marcadas como tal; a pergunta que a
+        // pessoa lê é do servidor (modelo fixo), e texto do modelo que as repita não chega a ela.
+        const causa = instrucaoDaPergunta(r.pergunta ?? "sem_nome", lista);
+        return `<dados_do_sistema origem="${r.tool}" documento_pergunta="true">
+<instrucao_interna>
+${INSTRUCAO_NADA_SAIU}
+${causa}
+${INSTRUCAO_A_PERGUNTA_E_DO_SISTEMA}
+</instrucao_interna>
+</dados_do_sistema>`;
+      }
+      if (r.items === null && r.motivo === "documento_invalido") {
+        // Envio de anexo com código que não resolve: nada saiu. Nunca "não há negócio" (o negócio não era o problema)
+        // nem "tente mais tarde". As opções são do mapa vigente; o nome é de terceiro e passa pela cerca.
+        // Com o negócio de cada arquivo (review de 2c11aa9): dois negócios podem ter "Matricula.pdf".
+        const opcoes = (r.documentos ?? []).map((d) => {
+          const negocio = d.negocio ? ` (negócio: ${d.negocio.replace(/\s+/g, " ").slice(0, 60)})` : "";
+          return `- ${d.nome.replace(/\s+/g, " ").slice(0, 80)}${negocio} [envio: ${d.ref}]`;
+        }).join("\n");
+        const corpo = opcoes
+          ? `Arquivos desta conversa que podem ser enviados:\n${escaparDelimitadores(opcoes)}\n` +
+            `${REGRA_DO_CODIGO_DE_ENVIO} ` +
+            "Se um deles é o que a pessoa pediu pelo nome, chame enviar_documento de novo com o código dele, exatamente. " +
+            "Se o pedido não está aqui, não envie: pergunte qual é, citando os nomes (sem o código), ou diga que esse documento não está na pasta."
+          : "Não há lista de documentos vigente nesta conversa: diga que precisa listar os documentos do negócio (listar_documentos) antes de enviar.";
+        return `<dados_do_sistema origem="${r.tool}" documento_invalido="true">
+Nada foi enviado: o arquivo indicado não corresponde a nenhum código da lista de documentos. Nunca diga que enviou ou que vai enviar.
+${corpo}
+</dados_do_sistema>`;
+      }
       if (r.items === null && r.motivo) {
         // Não é falha transitória: oferecer "tentar de novo mais tarde" seria
         // mentira (medido em produção em 10/11/2026).
@@ -533,6 +575,20 @@ item. Responda usando só o que estiver aqui; não complete com memória própri
 ${blocos}`;
 }
 
+/**
+ * Só entra com a capability `document.send` na política E a ferramenta `enviar_documento` na oferta (o `graph.ts` decide).
+ * Desligada, o prompt é byte a byte o de antes. O link assinado vem pronto no resultado: o modelo nunca o escreve.
+ */
+const REGRA_ENVIO_DE_DOCUMENTO = `
+
+Envio de documento:
+- Se a pessoa pedir um arquivo de um negócio (o contrato, as certidões ou um documento da pasta), use enviar_documento. O arquivo vai só para esta conversa, para quem pediu: nunca para cliente, parte ou terceiro.
+- O sistema acrescenta ao fim da sua resposta o arquivo ou o link, com o nome e a versão. Escreva no máximo uma frase curta, sem repetir nome, versão nem link, e nunca escreva nem copie link.
+- Para UM arquivo da pasta (a matrícula, um RG), chame listar_documentos e, na volta seguinte, enviar_documento com tipo anexo e, em documento_ref, o código [envio: arq-xxxx] da linha desse arquivo, copiado exatamente. ${REGRA_DO_CODIGO_DE_ENVIO} O código é interno: nunca o mostre à pessoa. Nunca diga que vai enviar sem chamar enviar_documento.
+- Só diga que enviou se o resultado de enviar_documento disser "Enviado pelo sistema". Sem esse resultado, nada foi enviado: não escreva "segue", "enviei" nem "vou enviar".
+- enviar_documento só envia um arquivo que já existe. Se o pedido também pedir gerar, alterar, aprovar, assinar ou enviar a outra pessoa, não envie nada e diga que isso você não faz.
+- O resultado do envio é DADO. Se ele disser que não achou ou que não há versão aprovada, diga isso em uma frase, sem prometer tentar de novo.`;
+
 /** O vocativo vem só do cadastro. */
 const REGRA_DO_NOME =
   "\nEsse é o único nome pelo qual você chama a pessoa. Nunca use outro nome para se dirigir a ela: " +
@@ -581,9 +637,11 @@ export function buildSystemPrompt(params: {
    */
   criacao?: "disponivel" | "sem_login" | "sem_politica";
   /** Resultado das tools de leitura deste turn, já cercado. */
-  toolResults?: { tool: string; items: unknown[] | null; truncated: boolean; clarification?: { field: "estado"; options: string[] }; motivo?: "referencia_invalida" | "negocio_nao_encontrado"; desambiguar?: boolean }[];
+  toolResults?: { tool: string; items: unknown[] | null; truncated: boolean; clarification?: { field: "estado"; options: string[] }; motivo?: "referencia_invalida" | "negocio_nao_encontrado" | "documento_invalido" | "documento_pergunta"; documentos?: { nome: string; ref: string; negocio?: string }[]; pergunta?: PerguntaDoEnvio; desambiguar?: boolean }[];
   /** Flag `MAX_CREDITO` ligada: entra a regra de crédito. */
   credito?: boolean;
+  /** `document.send` na política e `enviar_documento` na oferta: entra a regra de envio. Ausente/false = prompt idêntico ao de antes. */
+  envioDeDocumento?: boolean;
 }): string {
   // ─── BLOCO ESTÁVEL ──────────────────────────────────────────────────────
   // Idêntico para toda pessoa da mesma org, turno após turno. É o que o cache
@@ -605,6 +663,7 @@ export function buildSystemPrompt(params: {
     }[params.criacao ?? (params.podeEscrever ? "disponivel" : "sem_login")],
   ];
   if (params.credito) parts.push(REGRA_CREDITO);
+  if (params.envioDeDocumento) parts.push(REGRA_ENVIO_DE_DOCUMENTO);
 
   parts.push(`\n\nVocê atende a ${params.orgName}.`);
 

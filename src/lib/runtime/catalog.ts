@@ -4,6 +4,7 @@ import { MARKETING_WORKERS } from "./marketing-events";
 import { VERBOS_DE_ACAO,timeoutDoVerbo } from '../acao';
 import { VERBOS_DE_LEITURA } from '@/graph/scope-contract';
 import { DEFAULT_MODEL } from '../llm';
+import { IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS } from '../http';
 import { CATALOG_VERSION, WORKFLOW_VERSION } from './contracts';
 import { deployProfile } from '../deploy-profile';
 export const READ_ACTIONS = new Set<string>(['google.availability','google.activities','proposal.list','proposal.status','proposal.options','proposal.preflight','form.options','credit.preflight','credit.status','captacao.options','captacao.preflight','captacao.list','captacao.autorizacao.listar','marketing.options','marketing.library','marketing.status']);
@@ -15,10 +16,16 @@ export function isWriteVerb(verb:string):boolean {return !READ_ACTIONS.has(verb)
  * Ao implementar o verbo, a capability sai desta lista no mesmo PR (`certidao.status` saiu no
  * PR-O4b: verbo de leitura + tool `situacao_certidoes`, atrás de `MAX_EXTENDED_QUERIES`; `document.list`
  * saiu no PR-O4c: verbo de leitura + tool `listar_documentos`, no mesmo molde; `charge.status` saiu no
- * PR-O4d: verbo de leitura + tool `status_cobranca`, só leitura. Hoje não resta nenhuma reservada).
+ * PR-O4d: verbo de leitura + tool `status_cobranca`, só leitura; `document.send` nasceu direto como verbo + tool
+ * `enviar_documento` (PR3 do envio de documentos), nunca foi reservada).
+ *
+ * Ramo de produção do motor (hotfix do envio de documentos, 05/12/2026): `document.read` (37) e
+ * `document.text.edit` (38) entram no catálogo SÓ para a lista bater, posição a posição, com a do
+ * ImobPro (que já as tem). Aqui são RESERVADAS: sem verbo e sem tool, ligadas na política não
+ * oferecem nada (o teste `capabilities-reservadas` tranca).
  */
-export const CAPABILITIES_RESERVADAS: readonly Capability[] = [];
-export const NEW_QUERIES=['notification.list','activity.list','activity.get','metrics.get','property.list','property.detail','contract.status','template.decisions','certidao.status','document.list','charge.status'];
+export const CAPABILITIES_RESERVADAS: readonly Capability[] = ['document.read','document.text.edit'];
+export const NEW_QUERIES=['notification.list','activity.list','activity.get','metrics.get','property.list','property.detail','contract.status','template.decisions','certidao.status','document.list','charge.status','document.send'];
 export interface CatalogTool {
  id:string;version:string;status:'current'|'disabled'|'planned';installed:boolean;enabled:boolean;executor:'scope-action'|'scope-query'|'graph'|null;effect:'read'|'write'|'paid';flag?:string;recoveryOnly?:boolean;
  schema:Record<string,unknown>;permission:Capability|null;policyCapability:Capability|null;domainScope:string;projection:string;dataClass:string;timeoutMs:number;retry:string;reconciliation:string;confirmation:boolean;evaluationCases:string[];provenance:string;
@@ -73,7 +80,7 @@ function tool(id:string,executor:CatalogTool['executor'],orgId?:string):CatalogT
  if(id==='marketing.prepare')Object.assign(schema,{required:['propertyId','templateId','modality'],properties:{propertyId:{type:'string'},templateId:{type:'string'},modality:{enum:['copy','artwork','video']},headline:{type:'string'},callToAction:{type:'string'}}});
  if(id==='marketing.generate')Object.assign(schema,{required:['briefId','confirmationDigest','confirmed','idempotencyKey'],properties:{briefId:{type:'string'},confirmationDigest:{type:'string',pattern:'^[a-f0-9]{64}$'},confirmed:{const:true},idempotencyKey:{type:'string',minLength:8,maxLength:160}}});
  if(isQuery)Object.assign(schema,{properties:{limite:{type:'integer',minimum:1,maximum:50},cursor:{type:'string'},estado:{type:'string'},negocio_id:{type:'string'},proposta_id:{type:'string'},imovel_id:{type:'string'}}});
- return {id,...(id==='marketing.status'?{recoveryOnly:true}:{}),version:CATALOG_VERSION,status:enabled?'current':'disabled',installed:true,enabled,executor,effect,...(flag?{flag}:{}),schema,permission:capability(id),policyCapability:capability(id),domainScope:executor===null?'Planned; no executable permission.':DOMAIN_SCOPE[id]??'Live ImobPro subject RBAC, tenant scope and domain guards; Max policy alone does not grant domain access.',projection:isQuery?'ImobPro server projection per subject; broker restricted':'ImobPro live subject RBAC and domain projection',dataClass:id.startsWith('credit.')||id==='lead.upsert'?'sensitive-credit':effect==='read'?'tenant-operational':'tenant-write',timeoutMs:executor==='scope-action'?timeoutDoVerbo(id as Parameters<typeof timeoutDoVerbo>[0]):8000,retry:effect==='read'?'caller-controlled; fresh read':'never automatically retry uncertain effect; stable idempotency key',reconciliation:effect==='read'?'fresh-query':id.startsWith('marketing.')?'marketing.status':'domain status plus execution_intent unknown review',confirmation:effect!=='read',evaluationCases:effect==='read'?['tenant-isolation','role-revocation','projection','pagination']:['approval-content-bound','idempotency','lost-ack-unknown','takeover-fence'],provenance:executor==='scope-action'?'src/lib/acao.ts → ImobPro scope-action':'src/lib/scope.ts → ImobPro scope-query'};
+ return {id,...(id==='marketing.status'?{recoveryOnly:true}:{}),version:CATALOG_VERSION,status:enabled?'current':'disabled',installed:true,enabled,executor,effect,...(flag?{flag}:{}),schema,permission:capability(id),policyCapability:capability(id),domainScope:executor===null?'Planned; no executable permission.':DOMAIN_SCOPE[id]??'Live ImobPro subject RBAC, tenant scope and domain guards; Max policy alone does not grant domain access.',projection:isQuery?'ImobPro server projection per subject; broker restricted':'ImobPro live subject RBAC and domain projection',dataClass:id.startsWith('credit.')||id==='lead.upsert'?'sensitive-credit':effect==='read'?'tenant-operational':'tenant-write',timeoutMs:executor==='scope-action'?timeoutDoVerbo(id as Parameters<typeof timeoutDoVerbo>[0]):id==='document.send'?IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS:8000,retry:effect==='read'?'caller-controlled; fresh read':'never automatically retry uncertain effect; stable idempotency key',reconciliation:effect==='read'?'fresh-query':id.startsWith('marketing.')?'marketing.status':'domain status plus execution_intent unknown review',confirmation:effect!=='read',evaluationCases:effect==='read'?['tenant-isolation','role-revocation','projection','pagination']:['approval-content-bound','idempotency','lost-ack-unknown','takeover-fence'],provenance:executor==='scope-action'?'src/lib/acao.ts → ImobPro scope-action':'src/lib/scope.ts → ImobPro scope-query'};
 }
 export function catalog(orgId?:string) {
  // Agente, prompt e canal vêm do perfil do deploy: o catálogo do Newton não se anuncia como Max.

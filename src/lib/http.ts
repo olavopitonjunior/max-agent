@@ -18,8 +18,23 @@ import { semCredencial } from "./redigir";
 /** Graph API da Meta: API de mensageria, responde em ms; 10s já é generosidade. */
 export const META_TIMEOUT_MS = 10_000;
 
+/**
+ * Anexo de documento (`sendDocument`): o download do CM e o upload do arquivo para a Meta, cada um com este teto.
+ * Passa dos 10 s das mensagens (o arquivo pode ter dezenas de MB), mas o turno roda em function de 60 s e o
+ * texto da resposta já saiu: estouro é fallback para o link, nunca resposta perdida.
+ */
+export const META_DOCUMENT_TIMEOUT_MS = 15_000;
+
 /** Bridge do Newton: repassa para a Z-API dentro do próprio POST; 15s cobre o salto extra. */
 export const NEWTON_BRIDGE_TIMEOUT_MS = 15_000;
+
+/**
+ * Bridge do Newton, ANEXO de documento: o bridge baixa o arquivo do CM (até 20 s) e o entrega à Z-API (até 30 s)
+ * dentro do mesmo POST, e a função dele tem 60 s. 45 s cobre um download lento + envio normal sem passar do
+ * limite do bridge; estourar é fallback para o link, nunca resposta perdida. Os anexos saem em série e a função do
+ * motor tem 60 s: o pior caso de UM anexo já consome a maior parte do turno.
+ */
+export const NEWTON_BRIDGE_DOCUMENT_TIMEOUT_MS = 45_000;
 
 /** ImobPro: consultas de identidade/RAG/escrita. A transcrição é a exceção —
  * sobe até 3 MB em base64 E espera o Gemini transcrever um áudio que pode ter
@@ -32,6 +47,15 @@ export const IMOBPRO_TIMEOUT_MS = 8_000;
  */
 export const IMOBPRO_PROPOSAL_SEND_TIMEOUT_MS = 30_000;
 export const IMOBPRO_TRANSCRIBE_TIMEOUT_MS = 45_000;
+/**
+ * `document.send` (envio de documento, max.md §19.5.1): o servidor monta o PDF/ZIP dentro da própria chamada;
+ * o teto comum de 8 s cortava o que ele ia concluir. Estouro vira `falha_na_consulta` ("não consegui agora"),
+ * nunca "sem documento".
+ * 30 s e não mais: as rotas do motor têm `maxDuration` 60 (a function inteira) e o turno pode começar tarde
+ * (cron/drenagem), então um teto acima disso seria cortado pela plataforma antes de a resposta ser escrita e o
+ * usuário ficaria sem nenhuma mensagem. Com 30 s sobra tempo para o anexo/link e o commit.
+ */
+export const IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS = 30_000;
 /** `credit.request` (M3): o servidor espera a Upestate até 20 s e responde 202 depois; +10 s de rede. */
 export const IMOBPRO_CREDIT_REQUEST_TIMEOUT_MS = 30_000;
 /**

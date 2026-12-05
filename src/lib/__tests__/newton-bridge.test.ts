@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LINK_DE_DOWNLOAD_DO_CM, TOKEN_DE_DOWNLOAD_DO_CM } from "../../graph/__tests__/documentos-envio-vectors";
+import { sendDocument, tetoDoTextoMs } from "../transport";
 import { newtonBridgeAdapter } from "../transport/adapters/newton-bridge";
 import { idDoBridge, idSintetico, textoDoBridge } from "../transport/newton-inbound";
 
@@ -82,6 +84,34 @@ describe("newtonBridgeAdapter.sendText", () => {
 });
 
 describe("newtonBridgeAdapter: capacidades", () => {
+  describe("teto do texto (reserva do link do anexo)", () => {
+    let timeouts: number[];
+    beforeEach(() => {
+      timeouts = [];
+      const original = AbortSignal.timeout.bind(AbortSignal);
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+        timeouts.push(ms);
+        return original(ms);
+      });
+      fetchMock.mockImplementation(async () => ok({ messageId: "Z" }));
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it("sem timeoutMs usa 15 s; com timeoutMs usa o menor entre ele e 15 s", async () => {
+      await newtonBridgeAdapter.sendText({ to: "5511900000001", body: "a" });
+      await newtonBridgeAdapter.sendText({ to: "5511900000001", body: "a", timeoutMs: 4_000 });
+      await newtonBridgeAdapter.sendText({ to: "5511900000001", body: "a", timeoutMs: 40_000 });
+      expect(timeouts).toEqual([15_000, 4_000, 15_000]);
+    });
+
+    it("o transporte expõe o teto do texto: 15 s no bridge do Newton, 10 s na Meta", () => {
+      vi.stubEnv("AGENT_DEPLOY_PROFILE", "newton");
+      expect(tetoDoTextoMs()).toBe(15_000);
+      vi.stubEnv("AGENT_DEPLOY_PROFILE", "");
+      expect(tetoDoTextoMs()).toBe(10_000);
+    });
+  });
+
   it("texto livre sempre: sem template, sem janela, sem mídia, sem status", () => {
     expect(newtonBridgeAdapter.capabilities).toEqual({
       templates: false,
@@ -92,6 +122,7 @@ describe("newtonBridgeAdapter: capacidades", () => {
       typing: false,
       interactive: false,
       reactions: false,
+      documents: false,
     });
     expect(newtonBridgeAdapter.sendTemplate).toBeUndefined();
     expect(newtonBridgeAdapter.markReadTyping).toBeUndefined();
@@ -101,6 +132,310 @@ describe("newtonBridgeAdapter: capacidades", () => {
     expect((await newtonBridgeAdapter.connectionStatus()).connected).toBe(true);
     expect(await newtonBridgeAdapter.downloadMedia("x")).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Anexo de documento pelo bridge (`POST /api/send` com `document`). O motor só valida o link e entrega ao
+ * bridge, que baixa e manda à Z-API; atrás de `NEWTON_BRIDGE_DOCUMENTOS=true` (padrão desligado).
+ */
+describe("newtonBridgeAdapter: documentos", () => {
+  // O literal EXATO que o CM emite (vetor de paridade; ver `documentos-envio-vectors.ts`).
+  const BASE_CM = "https://staging.imobpro.ia.br";
+  const SEGREDO = TOKEN_DE_DOWNLOAD_DO_CM;
+  const LINK = LINK_DE_DOWNLOAD_DO_CM;
+  const TO = "5511900000001";
+  const params = (sobrescrever: Record<string, unknown> = {}) => ({
+    to: TO,
+    url: LINK,
+    filename: "Contrato de Compra e Venda.pdf",
+    mime: "application/pdf",
+    caption: "Segue o contrato",
+    ...sobrescrever,
+  });
+  const saidaDeLog = (espioes: { mock: { calls: unknown[][] } }[]) =>
+    espioes.flatMap((e) => e.mock.calls).map((c) => c.map(String).join(" ")).join("\n");
+
+  beforeEach(() => {
+    vi.stubEnv("NEWTON_BRIDGE_DOCUMENTOS", "true");
+    vi.stubEnv("AGENT_DEPLOY_PROFILE", "newton");
+    vi.stubEnv("CONTRACTMAKER_API_URL", BASE_CM);
+    vi.stubEnv("MAX_DOCUMENTO_ORIGENS", "");
+  });
+
+  it("declara documents:true só com NEWTON_BRIDGE_DOCUMENTOS=true e false sem", () => {
+    expect(newtonBridgeAdapter.capabilities.documents).toBe(true);
+    for (const v of ["", "false", "1", "yes", "TRUE"]) {
+      vi.stubEnv("NEWTON_BRIDGE_DOCUMENTOS", v);
+      expect(newtonBridgeAdapter.capabilities.documents).toBe(false);
+    }
+    vi.stubEnv("NEWTON_BRIDGE_DOCUMENTOS", " true ");
+    expect(newtonBridgeAdapter.capabilities.documents).toBe(true);
+    vi.unstubAllEnvs();
+    expect(newtonBridgeAdapter.capabilities.documents).toBe(false); // env ausente: inerte
+    // O resto das capacidades não mexe.
+    expect(newtonBridgeAdapter.capabilities).toMatchObject({ window24h: false, templates: false, groups: true });
+  });
+
+  it("sem a env, o transporte não anexa: fallback e nenhuma chamada ao bridge", async () => {
+    vi.stubEnv("NEWTON_BRIDGE_DOCUMENTOS", "");
+    expect(await sendDocument(params())).toEqual({ fallback: "link" });
+    expect(await newtonBridgeAdapter.prepareDocument!(params())).toEqual({ fallback: "link" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("sendDocument envia {to, document} ao /api/send, com Bearer, e devolve o messageId", async () => {
+    fetchMock.mockResolvedValue(ok({ provider: "zapi", messageId: "ZAPI-DOC-1", raw: {} }));
+    const r = await sendDocument(params({ quoteMessageId: "3EB0ABC" }));
+    expect(r).toEqual({ messageId: "ZAPI-DOC-1" });
+    // UMA chamada: o motor não baixa o arquivo.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://bridge.example/api/send");
+    expect(init.method).toBe("POST");
+    expect(init.headers.Authorization).toBe("Bearer tok-teste");
+    expect(JSON.parse(init.body)).toEqual({
+      to: TO,
+      document: { url: LINK, filename: "Contrato de Compra e Venda.pdf", mime: "application/pdf", caption: "Segue o contrato" },
+      context: { message_id: "3EB0ABC" },
+    });
+  });
+
+  it("playground (execução que não é live): o bridge nunca é chamado e o desfecho é o link", async () => {
+    const { withExecution } = await import("../runtime/context");
+    const contexto = (mode: string) => ({
+      orgId: "org1", subject: { kind: "user", userId: "u1" }, conversationId: "c1",
+      taskId: "00000000-0000-4000-8000-0000000000e2", mode, workflowVersion: "max-v1",
+      controlVersion: 0, deadline: Date.now() + 30_000, budgetUsd: 0.25, maxConcurrency: 1,
+    }) as never;
+    for (const mode of ["simulation", "staging"]) {
+      expect(await withExecution(contexto(mode), () => sendDocument(params()))).toEqual({ fallback: "link" });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("piloto: destinatário fora da lista LANÇA e o bridge nunca é chamado; o da lista passa", async () => {
+    vi.stubEnv("MAX_WHATSAPP_PILOT_ALLOWLIST", JSON.stringify(["5511911111111"]));
+    await expect(sendDocument(params())).rejects.toThrow("whatsapp_pilot_recipient_denied");
+    expect(fetchMock).not.toHaveBeenCalled();
+    // Lista vazia ou malformada nega tudo (mesma regra do sendText).
+    vi.stubEnv("MAX_WHATSAPP_PILOT_ALLOWLIST", "[]");
+    await expect(sendDocument(params())).rejects.toThrow("whatsapp_pilot_recipient_denied");
+    vi.stubEnv("MAX_WHATSAPP_PILOT_ALLOWLIST", "nao-e-json");
+    await expect(sendDocument(params())).rejects.toThrow("whatsapp_pilot_recipient_denied");
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValue(ok({ messageId: "Z-PILOTO" }));
+    vi.stubEnv("MAX_WHATSAPP_PILOT_ALLOWLIST", JSON.stringify([TO]));
+    expect(await sendDocument(params())).toEqual({ messageId: "Z-PILOTO" });
+  });
+
+  it("o pedido não leva base64 nem o arquivo (só o link, JSON pequeno)", async () => {
+    fetchMock.mockResolvedValue(ok({ messageId: "Z" }));
+    await sendDocument(params());
+    const corpo = String(fetchMock.mock.calls[0][1].body);
+    expect(corpo).not.toMatch(/base64/i);
+    expect(corpo).not.toContain("data:");
+    expect(corpo.length).toBeLessThan(1000);
+  });
+
+  it("zip e x-zip-compressed passam; mime fora da lista vira fallback sem rede", async () => {
+    fetchMock.mockImplementation(async () => ok({ messageId: "Z" }));
+    expect(await sendDocument(params({ mime: "application/zip", filename: "pasta.zip" }))).toEqual({ messageId: "Z" });
+    expect(await sendDocument(params({ mime: "application/x-zip-compressed" }))).toEqual({ messageId: "Z" });
+    fetchMock.mockClear();
+    for (const mime of ["text/html", "application/x-msdownload", "image/png", ""]) {
+      expect(await sendDocument(params({ mime }))).toEqual({ fallback: "link" });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("id sintético do Newton não é citado; legenda e nome saem higienizados", async () => {
+    fetchMock.mockResolvedValue(ok({ messageId: "Z" }));
+    await sendDocument(params({ quoteMessageId: "newton:abc", filename: "../x‮y.pdf", caption: "c".repeat(2000) }));
+    const corpo = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(corpo.context).toBeUndefined();
+    expect(corpo.document.filename).toBe("x y.pdf");
+    expect(corpo.document.caption).toHaveLength(1024);
+  });
+
+  it("url fora da allowlist é recusada (fallback, nenhuma chamada ao bridge)", async () => {
+    const CAM = "/api/public/max-documento";
+    const recusadas = [
+      "https://evil.example/api/public/max-documento?t=abc",
+      `https://evil.example${CAM}?t=${SEGREDO}`,
+      `http://staging.imobpro.ia.br${CAM}?t=${SEGREDO}`,
+      `${BASE_CM}/api/outra/rota/${SEGREDO}`,
+      `https://staging.imobpro.ia.br:8443${CAM}?t=${SEGREDO}`,
+      `https://user:pass@staging.imobpro.ia.br${CAM}?t=${SEGREDO}`,
+      `https://127.0.0.1${CAM}?t=${SEGREDO}`,
+      `https://203.0.113.9${CAM}?t=${SEGREDO}`,
+      "https://bridge.example/api/public/max-documento?t=abc", // o próprio bridge não é origem de documento
+      `${BASE_CM}${CAM}/${SEGREDO}`, // forma ANTIGA em path: nunca esteve no ar, sem compatibilidade
+      `${BASE_CM}${CAM}?t=${SEGREDO}&x=1`,
+      `${BASE_CM}${CAM}?x=1&t=${SEGREDO}`,
+      `${BASE_CM}${CAM}?t=${SEGREDO}&t=${SEGREDO}`,
+      `${BASE_CM}${CAM}?t=${SEGREDO}?x=1`,
+      `${BASE_CM}${CAM}?`,
+      `${BASE_CM}${CAM}`,
+      `${BASE_CM}${CAM}?t=`,
+      `${BASE_CM}${CAM}?t=abc.def`,
+      `${BASE_CM}${CAM}?t=${SEGREDO}#x`,
+      `${BASE_CM}${CAM}?t=${SEGREDO}#`,
+      `${BASE_CM}${CAM}/?t=${SEGREDO}`,
+      `${BASE_CM}${CAM}x?t=${SEGREDO}`,
+      `${BASE_CM}${CAM}s?t=${SEGREDO}`,
+      `${LINK}\n`,
+      "não é url",
+    ];
+    for (const url of recusadas) {
+      expect(await sendDocument(params({ url }))).toEqual({ fallback: "link" });
+      expect(await newtonBridgeAdapter.prepareDocument!(params({ url }))).toEqual({ fallback: "link" });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("MAX_DOCUMENTO_ORIGENS acrescenta o subdomínio de rede à mesma trava", async () => {
+    fetchMock.mockResolvedValue(ok({ messageId: "Z" }));
+    const url = `https://rede.exemplo.com.br/api/public/max-documento?t=${SEGREDO}`;
+    expect(await sendDocument(params({ url }))).toEqual({ fallback: "link" });
+    vi.stubEnv("MAX_DOCUMENTO_ORIGENS", "rede.exemplo.com.br");
+    expect(await sendDocument(params({ url }))).toEqual({ messageId: "Z" });
+  });
+
+  it("bridge 5xx, 4xx, rede e timeout viram fallback e não lançam", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: "segredo-da-zapi" }), { status: 500 }));
+    expect(await sendDocument(params())).toEqual({ fallback: "link" });
+    fetchMock.mockResolvedValueOnce(new Response("{}", { status: 403 }));
+    expect(await sendDocument(params())).toEqual({ fallback: "link" });
+    fetchMock.mockResolvedValueOnce(new Response("{}", { status: 501 }));
+    expect(await sendDocument(params())).toEqual({ fallback: "link" });
+    fetchMock.mockRejectedValueOnce(new TypeError("fetch failed"));
+    expect(await sendDocument(params())).toEqual({ fallback: "link" });
+    const timeout = new Error("signal timed out");
+    timeout.name = "TimeoutError";
+    fetchMock.mockRejectedValueOnce(timeout);
+    expect(await sendDocument(params())).toEqual({ fallback: "link" });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
+  it("o cinto envolve SÓ a chamada ao bridge: a validação roda antes dele", async () => {
+    fetchMock.mockResolvedValue(ok({ messageId: "Z" }));
+    const comCinto = vi.fn(async (enviar: () => Promise<unknown>) => {
+      expect(fetchMock).not.toHaveBeenCalled(); // nada de rede antes do cinto
+      const r = await enviar();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      return r;
+    });
+    expect(await sendDocument(params(), comCinto as never)).toEqual({ messageId: "Z" });
+    expect(comCinto).toHaveBeenCalledTimes(1);
+
+    comCinto.mockClear();
+    expect(await sendDocument(params({ url: `https://evil.example/api/public/max-documento?t=${SEGREDO}` }), comCinto as never)).toEqual({ fallback: "link" });
+    expect(comCinto).not.toHaveBeenCalled(); // URL recusada não toca no cinto
+  });
+
+  it("falha no bridge dentro do cinto vira o RESULTADO (fallback), sem lançar", async () => {
+    fetchMock.mockResolvedValue(new Response("{}", { status: 502 }));
+    const comCinto = async (enviar: () => Promise<unknown>) => enviar();
+    expect(await sendDocument(params(), comCinto as never)).toEqual({ fallback: "link" });
+  });
+
+  it("o link assinado nunca aparece em log nem em erro lançado", async () => {
+    const espioes = (["warn", "error", "log", "info"] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
+    try {
+      // Fluxo do transporte: sucesso, 5xx, rede, timeout, URL recusada.
+      fetchMock.mockResolvedValueOnce(ok({ messageId: "Z" }));
+      await sendDocument(params());
+      fetchMock.mockResolvedValueOnce(new Response(`erro ${LINK}`, { status: 500 }));
+      await sendDocument(params());
+      fetchMock.mockRejectedValueOnce(new TypeError(`fetch failed ${LINK}`));
+      await sendDocument(params());
+      await sendDocument(params({ url: `https://evil.example/api/public/max-documento?t=${SEGREDO}` }));
+
+      // Chamada direta ao adapter: o que ele LANÇA também não leva o link.
+      const prep = await newtonBridgeAdapter.prepareDocument!(params());
+      expect("fallback" in prep).toBe(false);
+      fetchMock.mockResolvedValueOnce(new Response(`erro ${LINK}`, { status: 500 }));
+      const e1 = await newtonBridgeAdapter.sendPreparedDocument!(prep as never).catch((e) => e);
+      fetchMock.mockRejectedValueOnce(new TypeError(`fetch failed ${LINK}`));
+      const e2 = await newtonBridgeAdapter.sendPreparedDocument!(prep as never).catch((e) => e);
+      const timeout = new Error("signal timed out");
+      timeout.name = "TimeoutError";
+      fetchMock.mockRejectedValueOnce(timeout);
+      const e3 = await newtonBridgeAdapter.sendPreparedDocument!(prep as never).catch((e) => e);
+      for (const e of [e1, e2, e3]) {
+        expect(e).toBeInstanceOf(Error);
+        expect(String(e.message) + String(e.stack)).not.toContain(SEGREDO);
+      }
+      expect(e1.message).toBe("newton_bridge_documento_http_500");
+      expect(e3.message).toBe("newton_bridge_documento_timeout");
+      expect(saidaDeLog(espioes)).not.toContain(SEGREDO);
+    } finally {
+      espioes.forEach((e) => e.mockRestore());
+    }
+  });
+
+  describe("orçamento do turno (prazoFinalMs)", () => {
+    const T0 = Date.UTC(2026, 11, 4, 12, 0, 0);
+    let timeouts: number[];
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(T0);
+      timeouts = [];
+      const original = AbortSignal.timeout.bind(AbortSignal);
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+        timeouts.push(ms);
+        return original(ms);
+      });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it("(a) com folga (ou sem prazo): usa o teto do anexo, 45 s", async () => {
+      fetchMock.mockImplementation(async () => ok({ messageId: "Z" }));
+      await sendDocument(params());
+      await sendDocument(params({ prazoFinalMs: T0 + 55_000 }));
+      expect(timeouts).toEqual([45_000, 45_000]);
+    });
+
+    it("(b) pouco tempo: o teto cai para o que resta até o prazo final", async () => {
+      fetchMock.mockImplementation(async () => ok({ messageId: "Z" }));
+      expect(await sendDocument(params({ prazoFinalMs: T0 + 12_000 }))).toEqual({ messageId: "Z" });
+      expect(timeouts).toEqual([12_000]);
+    });
+
+    it("(c) quase sem tempo: nenhum POST ao bridge, vira o link", async () => {
+      expect(await sendDocument(params({ prazoFinalMs: T0 + 2_000 }))).toEqual({ fallback: "link" });
+      expect(await sendDocument(params({ prazoFinalMs: T0 - 1_000 }))).toEqual({ fallback: "link" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it("legenda é cortada em code points: um emoji na posição 1024 não é partido ao meio", async () => {
+    fetchMock.mockImplementation(async () => ok({ messageId: "Z" }));
+    await sendDocument(params({ caption: `${"a".repeat(1023)}😀 resto` }));
+    const { caption } = JSON.parse(fetchMock.mock.calls[0][1].body).document;
+    expect(Array.from(caption)).toHaveLength(1024);
+    expect(caption.endsWith("😀")).toBe(true);
+    expect(caption).not.toMatch(/[\uD800-\uDBFF]$/);
+  });
+
+  it("o timeout do anexo cobre download + envio no bridge (maior que o do texto, menor que o orçamento de 60 s)", async () => {
+    const { NEWTON_BRIDGE_DOCUMENT_TIMEOUT_MS, NEWTON_BRIDGE_TIMEOUT_MS } = await import("../http");
+    expect(NEWTON_BRIDGE_DOCUMENT_TIMEOUT_MS).toBeGreaterThan(NEWTON_BRIDGE_TIMEOUT_MS);
+    expect(NEWTON_BRIDGE_DOCUMENT_TIMEOUT_MS).toBeLessThanOrEqual(50_000);
+  });
+
+  it("destino fora do formato do bridge vira fallback sem rede", async () => {
+    expect(await sendDocument(params({ to: "+55 11 9999" }))).toEqual({ fallback: "link" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("grupo é aceito como destino", async () => {
+    fetchMock.mockResolvedValue(ok({ messageId: "Z" }));
+    expect(await sendDocument(params({ to: "120363012345678901-group" }))).toEqual({ messageId: "Z" });
   });
 });
 

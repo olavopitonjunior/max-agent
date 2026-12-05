@@ -15,15 +15,18 @@ import { currentExecution } from "../runtime/context";
  */
 
 import { deployProfile } from "../deploy-profile";
+import { META_TIMEOUT_MS } from "../http";
 import { log } from "../log";
 import { assertWhatsAppPilotRecipient, whatsappPilotAllows, whatsappPilotConfigured } from "../whatsapp-pilot";
 import { logAdapter } from "./adapters/log";
 import { metaAdapter } from "./adapters/meta";
 import { NEWTON_SYNTHETIC_PREFIX, newtonBridgeAdapter } from "./adapters/newton-bridge";
+import { janelaDeAnexoAbertaPorInstante } from "./documento";
 import { MetaHttpError, classificarMeta, falhaDaMensagemMeta } from "./erro";
 import type {
   BotaoEnviado,
   ConnectionState,
+  DocumentoFallback,
   Interativo,
   ProviderName,
   SendResult,
@@ -34,6 +37,7 @@ import type {
 export type {
   BotaoEnviado,
   ConnectionState,
+  DocumentoFallback,
   InboundKind,
   InboundMessage,
   Interativo,
@@ -113,6 +117,15 @@ export function capabilities(): TransportCapabilities {
   return adapter().capabilities;
 }
 
+/** Quanto o texto pode levar neste provedor (Meta 10 s, bridge do Newton 15 s); é o que o anexo reserva para o link. */
+export function tetoDoTextoMs(): number {
+  try {
+    return adapter().textTimeoutMs ?? META_TIMEOUT_MS;
+  } catch {
+    return META_TIMEOUT_MS;
+  }
+}
+
 /**
  * Texto livre. Com `interativo`, e onde o provedor sabe (`capabilities.interactive`),
  * vai como botões/lista; `body` é o texto numerado equivalente, que vai no
@@ -126,6 +139,8 @@ export async function sendText(params: {
   body: string;
   quoteMessageId?: string;
   interativo?: Interativo | null;
+  /** Teto de rede MENOR que o do provedor (nunca maior): o link de fallback do anexo usa o que resta do turno. */
+  timeoutMs?: number;
 }): Promise<SendResult> {
   if (process.env.MAX_OUTBOUND_KILL === "true") throw new Error("outbound_disabled");
   if (currentExecution() && currentExecution()!.context.mode !== "live") throw new Error("playground_transport_denied");
@@ -199,6 +214,83 @@ export async function sendReaction(params: { to: string; messageId: string; emoj
     log.warn("transport.reacao_falhou", { motivo: err instanceof Error ? err.name : "erro" });
     return false;
   }
+}
+
+/**
+ * Anexa um arquivo (o link assinado do CM em `url`) à conversa. `{ fallback: "link" }` = NADA foi anexado e quem
+ * chama manda o link em texto; é o desfecho de: kill switch, playground, provedor sem `documents`, janela de
+ * 24 h fechada, URL recusada ou arquivo grande demais (decididos em `adapter.prepareDocument`), e erro da Meta
+ * (4xx, 5xx, rede). O cinto é o do `sendText`: o destinatário que o piloto não libera LANÇA aqui como lá, e o
+ * `MAX_OUTBOUND_KILL`/playground nunca chegam à rede. Todos esses portões valem ANTES de qualquer I/O.
+ *
+ * Dois passos: PREPARAR (validar a URL, baixar, subir à Meta; nada é entregue) e ENVIAR (a mensagem `document`).
+ * O cinto de transporte do chamador (`comCinto`: privacidade, controle da conversa, trava da linha) envolve SÓ o
+ * envio, porque ele segura uma conexão do pool e travas durante todo o tempo; o download e o upload, que levam
+ * segundos, ficam fora. Falha ao preparar devolve o fallback sem tocar no cinto. Recusa do cinto
+ * (`execution_revoked`, `control_conflict`, `TransportAcceptedCommitError`) PROPAGA: não é fallback.
+ * `comCinto` ausente = envia direto (sem cinto).
+ *
+ * Janela: ver `JANELA_DE_ANEXO_MS`. Com `inboundAtMs` finito (o instante da mensagem recebida que a linha da
+ * fila guarda), vale ele; ausente ou inválido (NaN), `conversation_window` (23 h; sem registro = fechada).
+ */
+export async function sendDocument(
+  params: {
+    to: string;
+    url: string;
+    filename: string;
+    mime: string;
+    caption?: string;
+    quoteMessageId?: string;
+    /** Instante da mensagem da PESSOA que originou esta resposta (ms). Não vai ao provedor. */
+    inboundAtMs?: number | null;
+    /** Instante (epoch ms) em que o anexo deve ter acabado (orçamento do turno); limita o teto de cada passo de rede. */
+    prazoFinalMs?: number;
+  },
+  comCinto?: (enviar: () => Promise<SendResult | DocumentoFallback>) => Promise<SendResult | DocumentoFallback>
+): Promise<SendResult | DocumentoFallback> {
+  const fallback: DocumentoFallback = { fallback: "link" };
+  if (process.env.MAX_OUTBOUND_KILL === "true") return fallback;
+  if (currentExecution() && currentExecution()!.context.mode !== "live") return fallback;
+  assertWhatsAppPilotRecipient(params.to);
+  const { inboundAtMs, ...envio } = params;
+  let a: TransportAdapter;
+  try {
+    a = adapter();
+  } catch {
+    return fallback;
+  }
+  if (!a.capabilities.documents || !a.prepareDocument || !a.sendPreparedDocument) return fallback;
+  if (a.capabilities.window24h) {
+    const aberta =
+      typeof inboundAtMs === "number" && Number.isFinite(inboundAtMs)
+        ? janelaDeAnexoAbertaPorInstante(inboundAtMs)
+        : await import("../janela24h").then((m) => m.janelaDeAnexoAberta(envio.to)).catch(() => false);
+    if (!aberta) return fallback;
+  }
+  const falhou = (err: unknown): DocumentoFallback => {
+    // Só o tipo e o status: a mensagem do erro pode carregar o corpo da Meta ou o caminho do link.
+    log.warn("transport.documento_falhou", {
+      motivo: err instanceof Error ? err.name : "erro",
+      ...(err instanceof MetaHttpError ? { status: err.status, code: err.code } : {}),
+    });
+    return fallback;
+  };
+  let preparado;
+  try {
+    preparado = await a.prepareDocument(envio);
+  } catch (err) {
+    return falhou(err);
+  }
+  if ("fallback" in preparado) return preparado;
+  const enviar = async (): Promise<SendResult | DocumentoFallback> => {
+    try {
+      return await a.sendPreparedDocument!(preparado);
+    } catch (err) {
+      // Dentro do cinto: o erro da Meta vira o RESULTADO (o cinto confirma sem lançar); só o cinto lança por si.
+      return falhou(err);
+    }
+  };
+  return comCinto ? comCinto(enviar) : enviar();
 }
 
 export async function connectionStatus(): Promise<ConnectionState> {

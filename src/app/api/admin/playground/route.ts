@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {requireHmac} from '@/lib/auth';
 import {deployProfile} from '@/lib/deploy-profile';
 import {invokeIsolatedGraph} from '@/graph/graph';
+import {semLinkAssinado} from '@/graph/documentos';
 import {resolveIdentity,type Candidate} from '@/lib/identity';
 import {limparThreadDoCheckpointer} from '@/lib/checkpointer-reset';
 import {conversationKey} from '@/lib/phone';
@@ -45,7 +46,9 @@ export async function POST(req:NextRequest){
   });
   // No afterReply: production memory/identity/transport are outside this namespace.
   await savePlaygroundMessage(p.sessionId,p.requestId,'user',p.text);
-  if(result.reply)await savePlaygroundMessage(p.sessionId,p.requestId,'assistant',result.reply);
+  // Como o canal real (`inbound_queue.reply_text`): a cópia gravada nunca guarda link assinado (download de 10 min, ou
+  // `/s/certidoes/<token>` de 24 h). A resposta HTTP ao admin (abaixo) segue inteira, é o que ele vê na tela.
+  if(result.reply)await savePlaygroundMessage(p.sessionId,p.requestId,'assistant',semLinkAssinado(result.reply));
   await finishTask(context,'succeeded',events);
   const rastro={orgId:p.orgId,route:'graph',inboundText:redigirCredito(p.text),replyText:result.reply?redigirCredito(result.reply):null,tools:(result.toolLog??[]).map(t=>({name:t.name,outcome:t.outcome})),usage:result.usage??[],timings:result.timings??[],identidade:{kind:p.mode==='simulation'?'fixture':'resolved',orgId:p.orgId}};
   return NextResponse.json({agentKey,reply:result.reply??null,rastro,threadId,sessionId:p.sessionId,mode:p.mode,traces:events,catalogVersion:CATALOG_VERSION,workflowVersion:WORKFLOW_VERSION});

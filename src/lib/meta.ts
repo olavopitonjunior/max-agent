@@ -27,17 +27,22 @@
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { fetchWithTimeout, META_TIMEOUT_MS } from "./http";
+import { fetchWithTimeout, META_TIMEOUT_MS, META_DOCUMENT_TIMEOUT_MS } from "./http";
+import { tetoDoPassoMs } from "./orcamento-turno";
 import { log } from "./log";
 import { assertWhatsAppPilotRecipient, whatsappPilotConfigured } from "./whatsapp-pilot";
 import { PREFIXO_OPCAO } from "./interativo";
 import { classificarMeta, MetaHttpError } from "./transport/erro";
+import { limiteDeAnexoBytes, lerCorpoAteOTeto, nomeDeArquivoSeguro, urlDeDocumentoPermitida } from "./transport/documento";
 import type {
+  DocumentoFallback,
+  DocumentoPreparado,
   BotaoEnviado,
   ConnectionState,
   InboundKind,
   InboundMessage,
   Interativo,
+  SendResult,
   StatusCallback,
 } from "./transport/types";
 
@@ -66,11 +71,21 @@ function authHeaders(): Record<string, string> {
   };
 }
 
-async function graph<T>(path: string, init: RequestInit): Promise<T> {
+async function graph<T>(
+  path: string,
+  init: RequestInit,
+  /**
+   * `multipart`: o corpo é um `FormData` e o `Content-Type` JSON de `authHeaders()` SAI — quem o define é o
+   * `fetch`, com o `boundary`. `timeoutMs`: o upload de um arquivo passa dos 10 s das chamadas de mensagem.
+   */
+  opts: { multipart?: boolean; timeoutMs?: number } = {}
+): Promise<T> {
+  const base = authHeaders();
+  if (opts.multipart) delete base["Content-Type"];
   const res = await fetchWithTimeout(
     `${graphBase()}${path}`,
-    { ...init, headers: { ...authHeaders(), ...(init.headers ?? {}) } },
-    META_TIMEOUT_MS
+    { ...init, headers: { ...base, ...(init.headers ?? {}) } },
+    opts.timeoutMs ?? META_TIMEOUT_MS
   );
   if (!res.ok) {
     const corpo = await res.text().catch(() => "");
@@ -92,6 +107,8 @@ export async function sendText(params: {
   to: string;
   body: string;
   quoteMessageId?: string;
+  /** Teto de rede MENOR que o de sempre (10 s), para o link de fallback do anexo caber no turno. Nunca maior. */
+  timeoutMs?: number;
 }): Promise<{ messageId: string | null }> {
   assertWhatsAppPilotRecipient(params.to);
   const res = await graph<MetaSendResponse>(`/${env("META_PHONE_NUMBER_ID")}/messages`, {
@@ -106,7 +123,7 @@ export async function sendText(params: {
       text: { body: params.body.slice(0, MAX_TEXT_CHARS), preview_url: false },
       ...(params.quoteMessageId ? { context: { message_id: params.quoteMessageId } } : {}),
     }),
-  });
+  }, params.timeoutMs === undefined ? undefined : { timeoutMs: Math.min(META_TIMEOUT_MS, params.timeoutMs) });
   return { messageId: res.messages?.[0]?.id ?? null };
 }
 
@@ -159,6 +176,131 @@ export async function sendInteractive(params: {
     }),
   });
   return { messageId: res.messages?.[0]?.id ?? null };
+}
+
+/**
+ * PREPARA o anexo, sem entregar nada à pessoa: (1) valida a URL, (2) baixa o arquivo do link assinado do CM e
+ * (3) sobe em `POST /{pnid}/media` (multipart). Devolve o id de mídia para `enviarDocumentoPreparado`.
+ *
+ * Roda FORA do cinto de transporte (`withTransportFence` segura uma conexão do pool e trava de privacidade por
+ * toda a duração): download e upload levam segundos e não entregam nada, então não precisam dele.
+ *
+ * O link é credencial de 10 minutos e a URL vem de uma resposta de rede: ANTES de qualquer download passa por
+ * `urlDeDocumentoPermitida` (https, sem credencial/porta, host da lista, caminho do download) e o `fetch` NÃO
+ * segue redirect. O corpo é lido em pedaços com teto (`MAX_DOCUMENTO_ENVIO_MAX_BYTES`), contando os bytes, para o
+ * excedente nunca ser materializado.
+ *
+ * Devolve `{ fallback: "link" }` quando o anexo não vai sair (URL recusada, redirect, erro do CM, arquivo grande
+ * demais ou vazio). Lança `MetaHttpError`/`Error` quando a Meta recusa o upload; quem chama também cai no link.
+ * Nenhum log ou erro leva o token, o link ou o corpo.
+ */
+export async function prepararDocumento(params: {
+  to: string;
+  url: string;
+  filename: string;
+  mime: string;
+  caption?: string;
+  quoteMessageId?: string;
+  /** Orçamento do turno: cada passo de rede usa o menor entre o seu teto e o que resta até este instante. */
+  prazoFinalMs?: number;
+}): Promise<DocumentoPreparado | DocumentoFallback> {
+  assertWhatsAppPilotRecipient(params.to);
+  const fallback = (motivo: string): DocumentoFallback => {
+    log.warn("meta.documento_fallback", { motivo });
+    return { fallback: "link" };
+  };
+  const url = urlDeDocumentoPermitida(params.url);
+  if (!url) return fallback("url_recusada");
+
+  const tetoDownload = tetoDoPassoMs(META_DOCUMENT_TIMEOUT_MS, params.prazoFinalMs);
+  if (tetoDownload === null) return fallback("sem_tempo");
+  const teto = limiteDeAnexoBytes();
+  let dados: Uint8Array<ArrayBuffer> | null;
+  try {
+    const down = await fetchWithTimeout(
+      url.href,
+      // Sem credencial nenhuma (o link já é a credencial) e sem seguir redirect: um 3xx para um host interno
+      // viraria o motor um proxy. `redirect: "error"` faz o fetch lançar em vez de seguir.
+      { method: "GET", redirect: "error", headers: {} },
+      tetoDownload
+    );
+    if (!down.ok || down.redirected) {
+      await down.body?.cancel().catch(() => {});
+      return fallback(`download_http_${down.status}`);
+    }
+    const declarado = Number(down.headers.get("content-length"));
+    if (Number.isFinite(declarado) && declarado > teto) {
+      await down.body?.cancel().catch(() => {});
+      return fallback("tamanho");
+    }
+    dados = await lerCorpoAteOTeto(down, teto);
+  } catch (err) {
+    // Só o nome do erro: a mensagem do fetch/timeout carrega host e caminho (o token do link).
+    return fallback(`download_${err instanceof Error ? err.name : "erro"}`);
+  }
+  if (!dados) return fallback("tamanho");
+  if (dados.byteLength === 0) return fallback("vazio");
+
+  // O download pode ter consumido o orçamento: sem tempo para o upload, o link sai (nada foi entregue ainda).
+  const tetoUpload = tetoDoPassoMs(META_DOCUMENT_TIMEOUT_MS, params.prazoFinalMs);
+  if (tetoUpload === null) return fallback("sem_tempo");
+  const nome = nomeDeArquivoSeguro(params.filename);
+  const form = new FormData();
+  form.append("messaging_product", "whatsapp");
+  form.append("type", params.mime);
+  form.append("file", new Blob([dados], { type: params.mime }), nome);
+  const up = await graph<{ id?: string }>(
+    `/${env("META_PHONE_NUMBER_ID")}/media`,
+    { method: "POST", body: form },
+    { multipart: true, timeoutMs: tetoUpload }
+  );
+  if (typeof up.id !== "string" || !up.id) throw new Error("meta_upload_sem_id");
+  return {
+    to: params.to,
+    mediaId: up.id,
+    filename: nome,
+    ...(params.prazoFinalMs !== undefined ? { prazoFinalMs: params.prazoFinalMs } : {}),
+    ...(params.caption ? { caption: params.caption } : {}),
+    ...(params.quoteMessageId ? { quoteMessageId: params.quoteMessageId } : {}),
+  };
+}
+
+/** ENTREGA o documento preparado: só o `POST /messages`. É o passo que roda DENTRO do cinto de transporte. */
+export async function enviarDocumentoPreparado(p: DocumentoPreparado): Promise<SendResult> {
+  assertWhatsAppPilotRecipient(p.to);
+  if (!p.mediaId) throw new Error("meta_documento_sem_media");
+  // Sem prazo (fora do loop de anexos) o teto é o de sempre; com prazo, o que resta. Sem tempo, não chama: o link sai.
+  const teto = tetoDoPassoMs(META_TIMEOUT_MS, p.prazoFinalMs);
+  if (teto === null) throw new Error("meta_documento_sem_tempo");
+  const res = await graph<MetaSendResponse>(
+    `/${env("META_PHONE_NUMBER_ID")}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: p.to,
+        type: "document",
+        document: { id: p.mediaId, filename: p.filename, ...(p.caption ? { caption: p.caption.slice(0, 1024) } : {}) },
+        ...(p.quoteMessageId ? { context: { message_id: p.quoteMessageId } } : {}),
+      }),
+    },
+    p.prazoFinalMs === undefined ? undefined : { timeoutMs: teto }
+  );
+  return { messageId: res.messages?.[0]?.id ?? null };
+}
+
+/** Prepara e entrega de uma vez (sem cinto). O fluxo do motor usa os dois passos em separado (`transport/index.ts`). */
+export async function sendDocument(params: {
+  to: string;
+  url: string;
+  filename: string;
+  mime: string;
+  caption?: string;
+  quoteMessageId?: string;
+}): Promise<SendResult | DocumentoFallback> {
+  const p = await prepararDocumento(params);
+  return "fallback" in p ? p : enviarDocumentoPreparado(p);
 }
 
 /**

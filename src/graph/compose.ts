@@ -233,6 +233,18 @@ export function sanitizar(bruto: string): Saida {
   return { texto, bloqueios: [...bloqueios] };
 }
 
+// ─── Código de envio de anexo que escapa para a conversa ────────────────────
+
+/**
+ * O código de envio de anexo (`[envio: arq-kpqz]`, `REF_DE_DOCUMENTO`) é só do modelo: some da resposta, com o
+ * espaço que o antecede. Só existe numa lista de documentos com `document.send` na política; sem ele, nada casa.
+ */
+export function semCodigoDeEnvio(texto: string): string {
+  return texto
+    .replace(/[ \t]*[[(]\s*envio\s*:\s*arq-[a-z]{4}\s*[\])]/gi, "")
+    .replace(/[ \t]*\barq-[a-z]{4}\b/gi, "");
+}
+
 // ─── Markdown do modelo → formatação do WhatsApp ────────────────────────────
 
 /**
