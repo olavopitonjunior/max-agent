@@ -146,6 +146,12 @@ describe("enviar_documento — a oferta (negado primeiro)", () => {
     expect(e!.def.description).toMatch(/pr[óo]pria pessoa|quem pediu|para quem pediu/i);
     expect(e!.def.description).toMatch(/listar_documentos/);
   });
+
+  it("a descrição só autoriza chamar quando a pessoa pediu para receber o arquivo (perguntar é consulta)", () => {
+    const e = REGISTRO_DE_TOOLS.find((x) => x.nome === "enviar_documento");
+    expect(e!.def.description).toMatch(/s[óo] se a pessoa pediu para mandar o arquivo/i);
+    expect(e!.def.description).toMatch(/consulta, use listar_documentos/);
+  });
 });
 
 describe("enviar_documento — o despachante (negado primeiro)", () => {

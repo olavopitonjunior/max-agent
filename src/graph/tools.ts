@@ -551,8 +551,11 @@ export const PROPOR_CRIACAO: EntradaDeEscrita = {
 
 /**
  * Teto do catálogo de LEITURA por chamada. A `propor_criacao` é somada por
- * fora, em `graph.ts` (hoje 3 leituras + 1 escrita = 4); se o catálogo de
- * leitura chegar a 5, o total enviado passa do teto — rever antes.
+ * fora, em `graph.ts`. Além dela, a `listar_documentos` pode ser pareada
+ * depois do corte do catálogo (quando `enviar_documento` é oferecida e a
+ * política tem `document.list`): em turno que nomeia um documento, com a
+ * capability ligada, as leituras podem chegar a TETO_DE_TOOLS + 1. Rever
+ * antes de somar outra tool por fora.
  *
  * Acima disso a precisão do nano cai — é a mesma medição que fez `propor_criacao`
  * ser UMA tool com enum em vez de três vizinhas (recall 100% → 50%). O corte é
@@ -943,6 +946,7 @@ const ENVIO_DESCRICAO =
   "(o \"n\" da lista anterior). tipo: contrato (SÓ o contrato do próprio negócio, a última versão aprovada; qualquer documento citado pelo nome, como contrato social, matrícula, RG ou escritura, é anexo), certidoes_zip (a pasta de certidões em ZIP), " +
   "certidoes_relatorio (só o relatório de certidões), certidoes_link (o link de compartilhamento das certidões) ou anexo (um arquivo da pasta). " +
   "Para tipo anexo, chame listar_documentos antes e passe em documento_numero o número do arquivo na lista dele; nunca invente. " +
+  "Chame SÓ se a pessoa pediu para mandar o arquivo; perguntar sobre o documento é consulta, use listar_documentos. " +
   "Só para a própria pessoa: nunca para cliente, parte ou terceiro; se pedirem para mandar a outra pessoa, diga que só envia para quem pediu. " +
   "O arquivo ou o link chega por este envio: depois dele, diga só o nome e a versão enviados, sem repetir link. " +
   "Se não houver lista anterior, chame listar_negocios primeiro; nunca escolha um negócio por conta própria.";
