@@ -5,8 +5,8 @@
  *
  * - As instruções que o modelo recebe sobre o envio moram AQUI, marcadas como internas (`<instrucao_interna>` no prompt,
  *   campo `instrucao_interna` no resultado do envio), nunca como frase solta que o modelo copia para a pessoa.
- * - O texto livre do modelo nesse turno só fica se não tiver pergunta ("?") e nenhuma marca de instrução interna
- *   (`MARCAS_DE_INSTRUCAO_INTERNA`). O teste afirma que TODA frase de instrução daqui é pega por essas marcas.
+ * - Round 7 fix: o texto livre do modelo nesse turno é descartado SEMPRE (`respostaDoEnvioDoTurno`). As marcas
+ *   (`MARCAS_DE_INSTRUCAO_INTERNA`) ficam como oráculo dos testes: nenhum modelo fixo do servidor carrega instrução.
  * - A pergunta que a pessoa lê sai dos modelos fixos em PT-BR de `perguntaDoEnvioParaAPessoa`.
  */
 import type { PerguntaDoEnvio } from "./ancora-do-envio";
@@ -43,8 +43,9 @@ export const INSTRUCAO_DO_ENVIO_SEM_ITEM =
   "O sistema acrescenta o motivo ao fim da sua resposta: não o repita e não prometa tentar de novo.";
 
 /**
- * Marcas (sem acento, minúsculas) de texto que é instrução interna. Texto do modelo com qualquer uma delas não chega
- * à pessoa num turno de envio. Mudou uma instrução acima? O teste quebra se alguma frase dela escapar destas marcas.
+ * Marcas (sem acento, minúsculas) de texto que é instrução interna. Round 7 fix: o texto do modelo do turno de envio já
+ * não chega à pessoa em caso nenhum; as marcas seguem como oráculo dos testes (toda frase de instrução é pega, e nenhum
+ * modelo fixo que a pessoa lê tem uma delas). Mudou uma instrução acima? O teste quebra se alguma frase escapar.
  */
 export const MARCAS_DE_INSTRUCAO_INTERNA: readonly string[] = [
   // Round 6 fix 2 (MINOR b): "a pessoa" e "pelo nome" soltos pegavam português comum ("A pessoa que assina é o
@@ -79,23 +80,39 @@ export function temInstrucaoInterna(texto: string): boolean {
   return MARCAS_DE_INSTRUCAO_INTERNA.some((m) => n.includes(m));
 }
 
-/** O texto do modelo pode ir junto do texto do servidor num turno de envio: sem pergunta e sem instrução interna. */
-export function textoDoModeloPodeFicar(texto: string): boolean {
-  // Round 6 fix 2 (MINOR a): código de envio ("arq-xxxx", "[envio:") também não chega à pessoa.
-  return !/[?¿]/.test(texto) && !temInstrucaoInterna(texto) && !/\barq-[a-z]{4}\b|\[envio:/i.test(texto);
-}
-
 type Opcao = { nome: string; negocio?: string };
 
-function linhas(opcoes: readonly Opcao[]): string {
-  return opcoes
-    .map((d) => `- ${d.nome.replace(/\s+/g, " ").slice(0, 80)}${d.negocio ? ` (negócio: ${d.negocio.replace(/\s+/g, " ").slice(0, 60)})` : ""}`)
-    .join("\n");
+/** Linhas distintas mostradas na pergunta; o resto vira "e mais N arquivos". */
+export const LINHAS_DA_PERGUNTA = 8;
+
+/**
+ * Round 7 fix: as opções que a PESSOA lê. Arquivos iguais (mesmo nome e mesmo negócio) viram UMA linha com a contagem
+ * (9 linhas idênticas não deixavam escolher nada); no máximo `LINHAS_DA_PERGUNTA` linhas distintas. Nunca código: o
+ * `[envio: arq-…]` é só do prompt, e a escolha casa com os arquivos guardados (`envioEmAberto.refs`), não com o texto.
+ */
+export function linhasDeOpcoes(opcoes: readonly Opcao[]): string {
+  const grupos = new Map<string, { nome: string; negocio: string; n: number }>();
+  for (const d of opcoes) {
+    const nome = d.nome.replace(/\s+/g, " ").trim().slice(0, 80);
+    const negocio = (d.negocio ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
+    const chave = JSON.stringify([nome.toLowerCase(), negocio.toLowerCase()]);
+    const g = grupos.get(chave);
+    if (g) g.n += 1;
+    else grupos.set(chave, { nome, negocio, n: 1 });
+  }
+  const todas = [...grupos.values()];
+  const mostradas = todas.slice(0, LINHAS_DA_PERGUNTA).map((g) => {
+    const contagem = g.n > 1 ? ` (${g.n} arquivos com esse nome)` : "";
+    return `- ${g.nome}${contagem}${g.negocio ? ` (negócio: ${g.negocio})` : ""}`;
+  });
+  const restantes = todas.slice(LINHAS_DA_PERGUNTA).reduce((s, g) => s + g.n, 0);
+  if (restantes > 0) mostradas.push(`- e mais ${restantes} ${restantes === 1 ? "arquivo" : "arquivos"}`);
+  return mostradas.join("\n");
 }
 
 /** A pergunta que a PESSOA lê, de modelo fixo: a pergunta + as opções listadas. Nunca texto do modelo. */
 export function perguntaDoEnvioParaAPessoa(pergunta: PerguntaDoEnvio, opcoes: readonly Opcao[]): string {
-  const lista = linhas(opcoes);
+  const lista = linhasDeOpcoes(opcoes);
   const com = (cabeca: string, sem: string) => (lista ? `${cabeca}\n${lista}` : sem);
   switch (pergunta) {
     case "varios":
@@ -119,11 +136,44 @@ export function perguntaDoEnvioParaAPessoa(pergunta: PerguntaDoEnvio, opcoes: re
   }
 }
 
-/** A última pergunta de envio deste turno (resultado `documento_pergunta`), já no modelo fixo; `null` se não houve. */
-export function perguntaDoEnvioDoTurno(
-  resultados: readonly { motivo?: string; pergunta?: PerguntaDoEnvio; documentos?: readonly Opcao[] }[]
-): string | null {
-  const r = [...resultados].reverse().find((x) => x.motivo === "documento_pergunta");
+/** O CM não respondeu, ou respondeu fora do contrato (`falha_na_consulta`). */
+export const ENVIO_FALHOU = "Não consegui enviar o documento agora. Tente de novo em alguns minutos.";
+/** Sem `document.send` na política, ou identidade que não recebe documento. */
+export const ENVIO_NAO_AUTORIZADO = "Você não tem permissão para receber documentos por aqui.";
+/** A chamada foi descartada pelo motor (tool não oferecida neste turno, tipo inválido): nada saiu. */
+export const ENVIO_NAO_FEITO = "Não enviei nenhum documento. Se quiser um arquivo, me diga o nome dele.";
+/** O negócio do envio não se resolveu (`referencia_invalida`). */
+export const ENVIO_REFERENCIA_INVALIDA = "Não consegui identificar de qual negócio é o documento. Me diga o nome do cliente do negócio.";
+
+const RECUSAS_DE_AUTORIZACAO = new Set(["capability_negada", "identidade_nao_le", "identidade_nao_escreve"]);
+
+type ResultadoDoTurno = { tool: string; items: unknown[] | null; truncated?: boolean; motivo?: string; pergunta?: PerguntaDoEnvio; documentos?: readonly Opcao[] };
+
+/**
+ * Round 7 fix (staging rodada 7): em TODO turno em que `enviar_documento` foi chamado, a pessoa lê só o SERVIDOR. O
+ * texto livre do modelo desse turno é descartado sempre ("Perfeito — matrícula enviada ✅" junto do limite era uma
+ * afirmação falsa de envio que nenhum filtro de "?" ou de marca pegava).
+ *
+ * Decide o ÚLTIMO resultado de `enviar_documento` do turno (o que fecha o desfecho):
+ * - `null`: o turno não chamou `enviar_documento` (o texto do modelo segue como sempre);
+ * - `""`: o envio chegou ao CM; o texto é o do sistema (`textosDeEnvio`: arquivo, link, limite, sem link ativo);
+ * - senão o modelo fixo em PT-BR da pergunta, da recusa ou da falha. Nunca vazio.
+ *
+ * `trilha` é o `toolLog` do turno (o desfecho da chamada: falha × recusa); `podeEnviar` = `document.send` na política.
+ */
+export function respostaDoEnvioDoTurno(p: {
+  resultados: readonly ResultadoDoTurno[];
+  trilha: readonly { name: string; outcome: string }[];
+  podeEnviar: boolean;
+}): string | null {
+  const r = [...p.resultados].reverse().find((x) => x.tool === "enviar_documento");
   if (!r) return null;
-  return perguntaDoEnvioParaAPessoa(r.pergunta ?? "sem_nome", r.documentos ?? []);
+  if (r.items !== null) return "";
+  if (r.motivo === "documento_pergunta") return perguntaDoEnvioParaAPessoa(r.pergunta ?? "sem_nome", r.documentos ?? []);
+  if (r.motivo === "documento_invalido") return perguntaDoEnvioParaAPessoa("nenhum", r.documentos ?? []);
+  if (r.motivo === "referencia_invalida" || r.motivo === "negocio_nao_encontrado") return ENVIO_REFERENCIA_INVALIDA;
+  const desfecho = [...p.trilha].reverse().find((t) => t.name === "enviar_documento")?.outcome;
+  if (desfecho === "falha_na_consulta" || desfecho === undefined) return ENVIO_FALHOU;
+  if (RECUSAS_DE_AUTORIZACAO.has(desfecho) || !p.podeEnviar) return ENVIO_NAO_AUTORIZADO;
+  return ENVIO_NAO_FEITO;
 }

@@ -26,6 +26,7 @@ vi.mock("@/lib/llm", () => ({ complete: vi.fn(), DEFAULT_MODEL: "openai/gpt-5.4-
 
 const { buildGraph } = await import("../graph");
 const { REGRA_DO_CODIGO_DE_ENVIO } = await import("../documentos");
+const { ENVIO_FALHOU } = await import("../resposta-do-envio");
 const { complete } = await import("@/lib/llm");
 const { fetchProfile } = await import("@/lib/cm");
 const { consultarEscopo } = await import("@/lib/scope");
@@ -137,7 +138,7 @@ describe("enviar_documento no grafo", () => {
     expect(llm).toHaveBeenCalledTimes(1);
   });
 
-  it("falha do servidor NÃO vira texto do sistema: o modelo é chamado de novo e diz que não conseguiu", async () => {
+  it("falha do servidor NÃO vira texto do sistema: o modelo é chamado de novo, mas a pessoa lê o modelo fixo de falha (Round 7 fix)", async () => {
     escopo.mockResolvedValue(null);
     llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: usoDe(100) } as never);
     llm.mockResolvedValueOnce({ text: "Não consegui consultar agora.", toolCalls: [], usage: usoDe(50) } as never);
@@ -145,7 +146,7 @@ describe("enviar_documento no grafo", () => {
     const r = await run("me manda o contrato do negócio 1");
 
     expect(llm).toHaveBeenCalledTimes(2);
-    expect(r.reply).toContain("Não consegui consultar agora.");
+    expect(r.reply).toBe(ENVIO_FALHOU);
   });
 
   it("o anexo de um turn não vaza para o seguinte: `anexos` zera no reset do turno", async () => {
@@ -263,7 +264,7 @@ describe("o link assinado nunca vai ao modelo, e o texto do sistema sai depois d
         : { items: [{ id: "negocio-id-1", etapa: "Documentação", nome: "Venda da Rua A" }], truncated: false }) as never);
   }
 
-  it("listar_negocios e depois enviar_documento no MESMO turno: link inteiro depois do texto do modelo, e nenhuma chamada ao modelo o vê", async () => {
+  it("listar_negocios e depois enviar_documento no MESMO turno: só o texto do sistema com o link inteiro (Round 7 fix), e nenhuma chamada ao modelo o vê", async () => {
     servidor();
     llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: {} }], usage: usoDe(100) } as never);
     llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: usoDe(100) } as never);
@@ -273,11 +274,11 @@ describe("o link assinado nunca vai ao modelo, e o texto do sistema sai depois d
 
     expect(escopo.mock.calls.map((c) => c[0].verb)).toEqual(["deal.list", "document.send"]);
     expect(llm).toHaveBeenCalledTimes(3);
-    // O modelo escreve primeiro; o texto do sistema, com o link byte a byte, vem depois.
+    // Round 7 fix: o texto livre do modelo não sai num turno de documento; o do sistema, com o link byte a byte, sai inteiro.
     const reply = r.reply as string;
-    expect(reply.startsWith("Pronto, é o contrato da Rua A.")).toBe(true);
+    expect(reply).not.toContain("Pronto, é o contrato da Rua A.");
+    expect(reply.startsWith("Aqui está")).toBe(true);
     expect(reply).toContain(LINK_REAL);
-    expect(reply.indexOf("Pronto")).toBeLessThan(reply.indexOf(LINK_REAL));
     expect(r.reply).toMatch(/vale por 10 minutos/);
     // Nem o link, nem o token, nem o caminho do download entram no prompt (nenhuma volta) nem no resultado.
     expect(tudoQueFoiAoModelo()).not.toContain(TOKEN_REAL);
@@ -350,7 +351,7 @@ describe("o link assinado nunca vai ao modelo, e o texto do sistema sai depois d
     expect(r.reply).toMatch(/Tive um problema pra responder agora/);
   });
 
-  it("o texto do modelo passa pelo teto de 500 caracteres; o do sistema, não: o link nunca é cortado", async () => {
+  it("texto longo do modelo num turno de envio: some inteiro (sem 'Quer ver o resto?' nem resto guardado); o do sistema nunca é cortado (Round 7 fix)", async () => {
     servidor();
     llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: {} }], usage: usoDe(100) } as never);
     llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: usoDe(100) } as never);
@@ -358,7 +359,9 @@ describe("o link assinado nunca vai ao modelo, e o texto do sistema sai depois d
 
     const r = await run("me manda o contrato do meu negócio", false);
 
-    expect(r.reply).toContain("Quer ver o resto?");
+    expect(r.reply).not.toContain("Quer ver o resto?");
+    expect(r.reply).not.toContain("Linha de conversa.");
+    expect(r.restoDaResposta).toBeNull();
     expect((r.reply as string).endsWith(`O link vale por 10 minutos.`)).toBe(true);
     expect(r.reply).toContain(LINK_REAL);
   });

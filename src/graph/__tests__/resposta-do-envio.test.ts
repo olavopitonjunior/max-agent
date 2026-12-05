@@ -4,10 +4,15 @@ import {
   INSTRUCAO_DO_ENVIO_FEITO,
   INSTRUCAO_DO_ENVIO_SEM_ITEM,
   INSTRUCAO_NADA_SAIU,
+  ENVIO_FALHOU,
+  ENVIO_NAO_AUTORIZADO,
+  ENVIO_NAO_FEITO,
+  ENVIO_REFERENCIA_INVALIDA,
   instrucaoDaPergunta,
+  linhasDeOpcoes,
+  respostaDoEnvioDoTurno,
   perguntaDoEnvioParaAPessoa,
   temInstrucaoInterna,
-  textoDoModeloPodeFicar,
 } from "../resposta-do-envio";
 import { fenceToolResults } from "../prompt";
 import type { PerguntaDoEnvio } from "../ancora-do-envio";
@@ -40,7 +45,6 @@ const TODAS_AS_INSTRUCOES = [
 describe("Round 6 fix — nenhuma frase de instrução interna do envio chega à pessoa", () => {
   it.each(TODAS_AS_INSTRUCOES.flatMap(frases).map((f) => [f]))("a frase '%s' é pega pelas marcas de instrução interna", (frase) => {
     expect(temInstrucaoInterna(frase)).toBe(true);
-    expect(textoDoModeloPodeFicar(frase)).toBe(false);
   });
 
   it.each(PERGUNTAS)("o bloco do prompt de documento_pergunta (%s) leva toda instrução dentro de <instrucao_interna>, e toda frase dela é pega", (pergunta) => {
@@ -68,25 +72,100 @@ describe("Round 6 fix — nenhuma frase de instrução interna do envio chega à
     }
   });
 
-  it("texto do modelo sem pergunta e sem instrução fica; com '?' ou instrução, não", () => {
-    expect(textoDoModeloPodeFicar("Certo.")).toBe(true);
-    expect(textoDoModeloPodeFicar("")).toBe(true);
-    expect(textoDoModeloPodeFicar("Você quer o v2 mesmo ou algum teste-cndt-marcos*.pdf?")).toBe(false);
-    expect(textoDoModeloPodeFicar("O sistema acrescenta o arquivo.")).toBe(false);
-  });
-
-  it("Round 6 fix 2 (a): texto com código de envio ('arq-xxxx' ou '[envio:') não fica", () => {
-    expect(textoDoModeloPodeFicar("Mandei o arq-kpqz.")).toBe(false);
-    expect(textoDoModeloPodeFicar("Mandei o ARQ-KPQZ.")).toBe(false);
-    expect(textoDoModeloPodeFicar("matricula.pdf [envio: arq-kpqz]")).toBe(false);
-  });
-
+  // Round 7 fix: `textoDoModeloPodeFicar` saiu (o texto do modelo do turno de envio é descartado SEMPRE). Os casos de
+  // "Certo.", "?", instrução e "arq-xxxx" estão no grafo (`enviar-anexo-ancora.test.ts`, Round 6/7): nenhum fica.
   it.each([
     "A pessoa que assina é o vendedor.",
     "Separei pelo nome do comprador.",
     "Essa pessoa já recebeu o documento.",
-  ])("Round 6 fix 2 (b): português comum '%s' não é instrução interna e fica", (texto) => {
+  ])("Round 6 fix 2 (b): português comum '%s' não é instrução interna", (texto) => {
     expect(temInstrucaoInterna(texto)).toBe(false);
-    expect(textoDoModeloPodeFicar(texto)).toBe(true);
+  });
+});
+
+describe("Round 7 fix — a resposta do turno de envio sai SEMPRE do servidor, pelo último resultado de documento", () => {
+  const envio = (extra: Record<string, unknown>) => ({ tool: "enviar_documento", items: null, truncated: false, ...extra });
+  const ok = { tool: "enviar_documento", items: [{ resumo: "Enviado pelo sistema." }], truncated: false };
+  const log = (outcome: string) => ({ name: "enviar_documento", args: {}, outcome });
+
+  it("turno sem enviar_documento -> null (o texto do modelo segue como sempre)", () => {
+    expect(respostaDoEnvioDoTurno({ resultados: [{ tool: "listar_documentos", items: [], truncated: false }], trilha: [], podeEnviar: true })).toBeNull();
+    expect(respostaDoEnvioDoTurno({ resultados: [], trilha: [], podeEnviar: true })).toBeNull();
+  });
+
+  it("envio que chegou ao CM (ok, limite, sem link, link de fallback) -> '' : o texto é o do sistema (textosDeEnvio)", () => {
+    expect(respostaDoEnvioDoTurno({ resultados: [ok], trilha: [log("ok")], podeEnviar: true })).toBe("");
+  });
+
+  it("falha na consulta -> modelo fixo de erro", () => {
+    expect(respostaDoEnvioDoTurno({ resultados: [envio({})], trilha: [log("falha_na_consulta")], podeEnviar: true })).toBe(ENVIO_FALHOU);
+  });
+
+  it.each(["capability_negada", "identidade_nao_le"])("recusa %s -> modelo fixo de não autorizado", (outcome) => {
+    expect(respostaDoEnvioDoTurno({ resultados: [envio({})], trilha: [log(outcome)], podeEnviar: true })).toBe(ENVIO_NAO_AUTORIZADO);
+  });
+
+  it("não oferecida: sem document.send na política -> não autorizado; com ela -> 'não enviei'", () => {
+    expect(respostaDoEnvioDoTurno({ resultados: [envio({})], trilha: [log("nao_oferecida")], podeEnviar: false })).toBe(ENVIO_NAO_AUTORIZADO);
+    expect(respostaDoEnvioDoTurno({ resultados: [envio({})], trilha: [log("nao_oferecida")], podeEnviar: true })).toBe(ENVIO_NAO_FEITO);
+  });
+
+  it("referência inválida -> modelo fixo; documento inválido -> 'não encontrei' com as opções", () => {
+    expect(respostaDoEnvioDoTurno({ resultados: [envio({ motivo: "referencia_invalida" })], trilha: [log("referencia_invalida")], podeEnviar: true })).toBe(ENVIO_REFERENCIA_INVALIDA);
+    const t = respostaDoEnvioDoTurno({
+      resultados: [envio({ motivo: "documento_invalido", documentos: [{ nome: "laudo.pdf", ref: "arq-abcd" }] })], trilha: [log("documento_invalido")], podeEnviar: true,
+    });
+    expect(t).toBe("Não encontrei esse documento na pasta. Qual destes você quer?\n- laudo.pdf");
+  });
+
+  it("vários resultados: vale o ÚLTIMO de documento (falha e depois pergunta -> a pergunta; pergunta e depois envio -> o envio)", () => {
+    const pergunta = envio({ motivo: "documento_pergunta", pergunta: "contrato_ou_anexo", documentos: [] });
+    expect(respostaDoEnvioDoTurno({ resultados: [envio({}), pergunta], trilha: [log("falha_na_consulta"), log("documento_pergunta")], podeEnviar: true }))
+      .toBe("Você citou o contrato e outro documento. Qual deles você quer receber agora?");
+    expect(respostaDoEnvioDoTurno({ resultados: [pergunta, ok], trilha: [log("documento_pergunta"), log("ok")], podeEnviar: true })).toBe("");
+  });
+
+  it("todo modelo fixo terminal é PT-BR sem instrução interna, sem link e sem código", () => {
+    for (const t of [ENVIO_FALHOU, ENVIO_NAO_AUTORIZADO, ENVIO_NAO_FEITO, ENVIO_REFERENCIA_INVALIDA]) {
+      expect(t.trim()).not.toBe("");
+      expect(temInstrucaoInterna(t)).toBe(false);
+      expect(t).not.toMatch(/https?:|arq-|\[envio:/);
+    }
+  });
+});
+
+describe("Round 7 fix — a lista da pergunta junta arquivos iguais (nome + negócio) com a contagem", () => {
+  const rel = { nome: "Relatorio_certidoes_cmwnvs.pdf", negocio: "Paula Reis / Marcos Lima" };
+
+  it("9 homônimos do mesmo negócio -> UMA linha com '9'", () => {
+    const t = perguntaDoEnvioParaAPessoa("varios", Array.from({ length: 9 }, () => rel));
+    expect(t).toBe(
+      "Mais de um arquivo combina com o que você pediu. Qual destes você quer?\n" +
+        "- Relatorio_certidoes_cmwnvs.pdf (9 arquivos com esse nome) (negócio: Paula Reis / Marcos Lima)"
+    );
+  });
+
+  it("lista mista: os nomes distintos ficam, na ordem; o mesmo nome em negócios diferentes são linhas diferentes", () => {
+    const t = perguntaDoEnvioParaAPessoa("varios", [
+      rel, { nome: "teste-cndt-marcos.pdf", negocio: "Paula Reis / Marcos Lima" }, rel,
+      { nome: "Relatorio_certidoes_cmwnvs.pdf", negocio: "Bruno Alves" }, rel,
+    ]);
+    expect(t.split("\n").slice(1)).toEqual([
+      "- Relatorio_certidoes_cmwnvs.pdf (3 arquivos com esse nome) (negócio: Paula Reis / Marcos Lima)",
+      "- teste-cndt-marcos.pdf (negócio: Paula Reis / Marcos Lima)",
+      "- Relatorio_certidoes_cmwnvs.pdf (negócio: Bruno Alves)",
+    ]);
+  });
+
+  it("mais de 8 linhas distintas -> as 8 primeiras e 'e mais N arquivos'", () => {
+    const opcoes = Array.from({ length: 11 }, (_, i) => ({ nome: `arquivo-${i + 1}.pdf` }));
+    const linhas = perguntaDoEnvioParaAPessoa("nenhum", [...opcoes, { nome: "arquivo-11.pdf" }]).split("\n").slice(1);
+    expect(linhas).toHaveLength(9);
+    expect(linhas[7]).toBe("- arquivo-8.pdf");
+    expect(linhas[8]).toBe("- e mais 4 arquivos");
+  });
+
+  it("a lista juntada nunca mostra código", () => {
+    expect(linhasDeOpcoes([{ ...rel, ref: "arq-kpqz" } as never, rel])).not.toMatch(/arq-|\[envio:/);
   });
 });

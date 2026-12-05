@@ -118,8 +118,10 @@ describe("persistência do link assinado (runTurn)", () => {
     expect(r.replyGravado).not.toContain(TOKEN);
     expect(r.replyGravado).not.toMatch(/max-documento/);
     expect(r.replyGravado).toContain("[link enviado]");
-    // O resto do texto segue gravado.
-    expect(r.replyGravado).toContain("Pronto, é o contrato da Rua A.");
+    // O resto do texto do SISTEMA segue gravado; o texto livre do modelo não sai num turno de documento (Round 7 fix).
+    expect(r.replyGravado).toContain('Aqui está "Contrato de Compra e Venda.pdf" (versão 2):');
+    expect(r.replyGravado).toContain("O link vale por 10 minutos.");
+    expect(r.replyGravado).not.toContain("Pronto, é o contrato da Rua A.");
 
     const log = vi.mocked(registrarTurn).mock.calls.at(-1)![0];
     expect(JSON.stringify(log)).not.toContain(TOKEN);
