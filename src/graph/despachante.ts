@@ -23,7 +23,8 @@ import {
   type EntradaDeTool,
   type PendingAction,
 } from "./tools";
-import { ITENS_POR_LISTA, REFERENCIA_TTL_MS, resolverReferencia, numerarLista, acrescentarReferencias, documentosEnviaveis, resolverDocumento, type MapaDeReferencias } from "./referencias";
+import { ITENS_POR_LISTA, REFERENCIA_TTL_MS, resolverReferencia, numerarLista, acrescentarReferencias, documentosEnviaveis, resolverDocumento, arquivosEnviaveis, rotulosDeNegocio, type MapaDeReferencias } from "./referencias";
+import { decidirEnvio, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
 import type { StageClarification } from "./query-options";
 import { projetarParaOModelo } from "./preferencias";
 import { projetarNotificacao } from "./notificacao-projecao";
@@ -157,12 +158,15 @@ export interface ResultadoDeTool {
    * Sem isto o modelo dizia "não consegui verificar, tento de novo mais tarde"
    * para uma falha que nunca é transitória.
    */
-  motivo?: "referencia_invalida" | "negocio_nao_encontrado" | "documento_invalido";
+  motivo?: "referencia_invalida" | "negocio_nao_encontrado" | "documento_invalido" | "documento_pergunta";
   /**
    * `enviar_documento` tipo anexo com `documento_ref` que não resolve (`documento_invalido`): os anexos que o mapa
    * vigente sabe enviar (nome + código), para o modelo acertar pelo NOME ou perguntar. Nunca id.
+   * Em `documento_pergunta`, os arquivos a citar na pergunta (o bloco do prompt mostra só nome e negócio).
    */
   documentos?: { nome: string; ref: string; negocio: string }[];
+  /** `documento_pergunta`: o que a âncora do envio decidiu perguntar (`ancora-do-envio.ts`). */
+  pergunta?: PerguntaDoEnvio;
   /** Vários negócios têm o nome citado: `items` são os candidatos numerados; a resposta é uma pergunta. */
   desambiguar?: boolean;
 }
@@ -225,7 +229,29 @@ export async function despacharLeituras(params: {
   // `enviar_documento` antes de `listar_documentos` na mesma volta dizia "precisa listar" com a lista já no mapa.
   const recusasDeAnexo: { resultado: ResultadoDeTool; numero: unknown; agora: number }[] = [];
 
-  for (const chamada of params.chamadas) {
+  // Os envios rodam DEPOIS das outras leituras da volta (ordem estável): "lista e envia" na mesma volta decide o
+  // envio com a pasta já no mapa. A âncora do envio (`decidirEnvio`) é calculada uma vez para TODOS os envios da
+  // volta, no primeiro deles: se um pergunta, nenhum sai (turno que pergunta não envia).
+  const ehEnvio = (c: LlmToolCall) => c.name === "enviar_documento";
+  const chamadas = [...params.chamadas.filter((c) => !ehEnvio(c)), ...params.chamadas.filter(ehEnvio)];
+  let perguntaDaVolta: DecisaoDeEnvio | null | undefined;
+  const decidirDaChamada = (c: LlmToolCall, agora: number): DecisaoDeEnvio | null => {
+    const tipo = TIPOS_DE_ENVIO.find((t) => t === c.args.tipo);
+    if (!tipo) return null;
+    return decidirEnvio({
+      texto: params.texto,
+      tipo,
+      refDoModelo: c.args.documento_ref,
+      arquivos: arquivosEnviaveis(referencias, agora),
+      rotulosDeNegocio: rotulosDeNegocio(referencias),
+      negocioDoTexto: (n) => {
+        const negocio = resolverReferencia(referencias, n, { agora, tipo: "negocio" });
+        return negocio.ok ? negocio.item.id : null;
+      },
+    });
+  };
+
+  for (const chamada of chamadas) {
     const a = autorizarChamada({
       chamada,
       oferecidas: params.oferecidas,
@@ -387,11 +413,52 @@ export async function despacharLeituras(params: {
     // gravado na lista), não o `numero` do modelo: o código já diz qual arquivo de qual negócio, e o `numero` trocado
     // (staging A2: `numero: 2` com a posição visual) não pode desviar o envio. Código que não resolve (número, nome,
     // id cru, código de outra lista) não envia nada e devolve ao modelo os arquivos que podem ser enviados.
+    //
+    // ÂNCORA NO TEXTO (rodada 4 do aceite, 05/12/2026): antes de qualquer coisa sair, `decidirEnvio` confere o pedido
+    // contra o texto da pessoa NESTE turno. O arquivo que o texto aponta vence o código do modelo; o que o texto não
+    // aponta não sai (vira pergunta, sem chamar o CM: o freio de envios/hora do CM só conta o que chega lá).
     let tipoDeEnvio: TipoDeEnvio | null = null;
     if (entrada.verb === "document.send") {
       const tipoPedido = TIPOS_DE_ENVIO.find((t) => t === args.tipo) ?? null;
-      if (tipoPedido === "anexo") {
-        const arquivo = resolverDocumento(referencias, args.documento_ref, agora);
+      if (perguntaDaVolta === undefined) {
+        perguntaDaVolta = chamadas.filter(ehEnvio).map((c) => decidirDaChamada(c, agora)).find((d) => d?.acao === "perguntar") ?? null;
+      }
+      const decisao = tipoPedido ? decidirDaChamada(chamada, agora) : null;
+      const pergunta = decisao?.acao === "perguntar" ? decisao : perguntaDaVolta?.acao === "perguntar" ? perguntaDaVolta : null;
+      if (tipoPedido && pergunta) {
+        resultados.push({
+          tool: chamada.name, items: null, truncated: false, motivo: "documento_pergunta", pergunta: pergunta.pergunta,
+          documentos: pergunta.candidatos.map(({ nome, ref, negocio }) => ({ nome, ref, negocio })),
+        });
+        trilha.push({ name: chamada.name, args: chamada.args, outcome: "documento_pergunta" });
+        continue;
+      }
+      // "manda o contrato" com tipo anexo: o contrato do negócio. O negócio é o do `numero`, ou o dono do arquivo que
+      // o modelo apontou; se os dois divergem, ou nenhum resolve, a recusa de sempre (`referencia_invalida`).
+      let negocioDoContrato: string | null = null;
+      if (tipoPedido === "anexo" && decisao?.acao === "enviar" && decisao.tipo === "contrato") {
+        const doNumero = resolverReferencia(referencias, args.numero, { agora, tipo: "negocio" });
+        const doArquivo = resolverDocumento(referencias, args.documento_ref, agora);
+        const dono = doArquivo.ok ? doArquivo.item.pai ?? null : null;
+        negocioDoContrato = doNumero.ok ? (dono && dono !== doNumero.item.id ? null : doNumero.item.id) : dono;
+        console.warn("[despachante] enviar_documento ancora_corrigiu_tipo", JSON.stringify({ de: "anexo", para: "contrato" }));
+        if (!negocioDoContrato) {
+          resultados.push({ tool: chamada.name, items: null, truncated: false, motivo: "referencia_invalida" });
+          trilha.push({ name: chamada.name, args: chamada.args, outcome: "referencia_invalida" });
+          continue;
+        }
+      }
+      if (negocioDoContrato) {
+        tipoDeEnvio = "contrato";
+        args = { negocio_id: negocioDoContrato, tipo: "contrato" };
+      } else if (tipoPedido === "anexo") {
+        // O texto apontou UM arquivo: é ele que sai, qualquer que seja o código do modelo. Sem arquivo no mapa
+        // (`sem_lista`), o código do modelo segue pelo caminho de antes (e não resolve: precisa listar).
+        const refDoEnvio = decisao?.acao === "enviar" ? decisao.ref : args.documento_ref;
+        if (decisao?.acao === "enviar" && decisao.corrigiuOModelo) {
+          console.warn("[despachante] enviar_documento ancora_corrigiu_codigo", JSON.stringify({ tipo: "anexo" }));
+        }
+        const arquivo = resolverDocumento(referencias, refDoEnvio, agora);
         if (!arquivo.ok || !arquivo.item.pai) {
           const recusa: ResultadoDeTool = { tool: chamada.name, items: null, truncated: false, motivo: "documento_invalido", documentos: [] };
           recusasDeAnexo.push({ resultado: recusa, numero: args.numero, agora });
@@ -587,7 +654,7 @@ export async function despacharLeituras(params: {
       if (params.policy.includes("document.send") && documentosDe === "negocio" && typeof args.negocio_id === "string") {
         const acrescimo = acrescentarReferencias({
           anterior: referencias,
-          itens: (lidos as DocumentoItem[]).filter((d) => d.origem === "anexo").map((d) => ({ id: d.id, rotulo: d.nome })),
+          itens: (lidos as DocumentoItem[]).filter((d) => d.origem === "anexo").map((d) => ({ id: d.id, rotulo: d.nome, categoria: d.categoria })),
           pai: args.negocio_id,
           turno: params.turno,
           agora,

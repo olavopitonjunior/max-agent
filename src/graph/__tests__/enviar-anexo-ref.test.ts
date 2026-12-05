@@ -175,8 +175,9 @@ describe("enviar_documento: o esquema aponta o arquivo pelo código, nunca por p
 });
 
 describe("enviar_documento tipo anexo: resolução pelo código e caminho de recuperação", () => {
-  const enviar = async (args: Record<string, unknown>, referencias: Awaited<ReturnType<typeof listar>>["referencias"]) =>
-    despacharLeituras({ ...base, oferecidas: ["enviar_documento"], policy: comEnvio, referencias, chamadas: [{ name: "enviar_documento", args }] });
+  // `texto`: o que a pessoa escreveu no turno (a âncora do envio, rodada 4, só deixa sair o que ele aponta).
+  const enviar = async (args: Record<string, unknown>, referencias: Awaited<ReturnType<typeof listar>>["referencias"], texto = "manda a matrícula") =>
+    despacharLeituras({ ...base, oferecidas: ["enviar_documento"], policy: comEnvio, referencias, texto, chamadas: [{ name: "enviar_documento", args }] });
 
   it("código da linha da matrícula -> o CM recebe o documento_id DELA e o negócio DELE (mesmo com numero de outro negócio)", async () => {
     const lista = await listar();
@@ -199,16 +200,33 @@ describe("enviar_documento tipo anexo: resolução pelo código e caminho de rec
     ["sem documento_ref", { numero: 1, tipo: "anexo" }],
   ])("NEGADO: %s -> nada enviado, sem consulta ao CM, e o modelo recebe os arquivos que PODEM ser enviados", async (_t, args) => {
     const lista = await listar();
-    const r = await enviar(args, lista.referencias);
+    // Rodada 4: o texto não nomeia arquivo (só ordinal) -> a âncora pergunta (`documento_pergunta`), com as opções.
+    const r = await enviar(args, lista.referencias, "manda o 2º documento");
     expect(escopo).toHaveBeenCalledTimes(1); // só a lista
-    expect(r.trilha[0].outcome).toBe("documento_invalido");
-    expect(r.resultados[0]).toMatchObject({ items: null, motivo: "documento_invalido" });
+    expect(r.trilha[0].outcome).toBe("documento_pergunta");
+    expect(r.resultados[0]).toMatchObject({ items: null, motivo: "documento_pergunta" });
     const opcoes = r.resultados[0].documentos!;
     expect(opcoes.map((o) => o.nome)).toContain("Matricula 12345.pdf");
     expect(opcoes.find((o) => o.nome === "Matricula 12345.pdf")!.ref).toBe(refNaLinha(resumoDe(lista), "Matricula 12345.pdf"));
     expect(JSON.stringify(r.resultados)).not.toMatch(/att-|negocio-id/);
     expect(r.textosDeEnvio).toEqual([]);
     expect(r.anexos).toEqual([]);
+  });
+
+  it.each([
+    ["posição visual em documento_numero (A2 de staging)", { numero: 1, tipo: "anexo", documento_numero: 1 }],
+    ["número em documento_ref", { numero: 1, tipo: "anexo", documento_ref: 2 }],
+    ["nome do arquivo em documento_ref", { numero: 1, tipo: "anexo", documento_ref: "matrícula" }],
+    ["código de OUTRA linha (o Relatório)", { numero: 1, tipo: "anexo", documento_ref: "RELATORIO" }],
+    ["id cru", { numero: 1, tipo: "anexo", documento_ref: "att-rel" }],
+    ["sem documento_ref", { numero: 1, tipo: "anexo" }],
+  ])("rodada 4: %s, mas a pessoa disse 'a matrícula' -> o CM recebe a matrícula (id do MAPA)", async (_t, args: Record<string, unknown>) => {
+    const lista = await listar();
+    const doModelo = args.documento_ref === "RELATORIO" ? { ...args, documento_ref: refNaLinha(resumoDe(lista), "cmwnvs.pdf") } : args;
+    escopo.mockResolvedValueOnce({ items: [], truncated: false, motivo: "nao_encontrado" } as never);
+    await enviar(doModelo, lista.referencias);
+    expect(escopo).toHaveBeenCalledTimes(2);
+    expect(escopo.mock.calls[1][0].args).toEqual({ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-mat" });
   });
 
   it("sem lista de documentos no mapa: documento_invalido sem opções (o modelo manda listar), nada enviado", async () => {
@@ -328,7 +346,9 @@ describe("grafo: 'manda a matrícula do item 1' fecha com o arquivo certo", () =
     expect(r.reply).not.toMatch(/OUTRO|arq-/);
   });
 
-  it("A1 de staging: lista e envio na MESMA volta com número -> recusado, reoferecido, e o modelo acerta pelo código", async () => {
+  it("A1 de staging: lista e envio na MESMA volta com número -> o texto nomeia a matrícula e ela sai já na volta 0", async () => {
+    // Rodada 4: a âncora do envio decide pelo texto ("a matrícula"), com a lista da mesma volta já no mapa (os envios
+    // rodam depois das leituras). Antes: recusa na volta 0 e acerto pelo código na volta 1.
     llm
       .mockResolvedValueOnce({
         text: "", usage: uso,
@@ -337,16 +357,11 @@ describe("grafo: 'manda a matrícula do item 1' fecha com o arquivo certo", () =
           { name: "enviar_documento", args: { numero: 2, tipo: "anexo", documento_numero: 1 } },
         ],
       } as never)
-      .mockImplementationOnce((async () => ({
-        text: "", usage: uso,
-        toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: codigoQueOModeloLeu(1, "Matricula 12345.pdf") } }],
-      })) as never)
       .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
 
     const r = await run("manda a matrícula do item 1");
 
-    expect(nomesDasTools(1)).toEqual(["enviar_documento"]);
-    expect(lidoPeloModelo(1)).toMatch(/Nada foi enviado/);
+    expect(lidoPeloModelo(1)).not.toMatch(/Nada foi enviado/);
     const envios = escopo.mock.calls.filter((c) => (c[0] as { verb: string }).verb === "document.send");
     expect(envios).toHaveLength(1);
     expect((envios[0][0] as { args: unknown }).args).toEqual({ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-mat" });
@@ -399,25 +414,27 @@ describe("Fix round 1 — I2: mesmo nome de arquivo em dois negócios", () => {
     const um = await listarNegocio(1, tresNegocios(), "att-mat-1");
     return (await listarNegocio(2, um.referencias!, "att-mat-2")).referencias!;
   };
-  const enviarInvalido = (args: Record<string, unknown>, referencias: MapaDeReferencias) =>
-    despacharLeituras({ ...base, oferecidas: ["enviar_documento"], policy: comEnvio, referencias, chamadas: [{ name: "enviar_documento", args }] });
+  const enviarInvalido = (args: Record<string, unknown>, referencias: MapaDeReferencias, texto = "manda a matrícula") =>
+    despacharLeituras({ ...base, oferecidas: ["enviar_documento"], policy: comEnvio, referencias, texto, chamadas: [{ name: "enviar_documento", args }] });
 
   it("sem numero válido: as opções trazem o NEGÓCIO de cada arquivo, e os dois 'Matricula.pdf' ficam distinguíveis", async () => {
     const r = await enviarInvalido({ numero: 9, tipo: "anexo", documento_ref: "2" }, await doisNegocios());
     const opcoes = r.resultados[0].documentos!;
     expect(opcoes.map((o) => [o.nome, o.negocio])).toEqual([["Matricula.pdf", "Paula Reis"], ["Matricula.pdf", "Dois"]]);
     expect(new Set(opcoes.map((o) => o.ref)).size).toBe(2);
-    expect(fenceToolResults(r.resultados)).toContain("Matricula.pdf (negócio: Dois) [envio: ");
+    // Rodada 4: o bloco de PERGUNTA mostra nome e negócio, sem o código (nada a enviar neste turno).
+    expect(r.resultados[0].motivo).toBe("documento_pergunta");
+    expect(fenceToolResults(r.resultados)).toContain("Matricula.pdf (negócio: Dois)");
+    expect(fenceToolResults(r.resultados)).not.toMatch(/arq-/);
     expect(JSON.stringify(r.resultados)).not.toMatch(/att-|negocio-id/);
   });
 
-  it("com numero válido: só os arquivos DAQUELE negócio são oferecidos", async () => {
+  it("a PESSOA diz o item: só os arquivos DAQUELE negócio concorrem, e a matrícula dele sai", async () => {
+    // Rodada 4: quem estreita é o "item 2" do texto, não o `numero` do modelo (que em staging veio trocado).
     const mapa = await doisNegocios();
-    const r = await enviarInvalido({ numero: 2, tipo: "anexo", documento_ref: "matricula" }, mapa);
-    const opcoes = r.resultados[0].documentos!;
-    expect(opcoes).toHaveLength(1);
-    expect(opcoes[0]).toMatchObject({ nome: "Matricula.pdf", negocio: "Dois" });
-    expect(opcoes[0].ref).toBe(mapa.itens.find((i) => i.id === "att-mat-2")!.ref);
+    escopo.mockResolvedValueOnce({ items: [], truncated: false, motivo: "nao_encontrado" } as never);
+    await enviarInvalido({ numero: 1, tipo: "anexo", documento_ref: "matricula" }, mapa, "manda a matrícula do item 2");
+    expect(escopo.mock.calls.at(-1)![0].args).toEqual({ negocio_id: "negocio-id-2", tipo: "anexo", documento_id: "att-mat-2" });
   });
 });
 
@@ -425,14 +442,14 @@ describe("Fix round 1 — M3: envio ANTES da lista na mesma volta", () => {
   it("as opções vêm do mapa ao fim da volta (a lista da mesma volta conta), nunca 'precisa listar' com a lista no mapa", async () => {
     escopo.mockResolvedValueOnce(pastaGrande() as never);
     const r = await despacharLeituras({
-      ...base, oferecidas: ["listar_documentos", "enviar_documento"], policy: comEnvio, referencias: tresNegocios(),
+      ...base, oferecidas: ["listar_documentos", "enviar_documento"], policy: comEnvio, referencias: tresNegocios(), texto: "manda o 2º documento",
       chamadas: [
         { name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_numero: 1 } },
         { name: "listar_documentos", args: { numero: 1 } },
       ],
     });
     const recusa = r.resultados.find((x) => x.tool === "enviar_documento")!;
-    expect(recusa.motivo).toBe("documento_invalido");
+    expect(recusa.motivo).toBe("documento_pergunta"); // rodada 4: ordinal sozinho pergunta (antes: documento_invalido)
     expect(recusa.documentos!.map((o) => o.nome)).toContain("Matricula 12345.pdf");
     expect(fenceToolResults([recusa])).not.toMatch(/precisa listar/);
   });
@@ -445,7 +462,7 @@ describe("Fix round 1 — M4: numero do modelo que diverge do dono do arquivo é
       const lista = await listar();
       const ref = refNaLinha(resumoDe(lista), "Matricula 12345.pdf");
       escopo.mockResolvedValueOnce({ items: [], truncated: false, motivo: "nao_encontrado" } as never);
-      await despacharLeituras({ ...base, oferecidas: ["enviar_documento"], policy: comEnvio, referencias: lista.referencias, chamadas: [{ name: "enviar_documento", args: { numero: 2, tipo: "anexo", documento_ref: ref } }] });
+      await despacharLeituras({ ...base, oferecidas: ["enviar_documento"], policy: comEnvio, referencias: lista.referencias, texto: "manda a matrícula", chamadas: [{ name: "enviar_documento", args: { numero: 2, tipo: "anexo", documento_ref: ref } }] });
       const diverge = () => aviso.mock.calls.map((c) => c.join(" ")).filter((l) => l.includes("numero_diverge_do_arquivo"));
       expect(diverge()).toHaveLength(1);
       expect(diverge()[0]).toMatch(/^\[despachante\] enviar_documento anexo numero_diverge_do_arquivo na org org1/);
@@ -453,7 +470,7 @@ describe("Fix round 1 — M4: numero do modelo que diverge do dono do arquivo é
       // Concordando (numero 1 = dono), nenhum aviso.
       aviso.mockClear();
       escopo.mockResolvedValueOnce({ items: [], truncated: false, motivo: "nao_encontrado" } as never);
-      await despacharLeituras({ ...base, oferecidas: ["enviar_documento"], policy: comEnvio, referencias: lista.referencias, chamadas: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: ref } }] });
+      await despacharLeituras({ ...base, oferecidas: ["enviar_documento"], policy: comEnvio, referencias: lista.referencias, texto: "manda a matrícula", chamadas: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: ref } }] });
       expect(diverge()).toHaveLength(0);
     } finally {
       aviso.mockRestore();

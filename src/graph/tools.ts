@@ -6,6 +6,7 @@ import type { ScopeQueryVerb } from "./scope-contract";
 import { ESTADOS_DE_PROPOSTA, PERIODOS_DE_METRICA, QUEBRAS_DE_METRICA } from "./scope-contract";
 import { ALIAS_DE_TIPO_DE_AVISO } from "./preferencias-contract";
 import { TIPOS_DE_ENVIO, REGRA_DO_CODIGO_DE_ENVIO } from "./documentos";
+import { NOMES_DE_ANEXO } from "./ancora-do-envio";
 import type { Candidate } from "@/lib/identity";
 import { captacaoLigada } from "./captacao-flags";
 import { normalizarParaIntencao, PEDE_CRIACAO, PEDE_CRIACAO_SEM_VERBO, toleranteNaOrg } from "./formularios/intencao";
@@ -901,11 +902,11 @@ const CERTIDOES_DESCRICAO =
   "Proposta já convertida em negócio: consulte pelo negócio.";
 
 /**
- * Nomes de arquivo da pasta do negócio que a pessoa pede pelo nome ("manda a matrícula", "o RG", "o contrato social").
- * UMA lista para os dois prefiltros (`listar_documentos` e `enviar_documento`): com listas separadas, o pedido pelo
- * nome oferecia uma tool só (ou nenhuma) e o envio do anexo não fechava (aceite em staging, 04/12/2026).
+ * Nomes de arquivo da pasta do negócio que a pessoa pede pelo nome (`NOMES_DE_ANEXO`, em `ancora-do-envio.ts`).
+ * UMA lista para os dois prefiltros (`listar_documentos` e `enviar_documento`) e para a âncora do envio: com listas
+ * separadas, o pedido pelo nome oferecia uma tool só (ou nenhuma) e o envio do anexo não fechava (aceite em staging,
+ * 04/12/2026).
  */
-const NOMES_DE_ANEXO = "matr[ií]cula|\\brg\\b|\\bcnh\\b|escritura|comprovante|\\biptu\\b|laudo|procura[cç][aã]o|contrato social|habite";
 /** Prefiltro de `listar_documentos`: generoso (documento, anexo, arquivo, pasta e os nomes de anexo). */
 const DOCUMENTO_NA_FRASE = new RegExp(`documento|anexo|arquivo|pasta|${NOMES_DE_ANEXO}`, "i");
 const DOCUMENTOS_DESCRICAO =

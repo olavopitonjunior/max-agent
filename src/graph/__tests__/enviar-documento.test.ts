@@ -53,7 +53,12 @@ const mapa = (tipoDoDocumento: "documento" | "negocio" = "documento") => ({
 });
 
 const base = { fromPhone: "+5511999990000", identity: gerente, turno: "t1", agora: 2_000 };
-const env = { ...base, oferecidas: ["enviar_documento"], policy: ["document.send"] as never, referencias: mapa() };
+/**
+ * O texto da pessoa no turno: a âncora do envio (`ancora-do-envio.ts`) só deixa sair o que o texto aponta. Este pede
+ * o contrato, as certidões e o RG (o único anexo do mapa), para os casos abaixo testarem o resto do caminho.
+ */
+const TEXTO_DO_PEDIDO = "manda o contrato, as certidões e o RG";
+const env = { ...base, oferecidas: ["enviar_documento"], policy: ["document.send"] as never, referencias: mapa(), texto: TEXTO_DO_PEDIDO };
 
 const vetor = JSON.parse(VETOR_DOCUMENT_SEND_USER) as { items: Array<Record<string, unknown>> };
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
@@ -209,11 +214,22 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
     ["anexo com número de NEGÓCIO no lugar do código", { numero: 1, tipo: "anexo", documento_ref: 2 }],
     ["anexo com id cru (documento_id)", { numero: 1, tipo: "anexo", documento_id: "att-id-3" }],
     ["anexo com id cru em documento_ref", { numero: 1, tipo: "anexo", documento_ref: "att-id-3" }],
-  ])("NEGADO: %s -> documento_invalido, sem consulta", async (_t, args) => {
-    const r = await despacharLeituras({ ...env, chamadas: chamada(args) });
+  ])("NEGADO: %s, texto sem arquivo da pasta -> documento_pergunta, sem consulta", async (_t, args) => {
+    // Pasta SEM o arquivo pedido (a âncora não acha nada no texto): nada sai, e o modelo recebe a pergunta.
+    const r = await despacharLeituras({ ...env, texto: "manda a escritura", chamadas: chamada(args) });
     expect(escopo).not.toHaveBeenCalled();
     expect(r.resultados[0].items).toBeNull();
-    expect(r.trilha[0].outcome).toBe("documento_invalido");
+    expect(r.trilha[0].outcome).toBe("documento_pergunta");
+  });
+
+  it.each([
+    ["anexo sem documento_ref", { numero: 1, tipo: "anexo" }],
+    ["anexo com código fora da lista", { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" }],
+    ["anexo com id cru em documento_ref", { numero: 1, tipo: "anexo", documento_ref: "att-id-3" }],
+  ])("%s, mas o texto nomeia o RG: o id que sai é o do MAPA (nunca o que o modelo inventou)", async (_t, args) => {
+    escopo.mockResolvedValue({ items: [], truncated: false, motivo: "nao_encontrado" } as never);
+    await despacharLeituras({ ...env, chamadas: chamada(args) });
+    expect(escopo.mock.calls[0][0].args).toEqual({ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-id-3" });
   });
 
   it("NEGADO: código de um item que não é documento (mapa com o código num negócio) -> documento_invalido", async () => {

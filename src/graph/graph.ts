@@ -2016,7 +2016,10 @@ function leiturasDaVolta(state: MaxStateType) {
         policy: state.policy, identity: state.identity,
       }).filter((e) => !segunda.some((s) => s.nome === e.nome))
     : [];
-  return [...segunda, ...envio];
+  // Turno em que a âncora do envio PERGUNTOU (`documento_pergunta`): nenhuma volta seguinte reoferece o envio.
+  // Turno que pergunta não envia (rodada 4 do aceite: perguntava o nome e mandava o Relatório no mesmo turno).
+  const perguntou = state.toolLog.some((l) => l.name === "enviar_documento" && l.outcome === "documento_pergunta");
+  return [...segunda, ...envio].filter((e) => !(perguntou && e.verb === "document.send"));
 }
 
 /**
