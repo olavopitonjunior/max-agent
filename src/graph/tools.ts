@@ -1442,6 +1442,42 @@ export function leiturasDeSegundaVolta(params: {
 }
 
 /**
+ * O `enviar_documento` da volta que vem DEPOIS de um `listar_documentos` deste turno (envio de UM anexo).
+ *
+ * O anexo é o único tipo de envio que precisa de duas leituras em sequência: a lista dá o número do arquivo
+ * (o código o numera, o modelo nunca vê id) e só depois o envio o aponta. `leiturasDeSegundaVolta` não cobre
+ * isso: ela exige lista de NEGÓCIOS deste turno (aqui a lista costuma ser do turno anterior) e só vale na
+ * volta 1 (com busca por nome, os documentos são listados na 1 e o envio cai na 2). Sem a ferramenta nessa
+ * volta o modelo respondia "vou te enviar" sem enviar (aceite em staging, 04/12/2026).
+ *
+ * Reoferece SÓ `enviar_documento`, e só quando: (1) foi oferecido na volta 0; (2) `listar_documentos` deu certo
+ * NESTE turno (o `toolLog` é zerado a cada turno) e o mapa já tem o arquivo numerado; (3) o envio ainda não foi
+ * tentado neste turno (depois dele a volta é a de compor a resposta, sem ferramenta, e um erro não vira laço);
+ * (4) a política e a identidade ainda permitem.
+ */
+export function envioDeAnexoDaVolta(params: {
+  oferecidas: readonly string[];
+  toolLog: readonly { name: string; outcome: string }[];
+  referencias: { itens: readonly { tipo: string }[] } | null;
+  policy: readonly Capability[];
+  identity: Candidate;
+  packs?: readonly ToolPack[];
+}): EntradaDeLeitura[] {
+  const listouDocumentos = params.toolLog.some((l) => l.name === "listar_documentos" && l.outcome === "ok");
+  const jaTentouEnviar = params.toolLog.some((l) => l.name === "enviar_documento");
+  if (!listouDocumentos || jaTentouEnviar) return [];
+  if (!params.referencias?.itens.some((i) => i.tipo === "documento")) return [];
+  return entradasDoDeploy(params.packs).filter(
+    (e): e is EntradaDeLeitura =>
+      e.tipo === "leitura" &&
+      e.verb === "document.send" &&
+      params.oferecidas.includes(e.nome) &&
+      params.policy.includes(e.capability) &&
+      !(e.soUsuario && params.identity.kind !== "user")
+  );
+}
+
+/**
  * O pedido da pessoa que o Max deixou EM ABERTO com uma pergunta.
  *
  * Só vale quando a última mensagem do fio é do Max e pergunta algo ("venda ou
