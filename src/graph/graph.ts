@@ -19,7 +19,7 @@ import { iniciarAtividade, textoDeOcupado, textoAtividadeNaoLiberada, type Opera
 import { iniciarPreferencias, preferenciasPermitidas, TEXTO_PREFS_NAO_LIBERADO } from "./preferencias";
 import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
 import { respostaAoEnvioEmAberto } from "./ancora-do-envio";
-import { perguntaDoEnvioDoTurno, textoDoModeloPodeFicar } from "./resposta-do-envio";
+import { ENVIO_FALHOU, linhasDeOpcoes, reservaSemTextoDoModelo, respostaDoEnvioDoTurno } from "./resposta-do-envio";
 
 /**
  * A pergunta de envio que o Max deixou em aberto ("qual arquivo primeiro?", fix round 2). ATRAVESSA turnos (fora do
@@ -2502,11 +2502,12 @@ function respostaAoEnvioAberto(
     return { resposta: "perguntar", proximo: null,
       reply: "Não consegui identificar o arquivo. Me mande o nome exato do arquivo, como aparece na lista, que eu envio." };
   }
-  const linhas = r.candidatos.map((a) => `- ${a.nome.replace(/\s+/g, " ").slice(0, 80)}${a.negocio ? ` (negócio: ${a.negocio.replace(/\s+/g, " ").slice(0, 60)})` : ""}`);
+  // Round 7 fix: a mesma lista juntada da pergunta (iguais viram uma linha com a contagem; sem código).
+  const linhas = linhasDeOpcoes(r.candidatos);
   const cabeca = r.candidatos.length < listados.length
     ? "Mais de um arquivo combina com isso. Qual destes você quer?"
     : "Não encontrei esse arquivo entre os que posso enviar. Qual destes você quer?";
-  return { resposta: "perguntar", reply: `${cabeca}\n${linhas.join("\n")}`,
+  return { resposta: "perguntar", reply: `${cabeca}\n${linhas}`,
     proximo: { refs: r.candidatos.map((a) => a.ref), falhas, criadoEm: agora } };
 }
 
@@ -2596,25 +2597,24 @@ async function compose(state: MaxStateType): Promise<MaxUpdate> {
   // G6: o teto vale DEPOIS do sanitizador — cortar antes contaria linha que
   // ia cair de qualquer jeito. O resto fica guardado para o "quer ver?".
   const limitado = limitarTamanho(trava.texto);
-  // Round 6 fix: turno em que o motor perguntou qual documento, ou enviou/encerrou um envio, responde pelo SERVIDOR.
-  // O texto do modelo só fica sem pergunta e sem instrução interna (`resposta-do-envio.ts`); a pergunta sai do modelo fixo.
-  const perguntaDoEnvio = perguntaDoEnvioDoTurno(state.toolResults ?? []);
-  const turnoDeEnvio = perguntaDoEnvio !== null || state.textosDeEnvio.length > 0;
-  // Confere o texto do MODELO (antes do teto): o "Quer ver o resto?" do teto é do sistema, não pergunta do modelo.
-  // Round 6 fix 2 (I2): turno que PERGUNTOU descarta o texto do modelo inteiro ("Pronto, enviado." contradizia a
-  // pergunta); o filtro só vale no turno que enviou/encerrou um envio.
-  // O texto CRU também passa pelo filtro: o sanitizador apaga o código "arq-xxxx" e deixaria "Mandei o." órfão.
-  const cru = TURNO_CRU.get(state.inbound.messageId)?.draft ?? state.draft;
-  const modeloFica =
-    !turnoDeEnvio || (perguntaDoEnvio === null && textoDoModeloPodeFicar(trava.texto) && textoDoModeloPodeFicar(cru));
-  if (!modeloFica && trava.texto.trim()) {
+  // Round 7 fix: em TODO turno que chamou `enviar_documento` (pergunta, envio, link, limite, sem link ativo, falha,
+  // recusa) a pessoa lê só o SERVIDOR; o texto livre do modelo desse turno é descartado sempre. Decide o último
+  // resultado de documento do turno (`resposta-do-envio.ts`). Turno sem documento: nada muda.
+  // Round 7 fix 2: chamada não oferecida nunca decide; turno só com elas não é de documento (o texto do modelo fica,
+  // saneado). Só quando o modelo não escreveu nada entra a reserva fixa (nunca resposta vazia).
+  const doServidor = respostaDoEnvioDoTurno({
+    resultados: state.toolResults ?? [],
+    trilha: state.toolLog ?? [],
+  }) ?? reservaSemTextoDoModelo(state.toolResults ?? [], limitado.texto);
+  const turnoDeEnvio = doServidor !== null || state.textosDeEnvio.length > 0;
+  if (turnoDeEnvio && trava.texto.trim()) {
     console.warn(`[compose] texto do modelo descartado em turno de envio de documento em ${state.identity.orgId}`);
   }
-  const textoDoModelo = modeloFica ? limitado.texto : "";
-  const final = {
-    texto: perguntaDoEnvio ?? textoDoModelo,
-    resto: modeloFica ? limitado.resto : null,
-  };
+  // `""` = o texto é o do sistema (`anexarTextosDeEnvio`); sem ele (não deveria acontecer), a falha fixa: nunca vazio.
+  const textoDoServidor = doServidor === "" && state.textosDeEnvio.length === 0 ? ENVIO_FALHOU : doServidor ?? "";
+  const final = turnoDeEnvio
+    ? { texto: textoDoServidor, resto: null }
+    : { texto: limitado.texto, resto: limitado.resto };
   // Ficha de crédito pausada por uma pergunta: volta ao campo em aberto.
   const pausada = (state.fluxo?.kind === "credito" || state.fluxo?.kind === "captacao") && state.fluxo.pausado ? state.fluxo : null;
   // O lembrete vale UMA vez por pausa (`lembradoEm`) e só se a pausa é recente (24h): sem isso ele ia

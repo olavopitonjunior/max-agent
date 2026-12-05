@@ -159,6 +159,8 @@ export interface ResultadoDeTool {
    * para uma falha que nunca é transitória.
    */
   motivo?: "referencia_invalida" | "negocio_nao_encontrado" | "documento_invalido" | "documento_pergunta";
+  /** `enviar_documento` recusado por não ter sido oferecido (`nao_oferecida`): não conta como resultado de documento. */
+  naoOferecida?: true;
   /**
    * `enviar_documento` tipo anexo com `documento_ref` que não resolve (`documento_invalido`): os anexos que o mapa
    * vigente sabe enviar (nome + código), para o modelo acertar pelo NOME ou perguntar. Nunca id.
@@ -312,7 +314,10 @@ export async function despacharLeituras(params: {
         );
       }
       trilha.push({ name: chamada.name, args: chamada.args, outcome: a.motivo });
-      resultados.push({ tool: chamada.name, items: null, truncated: false });
+      // Round 7 fix 2: `enviar_documento` que nem foi oferecido neste turno/volta é marcado. Ele nunca decide a resposta
+      // do turno de documento (`respostaDoEnvioDoTurno`): não nega um envio real anterior nem apaga uma pergunta.
+      const naoOferecida = chamada.name === "enviar_documento" && a.motivo === "nao_oferecida";
+      resultados.push({ tool: chamada.name, items: null, truncated: false, ...(naoOferecida ? { naoOferecida: true } : {}) });
       continue;
     }
 
