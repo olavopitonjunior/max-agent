@@ -18,7 +18,7 @@ import { payloadDoNumero } from "@/lib/aviso/numero";
 import { iniciarAtividade, textoDeOcupado, textoAtividadeNaoLiberada, type OperacaoDeAtividade } from "./atividades";
 import { iniciarPreferencias, preferenciasPermitidas, TEXTO_PREFS_NAO_LIBERADO } from "./preferencias";
 import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
-import { respostaAoEnvioEmAberto } from "./ancora-do-envio";
+import { pedeSoOContrato, respostaAoEnvioEmAberto } from "./ancora-do-envio";
 import { ENVIO_FALHOU, linhasDeOpcoes, reservaSemTextoDoModelo, respostaDoEnvioDoTurno } from "./resposta-do-envio";
 
 /** A oferta de envio de um turno (ver `MaxState.envioOfertado`). */
@@ -1594,7 +1594,7 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
   const gestao = !assinatura && podeEscrever(state.identity) && livre && atual?.kind !== "gestao" ? pedeGestao(userText, { tolerante: toleranteNaOrg(state.identity.orgId, await fluxoV2DoServidor(state)) }) : null;
   // "Não converte a proposta da X" é o contrário do pedido: a negação vem antes.
   const negada = !atual ? negaAcao(userText) : null;
-  const continuidade = podeEscrever(state.identity) && !negada && pedeContinuidade(userText);
+  const continuidade = podeEscrever(state.identity) && !negada && pedeContinuidade(userText, { envioDeDocumento: envioDoContrato });
   const foraDoMax = coletando || gestao || assinatura || continuidade ? null : pedeAcaoForaDoMax(userText, { envioDeDocumento: envioDoContrato });
   // "O contrato já foi enviado?" e "não exclui a proposta X": respostas do
   // sistema (eval 09/10 — o modelo confundia o contrato com o envio da
@@ -2260,6 +2260,9 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
           texto: `${userText} ${contextoLeitura}`,
           identity: state.identity,
           textoAnterior: pedidoEmAberto(history),
+          // O pedido em foco: na confirmação curta ("Si"), o pedido de arquivo guardado; senão, a frase do turno. Só o
+          // contrato dispensa `listar_documentos` (a lista do contexto de leitura não conta: ela traz "documento").
+          soOContrato: pedeSoOContrato(continuaEnvio !== "" ? state.envioAnterior?.pedido ?? "" : userText),
           ...(await fluxoV2DoServidor(state)),
         })
       : { entradas: [], cortadas: 0 };

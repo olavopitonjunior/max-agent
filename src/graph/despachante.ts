@@ -24,7 +24,7 @@ import {
   type PendingAction,
 } from "./tools";
 import { ITENS_POR_LISTA, REFERENCIA_TTL_MS, resolverReferencia, numerarLista, acrescentarReferencias, documentosEnviaveis, resolverDocumento, arquivosEnviaveis, rotulosDeNegocio, negociosDoMapa, type MapaDeReferencias } from "./referencias";
-import { decidirEnvio, decidirRespostaAoEnvio, negocioNomeadoNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
+import { decidirEnvio, decidirRespostaAoEnvio, negocioNomeadoNoTexto, negociosNomeadosNoTexto, numeroDoNegocioNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
 import type { StageClarification } from "./query-options";
 import { projetarParaOModelo } from "./preferencias";
 import { projetarNotificacao } from "./notificacao-projecao";
@@ -166,7 +166,7 @@ export interface ResultadoDeTool {
    * vigente sabe enviar (nome + código), para o modelo acertar pelo NOME ou perguntar. Nunca id.
    * Em `documento_pergunta`, os arquivos a citar na pergunta (o bloco do prompt mostra só nome e negócio).
    */
-  documentos?: { nome: string; ref: string; negocio: string }[];
+  documentos?: { nome: string; ref: string; negocio: string; n?: number }[];
   /** `documento_pergunta`: o que a âncora do envio decidiu perguntar (`ancora-do-envio.ts`). */
   pergunta?: PerguntaDoEnvio;
   /** Vários negócios têm o nome citado: `items` são os candidatos numerados; a resposta é uma pergunta. */
@@ -258,7 +258,13 @@ export async function despacharLeituras(params: {
    */
   const negocioDoTextoPeloNome = (agora: number): string | "varios" | null => {
     const r = negocioNomeadoNoTexto(params.texto, negociosDoMapa(referencias, agora));
-    return r.tipo === "um" ? r.id : r.tipo === "varios" ? "varios" : null;
+    if (r.tipo === "um") return r.id;
+    if (r.tipo === "varios") return "varios";
+    // Sem nome no texto, "o negócio 2" escrito pela PESSOA (a resposta à pergunta "de qual negócio") vale mais que o
+    // `numero` do modelo: é o número que a própria pergunta mostrou (fix 2 do aceite, F2).
+    const n = numeroDoNegocioNoTexto(params.texto);
+    const doNumero = n === null ? null : resolverReferencia(referencias, n, { agora, tipo: "negocio" });
+    return doNumero?.ok ? doNumero.item.id : null;
   };
   const avisarTroca = (de: string | null, para: string) => {
     if (de !== para) console.warn("[despachante] enviar_documento ancora_corrigiu_negocio", JSON.stringify({ modeloResolveu: de !== null }));
@@ -491,13 +497,18 @@ export async function despacharLeituras(params: {
       // Vale para o contrato e as certidões (o anexo já casa o negócio pelas palavras do rótulo, na âncora).
       const ehDoNegocio = tipoPedido !== null && (tipoPedido !== "anexo" || (decisaoDoTexto?.acao === "enviar" && decisaoDoTexto.tipo === "contrato"));
       const decisao: DecisaoDeEnvio | null = ehDoNegocio && pessoaCitou === "varios"
-        ? { acao: "perguntar", pergunta: "qual_negocio", candidatos: negociosDoMapa(referencias, agora).map((n) => ({ ref: "", nome: n.rotulo, categoria: null, pai: n.id, negocio: "" })) }
+        ? {
+            acao: "perguntar", pergunta: "qual_negocio",
+            // SÓ os negócios que o texto cita, com o número do mapa (fix 2 do aceite, F2/F4): listar todos, sem número,
+            // não deixava a pessoa escolher, e três títulos iguais viravam "(3 arquivos com esse nome)".
+            candidatos: negociosNomeadosNoTexto(params.texto, negociosDoMapa(referencias, agora)).map((n) => ({ ref: "", nome: n.rotulo, categoria: null, pai: n.id, negocio: "", n: n.n })),
+          }
         : decisaoDoTexto;
       const pergunta = decisao?.acao === "perguntar" ? decisao : perguntaDaVolta?.acao === "perguntar" ? perguntaDaVolta : null;
       if (tipoPedido && pergunta) {
         resultados.push({
           tool: chamada.name, items: null, truncated: false, motivo: "documento_pergunta", pergunta: pergunta.pergunta,
-          documentos: pergunta.candidatos.map(({ nome, ref, negocio }) => ({ nome, ref, negocio })),
+          documentos: pergunta.candidatos.map(({ nome, ref, negocio, n }) => ({ nome, ref, negocio, ...(n === undefined ? {} : { n }) })),
         });
         trilha.push({ name: chamada.name, args: chamada.args, outcome: "documento_pergunta" });
         continue;
