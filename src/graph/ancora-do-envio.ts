@@ -49,6 +49,8 @@ export type PerguntaDoEnvio =
   | "contrato_nao_pedido"
   /** Tipo de certidões sem a pessoa falar de certidão, CND, zip ou pasta. */
   | "certidoes_nao_pedidas"
+  /** A pessoa pediu as certidões sem dizer a forma (fix round 2): ZIP da pasta, relatório ou link. */
+  | "qual_certidao"
   /** Mais de um documento pedido, "tudo", ou negação/exclusão: um arquivo por vez, a pessoa diz qual primeiro. */
   | "um_por_vez"
   /** O texto cita o contrato do negócio E outro documento ("já recebi o contrato, manda a matrícula"): qual enviar agora. */
@@ -90,6 +92,8 @@ const VAZIAS = new Set(
     "me mim eu voce vc voces meu minha seu sua esse essa isso este esta isto aquele aquela ele ela eles elas la aqui ai ali " +
     "ja agora tambem so favor pf pfv pfvr porfavor porfa obrigado obrigada valeu ok sim por oi ola bom boa dia tarde " +
     "noite max cliente resto outro outra " +
+    // Fix round 2 (MINOR 2): pressa e cortesia não identificam arquivo.
+    "hoje rapido rapidinho urgente logo gentileza asap " +
     "quero queria preciso precisava pode podia poderia consegue gostaria da de " +
     "manda mande mandar mandaria envia envie enviar envio passa passe passar baixa baixe baixar encaminha encaminhe " +
     "encaminhar compartilha compartilhe mostra mostre ver " +
@@ -224,7 +228,8 @@ const QUALIFICADOR = /\b(?:outr[oa]s?|segund[oa]|terceir[oa]|ultim[oa]|penultim[
 /** Pede mais de um documento de uma vez, ou exclui algum: a resposta é perguntar qual primeiro. */
 export function pedeVariosOuExclui(texto: string | undefined): boolean {
   const n = normalizar(texto ?? "");
-  return NEGACAO.test(n) || TUDO.test(n) || documentosNomeados(texto ?? "") >= 2;
+  // "todas as certidões" é a pasta em ZIP (um documento só), não "tudo" (fix round 2).
+  return NEGACAO.test(n) || TUDO.test(n.replace(/\btodas as certidoes\b/g, "")) || documentosNomeados(texto ?? "") >= 2;
 }
 
 /** Sigla de certidão no nome do arquivo ("teste-cndt-marcos.pdf") também é "certidão" para quem pede. */
@@ -316,6 +321,24 @@ function nomeExatoNoTexto(texto: string, arquivos: readonly ArquivoEnviavel[], r
 const DO_RELATORIO_DA_PASTA = new Set(
   ["relatorio", "certidao", "cnd", "cndt", "cnda", "pasta", "fica", "ficam", "esta", "estao", "tem", "dentro", "gerado"].map(radical)
 );
+
+/** Palavras que um pedido de ZIP ou link das certidões pode ter sem apontar outra coisa (fix round 2). */
+const DAS_CERTIDOES = new Set([...DO_RELATORIO_DA_PASTA, ...["zip", "link", "certidao", "todas", "baixa", "compartilha"].map(radical)]);
+
+/**
+ * Os tipos de certidões que o TEXTO nomeia, por palavra inteira (fix round 2): relatório -> relatório; zip, pasta (não
+ * como lugar), "todas as certidões" -> ZIP; link -> link. "Baixar" (ZIP) e "compartilhar" (link) só contam quando o
+ * texto não nomeia tipo nenhum ("baixa o relatório" é o relatório).
+ */
+function tiposDeCertidoesNoTexto(n: string): TipoDeEnvio[] {
+  const tipos: TipoDeEnvio[] = [];
+  if (/\brelatorios?\b/.test(n)) tipos.push("certidoes_relatorio");
+  if (pedeOZip(n) || /\btodas as certidoes\b/.test(n)) tipos.push("certidoes_zip");
+  if (/\blinks?\b/.test(n)) tipos.push("certidoes_link");
+  if (tipos.length === 0 && /\bbaix\w*/.test(n)) tipos.push("certidoes_zip");
+  if (tipos.length === 0 && /\bcompartilh\w*/.test(n)) tipos.push("certidoes_link");
+  return tipos;
+}
 
 /**
  * "o relatório das certidões", "o relatório da pasta", "relatório da CND": o relatório DA PASTA de certidões. Fix round
@@ -409,15 +432,14 @@ export function decidirRespostaAoEnvio(p: {
   if (comoAnexo.acao === "enviar" && comoAnexo.tipo === "anexo") return comoAnexo;
   // Rodada 5 (2) + fix round 1 (I1): "o relatório das certidões" (sem UM listado só) é o relatório da pasta SÓ quando o
   // modelo escolheu certidoes_relatorio e nada mais no texto identifica. Do tipo anexo, nunca.
-  if (p.tipoDoModelo === "certidoes_relatorio" && /\brelatorios?\b/.test(normalizar(p.texto ?? ""))) {
-    return pedeORelatorioDaPasta(p.texto ?? "", p.rotulosDeNegocio ?? [])
-      ? { acao: "enviar", tipo: "certidoes_relatorio", corrigiuOModelo: false }
-      : comoAnexo.acao === "perguntar" && comoAnexo.candidatos.length > 0
-        ? comoAnexo
-        : { acao: "perguntar", pergunta: "nenhum", candidatos: [...p.listados] };
-  }
+  // Fix round 2: com tipo de certidões, o texto escolhe entre relatório, ZIP e link pela mesma régua do pedido novo.
+  const n = normalizar(p.texto ?? "");
   const ehCertidoes = p.tipoDoModelo !== "anexo" && p.tipoDoModelo !== "contrato";
-  if (ehCertidoes && PEDE_A_PASTA.test(normalizar(p.texto ?? ""))) return { acao: "enviar", tipo: p.tipoDoModelo, corrigiuOModelo: false };
+  if (ehCertidoes && (PEDE_A_PASTA.test(n) || tiposDeCertidoesNoTexto(n).length > 0)) {
+    const d = decidirEnvio({ texto: p.texto, tipo: p.tipoDoModelo, refDoModelo: null, arquivos: p.listados, rotulosDeNegocio: p.rotulosDeNegocio });
+    if (d.acao === "enviar" && d.tipo !== "anexo" && d.tipo !== "contrato") return d;
+    if (d.acao === "perguntar" && d.candidatos.length > 0) return d;
+  }
   if (comoAnexo.acao === "perguntar" && comoAnexo.candidatos.length > 0) return comoAnexo;
   return { acao: "perguntar", pergunta: "nenhum", candidatos: [...p.listados] };
 }
@@ -470,28 +492,34 @@ export function decidirEnvio(p: {
       : { acao: "perguntar", pergunta: "contrato_nao_pedido", candidatos: [] };
   }
   if (p.tipo !== "anexo") {
-    // Rodada 5 (2): "o relatório ANEXADO" com tipo de relatório: os anexos concorrem (e nunca o relatório da pasta).
-    if (p.tipo === "certidoes_relatorio" && FALA_DE_ANEXO.test(normalizar(texto)) && /\brelatorios?\b/.test(normalizar(texto))) {
+    const nt = normalizar(texto);
+    // Rodada 5 (2): "o relatório ANEXADO": os anexos concorrem (e nunca o relatório da pasta).
+    if (FALA_DE_ANEXO.test(nt) && /\brelatorios?\b/.test(nt)) {
       const comoAnexo = decidirEnvio({ ...p, tipo: "anexo" });
       return comoAnexo.acao === "enviar" && comoAnexo.tipo !== "anexo"
         ? { acao: "perguntar", pergunta: "nenhum", candidatos: [...p.arquivos] }
         : comoAnexo;
     }
-    if (!PEDE_CERTIDOES.test(normalizar(texto))) return { acao: "perguntar", pergunta: "certidoes_nao_pedidas", candidatos: [] };
-    // Fix round 1 (I1): "o relatório de vistoria da pasta" com tipo de relatório fala de OUTRO relatório: pergunta
-    // (entre os anexos que o texto aponta, ou a pasta toda), nunca o relatório da pasta.
-    // Com ZIP ou link, o mesmo vale quando a única palavra de certidões é a pasta como LUGAR ("da pasta").
-    const nt = normalizar(texto);
-    const outroRelatorio = /\brelatorios?\b/.test(nt) && (p.tipo === "certidoes_relatorio"
+    if (!PEDE_CERTIDOES.test(nt)) return { acao: "perguntar", pergunta: "certidoes_nao_pedidas", candidatos: [] };
+    // Fix round 2: entre relatório, ZIP e link, o TEXTO escolhe (como escolhe o negócio e o arquivo). Dois tipos no
+    // texto: pergunta qual primeiro. Nenhum: só o ZIP (a pasta, o padrão) segue; relatório/link perguntam qual.
+    const tipos = tiposDeCertidoesNoTexto(nt);
+    if (tipos.length > 1) return umPorVez([]);
+    const tipo: TipoDeEnvio | null = tipos[0] ?? (p.tipo === "certidoes_zip" ? "certidoes_zip" : null);
+    if (!tipo) return { acao: "perguntar", pergunta: "qual_certidao", candidatos: [] };
+    // Fix round 1 (I1) + round 2: sobrou palavra que identifica outra coisa ("o relatório de vistoria da pasta", "o zip
+    // das certidões atualizado"): pergunta (entre os anexos que o texto aponta, ou a pasta toda). A palavra do NEGÓCIO
+    // não sobra: ela escolhe o negócio.
+    const sobra = tipo === "certidoes_relatorio"
       ? !pedeORelatorioDaPasta(texto, p.rotulosDeNegocio ?? [])
-      : !CERTIDAO_NO_TEXTO.test(nt) && !pedeOZip(nt));
-    if (outroRelatorio) {
+      : QUALIFICADOR.test(nt) || !palavrasDoPedido(texto, p.rotulosDeNegocio).every((w) => DAS_CERTIDOES.has(w));
+    if (sobra) {
       const comoAnexo = decidirEnvio({ ...p, tipo: "anexo" });
       return comoAnexo.acao === "perguntar" && comoAnexo.candidatos.length > 0
         ? comoAnexo
         : { acao: "perguntar", pergunta: "nenhum", candidatos: [...p.arquivos] };
     }
-    return { acao: "enviar", tipo: p.tipo, corrigiuOModelo: false };
+    return { acao: "enviar", tipo, corrigiuOModelo: tipo !== p.tipo };
   }
 
   const doArquivo = palavrasDoPedido(texto, p.rotulosDeNegocio);

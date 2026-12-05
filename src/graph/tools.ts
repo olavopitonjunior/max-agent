@@ -944,7 +944,10 @@ const SUBSTANTIVO_DE_DOCUMENTO = `(?:contrato|certid|relat[oó]rio|\\bzip\\b|pas
  * X"). Nome citado dentro de uma pergunta ("pode passar o que tem no X.pdf?") não oferece o envio.
  */
 const NOME_DE_ARQUIVO = "(?:[\\w-]*[a-z0-9][-_][a-z0-9][\\w.-]*|\\S+\\.(?:pdf|docx?|jpe?g|png|heic|zip))";
-const PEDE_PELO_NOME = `\\b(?:${VERBO_DE_ENVIO}|quero|queria|preciso|precisava|me\\s+d[aáê])\\s+(?:me\\s+)?(?:(?:o|a|os|as|esse|essa|aquele|aquela)\\s+)?(?:(?:arquivo|documento|anexo)\\s+)?${NOME_DE_ARQUIVO}`;
+// Fix round 2 (MINOR 1): até duas palavras de enchimento entre o verbo e o artigo ("manda aí o", "manda pra mim o",
+// "me envia agora o"). Lista fechada: "pode passar o QUE tem no X.pdf" segue sem oferecer.
+const ENCHIMENTO = "(?:(?:a[ií]|pra|para|mim|me|agora|aqui|logo|hoje|rapidinho|r[aá]pido|por|favor|pfv|pf)\\s+){0,2}";
+const PEDE_PELO_NOME = `\\b(?:${VERBO_DE_ENVIO}|quero|queria|preciso|precisava|me\\s+d[aáê])\\s+${ENCHIMENTO}(?:(?:o|a|os|as|esse|essa|aquele|aquela)\\s+)?(?:(?:arquivo|documento|anexo)\\s+)?${NOME_DE_ARQUIVO}`;
 const ENVIO_NA_FRASE = new RegExp(
   `\\b${VERBO_DE_ENVIO}\\b[^.?!]{0,80}${SUBSTANTIVO_DE_DOCUMENTO}|${SUBSTANTIVO_DE_DOCUMENTO}[^.?!]{0,80}\\b${VERBO_DE_ENVIO}\\b|^\\s*(?:me\\s+)?${VERBO_DE_ENVIO}\\s+(?:o|a)?\\s*(?:n[uú]mero\\s*)?\\d+\\b|${PEDE_PELO_NOME}`,
   "i"

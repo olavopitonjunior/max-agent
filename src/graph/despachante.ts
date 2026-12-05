@@ -470,8 +470,11 @@ export async function despacharLeituras(params: {
       // O texto manda no TIPO (o anexo -> contrato segue o caminho próprio, abaixo): a resposta apontou um arquivo
       // listado, ou o texto traz o NOME EXATO de um anexo (rodada 5): sai ESSE arquivo, nunca o ZIP/relatório/link que o
       // modelo pediu. O relatório da pasta nunca nasce de um tipo anexo (fix round 1, I1): só do tipo do modelo.
-      const trocaDeTipo = tipoPedido && decisaoDoTexto?.acao === "enviar" && decisaoDoTexto.tipo !== tipoPedido &&
-        decisaoDoTexto.tipo === "anexo" && (respondendo || tipoPedido !== "contrato");
+      // Fix round 2: entre os tipos de certidões (relatório, ZIP, link), o texto escolhe; de anexo/contrato, nunca.
+      const ehCertidoes = (t: string | undefined): boolean => !!t && t.startsWith("certidoes_");
+      const trocaDeTipo = tipoPedido && decisaoDoTexto?.acao === "enviar" && decisaoDoTexto.tipo !== tipoPedido && (
+        (decisaoDoTexto.tipo === "anexo" && (respondendo || tipoPedido !== "contrato")) ||
+        (ehCertidoes(tipoPedido) && ehCertidoes(decisaoDoTexto.tipo)));
       if (trocaDeTipo && decisaoDoTexto?.acao === "enviar") {
         console.warn("[despachante] enviar_documento ancora_corrigiu_tipo", JSON.stringify({ de: tipoPedido, para: decisaoDoTexto.tipo }));
         tipoPedido = decisaoDoTexto.tipo;
