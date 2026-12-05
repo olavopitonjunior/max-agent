@@ -937,7 +937,9 @@ const COBRANCA_DESCRICAO =
  * identidade e o servidor, e o texto da tool diz que é só para a própria pessoa.
  */
 const VERBO_DE_ENVIO = "(?:mand(?:a|e|ar)|envi(?:a|e|ar)|pass(?:a|e|ar)|baix(?:a|e|ar))";
-const SUBSTANTIVO_DE_DOCUMENTO = `(?:contrato|certid|relat[oó]rio|\\bzip\\b|pasta|documento|anexo|arquivo|\\bpdf\\b|${NOMES_DE_ANEXO})`;
+// Rodada 5: o nome de arquivo com extensão ("manda o teste-cndt-marcos-v2.pdf") também é documento; o ponto da extensão
+// cortava a janela `[^.?!]` entre o verbo e o "pdf", e o envio pelo nome exato nem era oferecido.
+const SUBSTANTIVO_DE_DOCUMENTO = `(?:contrato|certid|relat[oó]rio|\\bzip\\b|pasta|documento|anexo|arquivo|\\bpdf\\b|\\S+\\.(?:pdf|docx?|jpe?g|png|heic|zip)\\b|${NOMES_DE_ANEXO})`;
 const ENVIO_NA_FRASE = new RegExp(
   `\\b${VERBO_DE_ENVIO}\\b[^.?!]{0,80}${SUBSTANTIVO_DE_DOCUMENTO}|${SUBSTANTIVO_DE_DOCUMENTO}[^.?!]{0,80}\\b${VERBO_DE_ENVIO}\\b|^\\s*(?:me\\s+)?${VERBO_DE_ENVIO}\\s+(?:o|a)?\\s*(?:n[uú]mero\\s*)?\\d+\\b`,
   "i"

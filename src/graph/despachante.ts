@@ -467,10 +467,15 @@ export async function despacharLeituras(params: {
           : chamadas.filter(ehEnvio).map((c) => decidirDaChamada(c, agora)).find((d) => d?.acao === "perguntar") ?? null;
       }
       const decisaoDoTexto = tipoPedido ? decidirDaChamada(chamada, agora) : null;
-      if (respondendo && tipoPedido && tipoPedido !== "anexo" && decisaoDoTexto?.acao === "enviar" && decisaoDoTexto.tipo === "anexo") {
-        // A resposta apontou um arquivo listado: sai ESSE arquivo, nunca o ZIP/contrato do negócio que o modelo pediu.
-        console.warn("[despachante] enviar_documento ancora_corrigiu_tipo", JSON.stringify({ de: tipoPedido, para: "anexo" }));
-        tipoPedido = "anexo";
+      // O texto manda no TIPO (o anexo -> contrato segue o caminho próprio, abaixo):
+      //  - a resposta apontou um arquivo listado, ou o texto traz o NOME EXATO de um anexo (rodada 5): sai ESSE arquivo,
+      //    nunca o ZIP/relatório/link que o modelo pediu;
+      //  - "o relatório das certidões" com anexos homônimos (rodada 5): sai o relatório DA PASTA, não um dos anexos.
+      const trocaDeTipo = tipoPedido && decisaoDoTexto?.acao === "enviar" && decisaoDoTexto.tipo !== tipoPedido &&
+        ((decisaoDoTexto.tipo === "anexo" && (respondendo || tipoPedido !== "contrato")) || (decisaoDoTexto.tipo === "certidoes_relatorio" && tipoPedido === "anexo"));
+      if (trocaDeTipo && decisaoDoTexto?.acao === "enviar") {
+        console.warn("[despachante] enviar_documento ancora_corrigiu_tipo", JSON.stringify({ de: tipoPedido, para: decisaoDoTexto.tipo }));
+        tipoPedido = decisaoDoTexto.tipo;
       }
       const pessoaCitou = negocioDoTextoPeloNome(agora);
       // Vale para o contrato e as certidões (o anexo já casa o negócio pelas palavras do rótulo, na âncora).
@@ -535,7 +540,9 @@ export async function despacharLeituras(params: {
       } else {
         const negocio = tipoPedido ? resolverReferencia(referencias, args.numero, { agora, tipo: "negocio" }) : null;
         const doModelo = negocio?.ok ? negocio.item.id : null;
-        const escolhido = typeof pessoaCitou === "string" && pessoaCitou !== "varios" ? pessoaCitou : doModelo;
+        // Rodada 5: "o relatório das certidões" que o modelo pediu como anexo sai do negócio DONO dos relatórios listados.
+        const daPasta = decisao?.acao === "enviar" ? decisao.pai ?? null : null;
+        const escolhido = typeof pessoaCitou === "string" && pessoaCitou !== "varios" ? pessoaCitou : daPasta ?? doModelo;
         if (!tipoPedido || !escolhido) {
           resultados.push({ tool: chamada.name, items: null, truncated: false, motivo: "referencia_invalida" });
           trilha.push({ name: chamada.name, args: chamada.args, outcome: "referencia_invalida" });

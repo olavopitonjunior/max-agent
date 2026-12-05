@@ -58,7 +58,11 @@ export type PerguntaDoEnvio =
 
 export type DecisaoDeEnvio =
   /** Envia. No anexo, `ref` é o arquivo que o TEXTO apontou; `corrigiuOModelo` diz se o modelo tinha mandado outro. */
-  | { acao: "enviar"; tipo: TipoDeEnvio; ref?: string; corrigiuOModelo: boolean }
+  | {
+      acao: "enviar"; tipo: TipoDeEnvio; ref?: string; corrigiuOModelo: boolean;
+      /** Rodada 5 (2): o negócio dos anexos que o texto apontou, quando o pedido de anexo virou o relatório DA PASTA. */
+      pai?: string;
+    }
   /** Não envia nada neste turno: pergunta. `candidatos` são os arquivos a citar na pergunta (pode ser vazio). */
   | { acao: "perguntar"; pergunta: PerguntaDoEnvio; candidatos: ArquivoEnviavel[] }
   /** Anexo sem nenhum arquivo enviável no mapa: é preciso listar os documentos antes (o caminho `documento_invalido`). */
@@ -93,7 +97,7 @@ const VAZIAS = new Set(
     "quero queria preciso precisava pode podia poderia consegue gostaria da de " +
     "manda mande mandar mandaria envia envie enviar envio passa passe passar baixa baixe baixar encaminha encaminhe " +
     "encaminhar compartilha compartilhe mostra mostre ver " +
-    "documento arquivo anexo item numero n whatsapp zap copia versao ultima ultimo " +
+    "documento arquivo anexo anexado anexada item numero n whatsapp zap copia versao ultima ultimo " +
     "pdf doc docx jpg jpeg png heic " +
     "primeiro primeira segundo segunda terceiro terceira quarto quarta quinto quinta sexto sexta setimo setima oitavo " +
     "oitava nono nona decimo decima penultimo penultima " +
@@ -110,12 +114,37 @@ function radical(p: string): string {
   return p;
 }
 
+/**
+ * Minúsculas, sem acento, tudo que não é letra ou dígito vira espaço, SEM separar letra de dígito: a forma em que o
+ * nome do arquivo e o texto se comparam inteiros (hífen, sublinhado e espaço equivalem).
+ */
+function normalizarNome(texto: string): string {
+  return texto
+    .normalize("NFKD")
+    .replace(/\p{M}+/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+/**
+ * Tokens letra+dígito colados ("v2", "iptu2025") são palavra que identifica, inteira (rodada 5: o "v2" de
+ * "teste-cndt-marcos-v2.pdf" era jogado fora). Dígito antes da letra ("2º" vira "2o") é ordinal e não conta; nem a
+ * letra vazia ("n2", "item2", "doc3").
+ */
+function compostos(texto: string): string[] {
+  return normalizarNome(texto)
+    .split(" ")
+    .filter((t) => /^[a-z]+\d+$/.test(t) && !VAZIAS.has(radical(t.replace(/\d+$/, ""))));
+}
+
 function palavras(texto: string): string[] {
-  return normalizar(texto)
+  const simples = normalizar(texto)
     .split(" ")
     .filter((p) => p.length >= 2 && !/\d/.test(p))
     .map(radical)
     .filter((p) => !VAZIAS.has(p));
+  return [...simples, ...compostos(texto)];
 }
 
 /**
@@ -178,12 +207,78 @@ export function pedeVariosOuExclui(texto: string | undefined): boolean {
 /** Sigla de certidão no nome do arquivo ("teste-cndt-marcos.pdf") também é "certidão" para quem pede. */
 const SIGLAS_DE_CERTIDAO = new Set(["cnd", "cndt", "cnda"]);
 
-/** As palavras inteiras do arquivo: nome, categoria e o rótulo do negócio dono. */
-function palavrasDoArquivo(a: ArquivoEnviavel): Set<string> {
-  const tem = new Set([...palavras(a.nome), ...palavras((a.categoria ?? "").replace(/_/g, " ")), ...palavras(a.negocio)]);
+/** As palavras inteiras do NOME e da categoria do arquivo (sem o rótulo do negócio). */
+function palavrasDoNome(a: ArquivoEnviavel): Set<string> {
+  const tem = new Set([...palavras(a.nome), ...palavras((a.categoria ?? "").replace(/_/g, " "))]);
   if ([...tem].some((w) => SIGLAS_DE_CERTIDAO.has(w))) tem.add("certidao");
   return tem;
 }
+
+/** As palavras inteiras do arquivo: nome, categoria e o rótulo do negócio dono. */
+function palavrasDoArquivo(a: ArquivoEnviavel): Set<string> {
+  return new Set([...palavrasDoNome(a), ...palavras(a.negocio)]);
+}
+
+/** O nome do arquivo sem a extensão, na forma de comparar inteiro. */
+function nomeSemExtensao(nome: string): string {
+  return normalizarNome(nome.replace(/\.[a-z0-9]{1,5}$/i, ""));
+}
+
+type NomeExato =
+  | { tipo: "um"; arquivo: ArquivoEnviavel }
+  | { tipo: "varios"; arquivos: ArquivoEnviavel[] }
+  | { tipo: "um_por_vez"; arquivos: ArquivoEnviavel[] };
+
+/**
+ * O NOME COMPLETO de um arquivo escrito no texto (rodada 5: nem "o teste-cndt-marcos-v2.pdf" resolvia). Caixa, acento,
+ * extensão opcionais; hífen, sublinhado e espaço equivalem. Só vale nome de 2+ palavras ("Matricula.pdf" é uma palavra
+ * genérica e segue a régua das palavras). Um nome contido dentro de outro nome achado no mesmo trecho ("teste cndt
+ * marcos" dentro de "teste cndt marcos v2") não conta. `null`: o texto não traz nome completo nenhum.
+ *  - dois nomes diferentes, ou o nome mais outro documento, negação ou "tudo" no RESTO do texto: `um_por_vez`;
+ *  - o mesmo nome em vários arquivos (homônimos): a palavra do negócio no texto desempata; senão `varios`.
+ */
+function nomeExatoNoTexto(texto: string, arquivos: readonly ArquivoEnviavel[], rotulosDeNegocio: readonly string[]): NomeExato | null {
+  const t = ` ${normalizarNome(texto)} `;
+  const achados: { arquivo: ArquivoEnviavel; nome: string; trechos: [number, number][] }[] = [];
+  for (const arquivo of arquivos) {
+    const nome = nomeSemExtensao(arquivo.nome);
+    if (nome.split(" ").length < 2) continue;
+    const trechos: [number, number][] = [];
+    for (let i = t.indexOf(` ${nome} `); i >= 0; i = t.indexOf(` ${nome} `, i + 1)) trechos.push([i + 1, i + 1 + nome.length]);
+    if (trechos.length > 0) achados.push({ arquivo, nome, trechos });
+  }
+  const dentroDeOutro = (x: [number, number], nome: string) =>
+    achados.some((o) => o.nome !== nome && o.nome.length > nome.length && o.trechos.some(([a, b]) => a <= x[0] && x[1] <= b));
+  const valem = achados.filter((c) => c.trechos.some((x) => !dentroDeOutro(x, c.nome)));
+  if (valem.length === 0) return null;
+
+  let resto = t;
+  for (const c of achados) for (const [a, b] of c.trechos) resto = resto.slice(0, a) + " ".repeat(b - a) + resto.slice(b);
+  const arquivosAchados = valem.map((c) => c.arquivo);
+  const nomes = new Set(valem.map((c) => c.nome));
+  const doAchado = new Set(arquivosAchados.flatMap((a) => [...palavrasDoNome(a)]));
+  const restoNormal = normalizar(resto);
+  const outroDocumento = SUBSTANTIVOS_DE_ANEXO.some((r) => r.test(restoNormal) && !palavras(restoNormal.match(r)![0]).every((w) => doAchado.has(w)));
+  if (nomes.size > 1 || NEGACAO.test(restoNormal) || TUDO.test(restoNormal) || pedeOContratoDoNegocio(resto) || outroDocumento) {
+    return { tipo: "um_por_vez", arquivos: arquivosAchados };
+  }
+  if (arquivosAchados.length === 1) return { tipo: "um", arquivo: arquivosAchados[0]! };
+  // Homônimos: só a palavra do negócio citada no texto (rótulo do dono) desempata.
+  const doNegocio = new Set(rotulosDeNegocio.flatMap(palavras));
+  const citadas = palavras(texto).filter((w) => doNegocio.has(w));
+  const doCitado = citadas.length > 0 ? arquivosAchados.filter((a) => citadas.every((w) => palavras(a.negocio).includes(w))) : [];
+  if (doCitado.length === 1) return { tipo: "um", arquivo: doCitado[0]! };
+  return { tipo: "varios", arquivos: doCitado.length > 1 ? doCitado : arquivosAchados };
+}
+
+/** "o relatório das certidões", "o relatório da pasta", "relatório da CND": o relatório DA PASTA de certidões. */
+function pedeORelatorioDaPasta(texto: string): boolean {
+  const n = normalizar(texto);
+  return /\brelatorios?\b/.test(n) && /\b(?:certidao|certidoes|cnd|cnds|cndt|pasta)\b/.test(n);
+}
+
+/** A pessoa diz que quer o ANEXO ("o relatório anexado", "o anexo do relatório"): os anexos concorrem. */
+const FALA_DE_ANEXO = /\b(?:anexos?|anexad[oa]s?)\b/;
 
 /** Palavras de rótulo que não identificam negócio (marcadores de teste, siglas curtas). */
 const ROTULO_GENERICO = new Set(["teste", "testes"]);
@@ -260,6 +355,11 @@ export function decidirRespostaAoEnvio(p: {
   const refDoModelo = p.tipoDoModelo === "anexo" ? p.refDoModelo ?? null : null;
   const comoAnexo = decidirEnvio({ texto: p.texto, tipo: "anexo", refDoModelo, arquivos: p.listados, rotulosDeNegocio: p.rotulosDeNegocio });
   if (comoAnexo.acao === "enviar" && comoAnexo.tipo === "anexo") return comoAnexo;
+  // Rodada 5 (2): "o relatório das certidões" (sem UM listado só) é o relatório da pasta, quando o modelo pediu anexo
+  // (o único tipo oferecido na resposta) ou o próprio relatório. ZIP, link e contrato não viram relatório.
+  if (comoAnexo.acao === "enviar" && comoAnexo.tipo === "certidoes_relatorio" && (p.tipoDoModelo === "anexo" || p.tipoDoModelo === "certidoes_relatorio")) {
+    return comoAnexo;
+  }
   const ehCertidoes = p.tipoDoModelo !== "anexo" && p.tipoDoModelo !== "contrato";
   if (ehCertidoes && PEDE_A_PASTA.test(normalizar(p.texto ?? ""))) return { acao: "enviar", tipo: p.tipoDoModelo, corrigiuOModelo: false };
   if (comoAnexo.acao === "perguntar" && comoAnexo.candidatos.length > 0) return comoAnexo;
@@ -283,6 +383,23 @@ export function decidirEnvio(p: {
 }): DecisaoDeEnvio {
   const texto = p.texto ?? "";
   const umPorVez = (candidatos: readonly ArquivoEnviavel[]): DecisaoDeEnvio => ({ acao: "perguntar", pergunta: "um_por_vez", candidatos: [...candidatos] });
+  const doModelo = typeof p.refDoModelo === "string" ? p.refDoModelo.trim().toLowerCase() : null;
+
+  // "item N" / "negócio N" escrito pela pessoa: só os arquivos daquele negócio concorrem.
+  const citado = numeroDoNegocioNoTexto(texto);
+  const paiCitado = citado !== null && p.negocioDoTexto ? p.negocioDoTexto(citado) : null;
+  const daPessoa = paiCitado ? p.arquivos.filter((a) => a.pai === paiCitado) : [];
+  const concorrentes = daPessoa.length > 0 ? daPessoa : p.arquivos;
+
+  // Rodada 5 (a): o NOME COMPLETO de um anexo no texto vence tudo, inclusive o tipo de certidões do modelo. O contrato
+  // segue a régua dele (um anexo chamado "Contrato ..." nunca desvia o pedido do contrato do negócio).
+  if (p.tipo !== "contrato") {
+    const exato = nomeExatoNoTexto(texto, concorrentes, p.rotulosDeNegocio ?? []);
+    if (exato?.tipo === "um") return { acao: "enviar", tipo: "anexo", ref: exato.arquivo.ref, corrigiuOModelo: doModelo !== exato.arquivo.ref };
+    if (exato?.tipo === "varios") return { acao: "perguntar", pergunta: "varios", candidatos: exato.arquivos };
+    if (exato?.tipo === "um_por_vez") return umPorVez(exato.arquivos);
+  }
+
   if (pedeVariosOuExclui(texto)) {
     // O contrato e outro documento, sem negação nem "tudo": pergunta qual dos dois (não é "um por vez" da pasta).
     const n = normalizar(texto);
@@ -297,6 +414,13 @@ export function decidirEnvio(p: {
       : { acao: "perguntar", pergunta: "contrato_nao_pedido", candidatos: [] };
   }
   if (p.tipo !== "anexo") {
+    // Rodada 5 (2): "o relatório ANEXADO" com tipo de relatório: os anexos concorrem (e nunca o relatório da pasta).
+    if (p.tipo === "certidoes_relatorio" && FALA_DE_ANEXO.test(normalizar(texto)) && /\brelatorios?\b/.test(normalizar(texto))) {
+      const comoAnexo = decidirEnvio({ ...p, tipo: "anexo" });
+      return comoAnexo.acao === "enviar" && comoAnexo.tipo !== "anexo"
+        ? { acao: "perguntar", pergunta: "nenhum", candidatos: [...p.arquivos] }
+        : comoAnexo;
+    }
     return PEDE_CERTIDOES.test(normalizar(texto))
       ? { acao: "enviar", tipo: p.tipo, corrigiuOModelo: false }
       : { acao: "perguntar", pergunta: "certidoes_nao_pedidas", candidatos: [] };
@@ -311,18 +435,35 @@ export function decidirEnvio(p: {
 
   // TODA palavra que identifica, inclusive a do negócio ("a matrícula do Bruno"), tem de estar no arquivo.
   const doNegocio = new Set((p.rotulosDeNegocio ?? []).flatMap(palavras));
-  const pedido = [...new Set([...doArquivo, ...palavras(texto).filter((w) => doNegocio.has(w))])];
-
-  const citado = numeroDoNegocioNoTexto(texto);
-  const pai = citado !== null && p.negocioDoTexto ? p.negocioDoTexto(citado) : null;
-  const daPessoa = pai ? p.arquivos.filter((a) => a.pai === pai) : [];
-  const concorrentes = daPessoa.length > 0 ? daPessoa : p.arquivos;
+  const doNegocioNoTexto = [...new Set(palavras(texto).filter((w) => doNegocio.has(w)))];
+  const pedido = [...new Set([...doArquivo, ...doNegocioNoTexto])];
 
   const cobertura = concorrentes.map((arquivo) => {
     const tem = palavrasDoArquivo(arquivo);
     return { arquivo, cobre: pedido.filter((w) => tem.has(w)) };
   });
-  const candidatos = cobertura.filter((c) => c.cobre.length === pedido.length).map((c) => c.arquivo);
+  let candidatos = cobertura.filter((c) => c.cobre.length === pedido.length).map((c) => c.arquivo);
+  // Rodada 5 (c): a palavra do negócio ("Marcos" de "Paula Reis / Marcos Lima") casa TODO arquivo daquele negócio pelo
+  // rótulo; ela só estreita entre negócios. Dentro do empate, ficam os arquivos que a têm no próprio NOME, se houver.
+  if (candidatos.length > 1 && doNegocioNoTexto.length > 0) {
+    const noNome = (a: ArquivoEnviavel) => {
+      const nome = palavrasDoNome(a);
+      return doNegocioNoTexto.filter((w) => nome.has(w)).length;
+    };
+    const maximo = Math.max(...candidatos.map(noNome));
+    if (maximo > 0) candidatos = candidatos.filter((c) => noNome(c) === maximo);
+  }
+  if (candidatos.length === 1) {
+    const escolhido = candidatos[0]!;
+    return { acao: "enviar", tipo: "anexo", ref: escolhido.ref, corrigiuOModelo: doModelo !== escolhido.ref };
+  }
+  // Rodada 5 (2): "o relatório das certidões" que não casa UM anexo só (5 relatórios homônimos, ou nenhum) é o
+  // relatório DA PASTA de certidões, a não ser que a pessoa diga "anexo"/"anexado". `pai`: o negócio dos relatórios.
+  if (pedeORelatorioDaPasta(texto) && !FALA_DE_ANEXO.test(normalizar(texto))) {
+    const relatorios = concorrentes.filter((a) => palavrasDoNome(a).has("relatorio"));
+    const pais = new Set((relatorios.length > 0 ? relatorios : concorrentes).map((a) => a.pai));
+    return { acao: "enviar", tipo: "certidoes_relatorio", corrigiuOModelo: true, ...(pais.size === 1 ? { pai: [...pais][0]! } : {}) };
+  }
   if (candidatos.length === 0) {
     // Cada palavra está em ALGUM arquivo, mas nenhum tem todas: são dois pedidos ("a vistoria e o vendedor").
     const parciais = cobertura.filter((c) => c.cobre.length > 0);
@@ -330,8 +471,5 @@ export function decidirEnvio(p: {
     if (parciais.length >= 2 && pedido.every((w) => cobertas.has(w))) return umPorVez(parciais.map((c) => c.arquivo));
     return { acao: "perguntar", pergunta: "nenhum", candidatos: [...p.arquivos] };
   }
-  if (candidatos.length > 1) return { acao: "perguntar", pergunta: "varios", candidatos };
-  const escolhido = candidatos[0]!;
-  const doModelo = typeof p.refDoModelo === "string" ? p.refDoModelo.trim().toLowerCase() : null;
-  return { acao: "enviar", tipo: "anexo", ref: escolhido.ref, corrigiuOModelo: doModelo !== escolhido.ref };
+  return { acao: "perguntar", pergunta: "varios", candidatos };
 }

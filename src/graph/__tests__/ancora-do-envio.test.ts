@@ -381,3 +381,223 @@ describe("Fix round 3 — turno que RESPONDE à pergunta de envio: só os arquiv
     expect(respostaAoEnvioEmAberto("o contrato", graficos, negocios).acao).toBe("perguntar");
   });
 });
+
+// ─── Rodada 5 do aceite (pós #251): nome exato, "v2", palavra do negócio e o relatório da pasta ──────────
+
+/** O rótulo real do negócio da Demo: "Marcos" é palavra do NEGÓCIO e também do nome de dois arquivos. */
+const PAULA_MARCOS = "Paula Reis / Marcos Lima";
+const r5 = (ref: string, nome: string, categoria: string | null = null, pai = PAULA, negocio = PAULA_MARCOS) => a(ref, nome, categoria, pai, negocio);
+/** A pasta da Demo na rodada 5: 5 relatórios homônimos, os dois cndt do Marcos (o -v2 é novo), o sem-cpf etc. */
+const pasta5: ArquivoEnviavel[] = [
+  r5("arq-rela", "Relatorio_certidoes_cmwnvs.pdf", "certidao"),
+  r5("arq-relb", "Relatorio_certidoes_cmwnvs.pdf", "certidao"),
+  r5("arq-relc", "Relatorio_certidoes_cmwnvs.pdf", "certidao"),
+  r5("arq-reld", "Relatorio_certidoes_cmwnvs.pdf", "certidao"),
+  r5("arq-rele", "Relatorio_certidoes_cmwnvs.pdf", "certidao"),
+  r5("arq-zqxf", "teste-cndt-marcos.pdf", "certidao"),
+  r5("arq-zqvv", "teste-cndt-marcos-v2.pdf", "certidao"),
+  r5("arq-vybv", "TESTE-cndt-sem-cpf.pdf", "certidao"),
+  r5("arq-matr", "matricula-98765-teste.pdf", "matricula"),
+  r5("arq-ldov", "LAUDO DE VISTORIA Rua Ernesto Cardaro, nº 77.pdf", null),
+  r5("arq-rgvd", "RG do vendedor.pdf", "rg"),
+];
+const RELATORIOS = ["arq-rela", "arq-relb", "arq-relc", "arq-reld", "arq-rele"];
+/** O que a pergunta aberta de "manda uma certidão" listou na rodada 5 (5 relatórios + os 2 do Marcos). */
+const listados5 = pasta5.filter((x) => RELATORIOS.includes(x.ref) || x.ref === "arq-zqxf" || x.ref === "arq-zqvv");
+const negocios5 = [PAULA_MARCOS];
+const decidir5 = (texto: string, tipo: Parameters<typeof decidirEnvio>[0]["tipo"], refDoModelo: unknown = null, arquivos = pasta5, rotulos = negocios5) =>
+  decidirEnvio({ texto, tipo, refDoModelo, arquivos, rotulosDeNegocio: rotulos });
+const responder5 = (texto: string, tipoDoModelo: Parameters<typeof decidirRespostaAoEnvio>[0]["tipoDoModelo"], listados = listados5) =>
+  decidirRespostaAoEnvio({ texto, tipoDoModelo, listados, rotulosDeNegocio: negocios5 });
+const TODOS_OS_TIPOS = ["anexo", "certidoes_zip", "certidoes_relatorio", "certidoes_link"] as const;
+
+describe("Rodada 5 (a) — o NOME EXATO do arquivo no texto vence empates e casamentos mais frouxos", () => {
+  it.each([
+    ["manda o teste-cndt-marcos-v2.pdf", "arq-zqvv"],
+    ["o teste-cndt-marcos-v2.pdf", "arq-zqvv"],
+    ["manda o teste-cndt-marcos.pdf", "arq-zqxf"],
+    ["manda o TESTE_CNDT_MARCOS_V2", "arq-zqvv"],
+    ["manda o teste cndt marcos v2 por favor", "arq-zqvv"],
+    ["manda o teste cndt marcos", "arq-zqxf"],
+    ["manda o Teste-Cndt-Marcos.PDF", "arq-zqxf"],
+    // "sem" dentro do NOME não é negação.
+    ["manda o TESTE-cndt-sem-cpf.pdf", "arq-vybv"],
+    ["manda o LAUDO DE VISTORIA Rua Ernesto Cardaro, nº 77.pdf", "arq-ldov"],
+    ["manda a matrícula-98765-teste", "arq-matr"],
+    ["manda a certidão teste-cndt-marcos-v2.pdf", "arq-zqvv"],
+  ])("pedido novo, tipo anexo: %s -> envia %s (mesmo com o código errado do modelo)", (texto, ref) => {
+    expect(decidir5(texto, "anexo", "arq-rela")).toMatchObject({ acao: "enviar", tipo: "anexo", ref, corrigiuOModelo: true });
+  });
+
+  it.each(TODOS_OS_TIPOS)("tipo %s do modelo + nome exato de um anexo -> sai ESSE anexo", (tipo) => {
+    expect(decidir5("manda o teste-cndt-marcos-v2.pdf", tipo)).toMatchObject({ acao: "enviar", tipo: "anexo", ref: "arq-zqvv" });
+  });
+
+  it.each(TODOS_OS_TIPOS)("resposta à pergunta aberta, tipo %s: o nome exato da lista envia esse arquivo", (tipo) => {
+    expect(respostaAoEnvioEmAberto("o teste-cndt-marcos-v2.pdf", listados5, negocios5)).toEqual({ acao: "enviar" });
+    expect(responder5("o teste-cndt-marcos-v2.pdf", tipo)).toMatchObject({ acao: "enviar", tipo: "anexo", ref: "arq-zqvv" });
+    expect(responder5("teste-cndt-marcos.pdf", tipo)).toMatchObject({ acao: "enviar", tipo: "anexo", ref: "arq-zqxf" });
+  });
+
+  it.each([
+    ["manda o teste-cndt-marcos.pdf e o TESTE-cndt-sem-cpf.pdf", ["arq-zqxf", "arq-vybv"]],
+    ["manda o teste-cndt-marcos.pdf e o teste-cndt-marcos-v2.pdf", ["arq-zqxf", "arq-zqvv"]],
+  ])("dois nomes exatos de arquivos diferentes: %s -> pergunta um_por_vez, nada sai", (texto, refs) => {
+    const d = decidir5(texto, "anexo");
+    expect(d).toMatchObject({ acao: "perguntar", pergunta: "um_por_vez" });
+    if (d.acao === "perguntar") expect(d.candidatos.map((c) => c.ref).sort()).toEqual([...refs].sort());
+  });
+
+  it.each([
+    "manda o teste-cndt-marcos.pdf e a matrícula",
+    "manda tudo menos o teste-cndt-marcos.pdf",
+    "não manda o teste-cndt-marcos.pdf",
+    "manda o teste-cndt-marcos.pdf e o contrato",
+  ])("nome exato + outro pedido ou negação: %s -> pergunta, nada sai", (texto) => {
+    expect(decidir5(texto, "anexo").acao).toBe("perguntar");
+  });
+
+  it("nome exato de 5 arquivos HOMÔNIMOS -> pergunta qual (varios), com os 5", () => {
+    const d = decidir5("manda o Relatorio_certidoes_cmwnvs.pdf", "anexo");
+    expect(d).toMatchObject({ acao: "perguntar", pergunta: "varios" });
+    if (d.acao === "perguntar") expect(d.candidatos.map((c) => c.ref)).toEqual(RELATORIOS);
+  });
+
+  it("homônimos em dois negócios: o negócio citado no texto desempata", () => {
+    const dois = [r5("arq-mat1", "Matricula final.pdf", "matricula"), a("arq-mat2", "Matricula final.pdf", "matricula", TESTE, BRUNO)];
+    expect(decidir5("manda a Matricula final.pdf do Bruno", "anexo", null, dois, [PAULA_MARCOS, BRUNO])).toMatchObject({ acao: "enviar", ref: "arq-mat2" });
+    expect(decidir5("manda a Matricula final.pdf", "anexo", null, dois, [PAULA_MARCOS, BRUNO])).toMatchObject({ acao: "perguntar", pergunta: "varios" });
+  });
+
+  it("nome de UMA palavra ('Matricula.pdf') não é nome exato: segue a régua das palavras (empate pergunta)", () => {
+    const pasta = [r5("arq-mat1", "Matricula.pdf", "matricula"), r5("arq-mat2", "Matricula Bruno.pdf", "matricula")];
+    expect(decidir5("manda a matrícula", "anexo", null, pasta)).toMatchObject({ acao: "perguntar", pergunta: "varios" });
+  });
+
+  it("tipo contrato + nome exato de anexo -> NÃO vira anexo (o contrato segue a régua dele)", () => {
+    expect(decidir5("manda o teste-cndt-marcos.pdf", "contrato")).toMatchObject({ acao: "perguntar", pergunta: "contrato_nao_pedido" });
+  });
+});
+
+describe("Rodada 5 (b) — letra+dígito ('v2') é palavra que identifica, inteira", () => {
+  it.each([
+    ["o marcos v2", ["v2"]],
+    ["a certidão do Marcos v2", ["certidao", "v2"]],
+    ["manda o 2º documento", []],
+    ["manda o documento número 4", []],
+  ])("palavrasDoPedido(%s) -> %j", (texto, esperado) => {
+    expect(palavrasDoPedido(texto, negocios5)).toEqual(esperado);
+  });
+
+  it.each([
+    ["manda o marcos v2", "arq-zqvv"],
+    ["manda a certidão do Marcos v2", "arq-zqvv"],
+    ["manda a cndt v2", "arq-zqvv"],
+    ["manda a cndt do marcos v2", "arq-zqvv"],
+  ])("pedido novo: %s -> envia %s", (texto, ref) => {
+    expect(decidir5(texto, "anexo", "arq-zqxf")).toMatchObject({ acao: "enviar", tipo: "anexo", ref });
+  });
+
+  it.each(["o marcos v2", "a certidão do Marcos v2", "a v2"])("resposta à pergunta aberta: %s -> envia o -v2", (texto) => {
+    expect(respostaAoEnvioEmAberto(texto, listados5, negocios5)).toEqual({ acao: "enviar" });
+    expect(responder5(texto, "anexo")).toMatchObject({ acao: "enviar", tipo: "anexo", ref: "arq-zqvv" });
+  });
+
+  it("'manda a cndt v3' (nenhum arquivo tem v3) -> não acha, nada sai", () => {
+    expect(decidir5("manda a cndt v3", "anexo")).toMatchObject({ acao: "perguntar", pergunta: "nenhum" });
+  });
+});
+
+describe("Rodada 5 (c) — a palavra do NEGÓCIO só estreita entre negócios; dentro de um negócio não identifica arquivo", () => {
+  it("'a certidão do Marcos' (Marcos no rótulo do negócio) -> pergunta SÓ entre os arquivos com Marcos no nome", () => {
+    const d = decidir5("manda a certidão do Marcos", "anexo");
+    expect(d).toMatchObject({ acao: "perguntar", pergunta: "varios" });
+    if (d.acao === "perguntar") expect(d.candidatos.map((c) => c.ref)).toEqual(["arq-zqxf", "arq-zqvv"]);
+  });
+
+  it("resposta 'a certidão do Marcos' à pergunta aberta -> re-pergunta com os 2 do Marcos, não com os 7", () => {
+    const r = respostaAoEnvioEmAberto("a certidão do Marcos", listados5, negocios5);
+    expect(r.acao).toBe("perguntar");
+    if (r.acao === "perguntar") expect(r.candidatos.map((c) => c.ref)).toEqual(["arq-zqxf", "arq-zqvv"]);
+    const d = responder5("a certidão do Marcos", "certidoes_zip");
+    expect(d.acao).toBe("perguntar");
+    if (d.acao === "perguntar") expect(d.candidatos.map((c) => c.ref)).toEqual(["arq-zqxf", "arq-zqvv"]);
+  });
+
+  it("sem o -v2 na pasta, 'a certidão do Marcos' envia o único com Marcos no nome", () => {
+    const semV2 = pasta5.filter((x) => x.ref !== "arq-zqvv");
+    expect(decidir5("manda a certidão do Marcos", "anexo", null, semV2)).toMatchObject({ acao: "enviar", ref: "arq-zqxf" });
+  });
+
+  it.each(["manda o do Marcos", "manda o da Paula", "manda o Marcos", "o do Marcos"])("só a palavra do negócio (%s) -> pergunta, nada sai", (texto) => {
+    expect(decidir5(texto, "anexo", "arq-zqxf").acao).toBe("perguntar");
+  });
+
+  it("'o RG do Marcos' (nenhum arquivo com Marcos no nome): o negócio não atrapalha, sai o RG", () => {
+    expect(decidir5("manda o RG do Marcos", "anexo")).toMatchObject({ acao: "enviar", ref: "arq-rgvd" });
+  });
+
+  it("dois negócios: 'a matrícula do Marcos' / 'do Bruno' estreitam entre os negócios", () => {
+    const dois = [r5("arq-mat1", "Matricula.pdf", "matricula"), a("arq-mat2", "Matricula.pdf", "matricula", TESTE, BRUNO)];
+    const rotulos = [PAULA_MARCOS, BRUNO];
+    expect(decidir5("manda a matrícula do Marcos", "anexo", "arq-mat2", dois, rotulos)).toMatchObject({ acao: "enviar", ref: "arq-mat1" });
+    expect(decidir5("manda a matrícula do Bruno", "anexo", "arq-mat1", dois, rotulos)).toMatchObject({ acao: "enviar", ref: "arq-mat2" });
+    expect(decidir5("manda a matrícula", "anexo", "arq-mat1", dois, rotulos)).toMatchObject({ acao: "perguntar", pergunta: "varios" });
+  });
+
+  it.each([
+    ["manda o cpf do comprador", "nenhum"],
+    ["manda tudo menos o laudo", "um_por_vez"],
+    ["manda a matrícula e o laudo", "um_por_vez"],
+  ] as const)("sondas antigas na pasta da rodada 5: %s -> %s", (texto, pergunta) => {
+    expect(decidir5(texto, "anexo", "arq-vybv")).toMatchObject({ acao: "perguntar", pergunta });
+  });
+  it("'manda o link do RG' (certidoes_link) segue perguntando", () => {
+    expect(decidir5("manda o link do RG", "certidoes_link").acao).toBe("perguntar");
+  });
+});
+
+describe("Rodada 5 (2) — 'o relatório das certidões' é o relatório DA PASTA, não os anexos homônimos", () => {
+  const PEDIDOS = [
+    "manda o relatório das certidões",
+    "manda o relatório da pasta de certidões",
+    "o relatório da pasta de certidões",
+    "relatório das certidões",
+    "manda o relatório que fica na pasta de certidões",
+    "manda o relatório da CND",
+  ];
+  it.each(PEDIDOS)("tipo certidoes_relatorio: %s -> o relatório da pasta", (texto) => {
+    expect(decidir5(texto, "certidoes_relatorio")).toEqual({ acao: "enviar", tipo: "certidoes_relatorio", corrigiuOModelo: false });
+  });
+
+  it.each(PEDIDOS)("tipo anexo com 5 homônimos: %s -> o relatório da pasta (do negócio dos anexos)", (texto) => {
+    expect(decidir5(texto, "anexo", "arq-rela")).toMatchObject({ acao: "enviar", tipo: "certidoes_relatorio", pai: PAULA });
+  });
+
+  it("tipo anexo e o texto casa UM só relatório anexado -> sai o anexo", () => {
+    expect(decidir("manda o relatório das certidões", "anexo", "arq-rela")).toMatchObject({ acao: "enviar", tipo: "anexo", ref: "arq-rela" });
+  });
+
+  it.each(["manda o relatório anexado das certidões", "manda o anexo do relatório das certidões"])(
+    "'%s' (a pessoa diz anexo) -> os anexos concorrem: 5 homônimos perguntam; 1 só sai",
+    (texto) => {
+      for (const tipo of ["anexo", "certidoes_relatorio"] as const) {
+        expect(decidir5(texto, tipo)).toMatchObject({ acao: "perguntar", pergunta: "varios" });
+        expect(decidir(texto, tipo)).toMatchObject({ acao: "enviar", tipo: "anexo", ref: "arq-rela" });
+      }
+    }
+  );
+
+  it("COMPORTAMENTO MANTIDO: 'manda o relatório' sem certidões/pasta -> certidoes_relatorio pergunta; anexo pergunta qual dos 5", () => {
+    expect(decidir5("manda o relatório", "certidoes_relatorio")).toMatchObject({ acao: "perguntar", pergunta: "certidoes_nao_pedidas" });
+    expect(decidir5("manda o relatório", "anexo")).toMatchObject({ acao: "perguntar", pergunta: "varios" });
+    expect(decidir5("manda o relatório de vistoria", "certidoes_relatorio").acao).toBe("perguntar");
+  });
+
+  it("resposta à pergunta aberta 'o relatório das certidões' com tipo anexo ou certidoes_relatorio -> o relatório da pasta; com contrato, pergunta", () => {
+    expect(respostaAoEnvioEmAberto("o relatório das certidões", listados5, negocios5)).toEqual({ acao: "enviar" });
+    expect(responder5("o relatório das certidões", "anexo")).toMatchObject({ acao: "enviar", tipo: "certidoes_relatorio" });
+    expect(responder5("o relatório das certidões", "certidoes_relatorio")).toMatchObject({ acao: "enviar", tipo: "certidoes_relatorio" });
+    expect(responder5("o relatório das certidões", "contrato").acao).toBe("perguntar");
+  });
+});
