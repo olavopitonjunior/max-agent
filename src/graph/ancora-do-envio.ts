@@ -36,6 +36,8 @@ export interface ArquivoEnviavel {
   pai: string;
   /** O rótulo do negócio dono, para a pergunta distinguir dois "Matricula.pdf". */
   negocio: string;
+  /** Só na pergunta `qual_negocio`: o número do negócio no mapa vigente (a pessoa responde repetindo o pedido com ele). */
+  n?: number;
 }
 
 export type PerguntaDoEnvio =
@@ -165,6 +167,44 @@ export function palavrasDoPedido(texto: string | undefined, rotulosDeNegocio: re
 /** O texto pede o CONTRATO do negócio: "contrato(s)" que não seja "contrato social". */
 export function pedeOContratoDoNegocio(texto: string | undefined): boolean {
   return /\bcontratos?\b(?!\s+socia)/.test(normalizar(texto ?? ""));
+}
+
+/**
+ * Palavras que fazem do pedido OUTRO arquivo, mesmo com "contrato" na frase: "aditivo do contrato", "distrato",
+ * "minuta", "versão anterior" (o `contrato` do servidor é só a ÚLTIMA versão aprovada), "contrato de financiamento".
+ */
+const OUTRO_ARQUIVO_DO_CONTRATO =
+  /\b(?:aditiv\w*|aditament\w*|distrat\w*|rescis\w*|minutas?|termos?|recibos?|fichas?|gavetas?|financiament\w*|administrac\w*|versao|versoes|anterior|anteriores|antig[oa]s?|velh[oa]s?)\b/;
+
+/**
+ * "contrato de/do/da/em/com/para ..." seguido de qualquer coisa que NOMEIE um tipo ("de financiamento", "de locação",
+ * "do Joao Silva"). Só passam como referência nua: "do/de/da NEGÓCIO ..." ("o contrato do negócio 21658"), "deste/desse"
+ * (uma palavra só) e "para assinatura".
+ */
+const CONTRATO_QUALIFICADO = new RegExp(
+  "\\bcontratos?\\s+(?:d[eoa]s?|em|com|sem|para|pra|p|no|na|nos|nas|sobre|entre|referente|relativo|alem)\\b" +
+    "(?!\\s+(?:(?:o|a|este|esse|esta|essa)\\s+)?(?:negocios?|item|itens)\\b)" +
+    "(?!\\s+(?:a\\s+)?assinatura\\b)"
+);
+
+/**
+ * O texto pede SÓ o contrato do negócio, pela referência NUA ("o contrato", "o pdf deste contrato", "o último contrato
+ * enviado para assinatura", "o contrato assinado", "o contrato do negócio 21658"): nenhum anexo nomeado, nem certidão,
+ * relatório, ZIP, pasta, nem a palavra genérica "documento/arquivo/anexo", e nenhum qualificador que nomeie OUTRO
+ * arquivo (aditivo, distrato, minuta, "contrato de financiamento/administração/locação", "do Fulano"). Nesse pedido o
+ * tipo é `contrato`, nunca anexo, e a lista de arquivos da pasta não serve para nada. Qualquer dúvida devolve `false`:
+ * a lista segue oferecida e o tipo do modelo segue valendo (fix 2 do aceite, F3; fix round 1, C1).
+ */
+export function pedeSoOContrato(texto: string | undefined): boolean {
+  const n = normalizar(texto ?? "");
+  return (
+    pedeOContratoDoNegocio(texto) &&
+    !SUBSTANTIVOS_DE_ANEXO.some((r) => r.test(n)) &&
+    !CERTIDAO_NO_TEXTO.test(n) &&
+    !/\b(?:relatorios?|zip|pasta|documentos?|arquivos?|anexos?|downloads?|links?)\b/.test(n) &&
+    !OUTRO_ARQUIVO_DO_CONTRATO.test(n) &&
+    !CONTRATO_QUALIFICADO.test(n)
+  );
 }
 
 /** "item 2", "negócio 2" escrito pela PESSOA: o número do negócio na lista. "documento número 2" não conta. */
@@ -333,12 +373,27 @@ const FORMA_DE_NOME_DE_ARQUIVO = /(?:[\w-]*[a-z0-9][-_][a-z0-9][\w.-]*|\S+\.(?:p
 const DAS_CERTIDOES = new Set([...DO_RELATORIO_DA_PASTA, ...["zip", "link", "certidao", "todas", "baixa", "compartilha"].map(radical)]);
 
 /**
+ * "As certidões e o relatório" (ou "o relatório e as certidões"): as duas coisas ligadas por e/com/mais/vírgula, no
+ * plural. "O relatório das certidões", "o relatório que fica na pasta de certidões" seguem sendo só o relatório.
+ */
+function pedeAsCertidoesAlemDoRelatorio(n: string): boolean {
+  // A vírgula some na normalização ("as certidões, o relatório"): o artigo que abre o segundo item já liga os dois.
+  const lig = "(?:\\s+(?:e|com|mais|alem de)\\s+|\\s+(?=(?:o|um|as|todas)\\s)|\\s*\\+\\s*)";
+  const certidoes = "(?:todas\\s+)?(?:as\\s+)?(?:certidoes|cnds)";
+  const relatorio = "(?:(?:o|um|seu)\\s+)?relatorios?";
+  return new RegExp(`\\b${certidoes}${lig}${relatorio}\\b|\\b${relatorio}${lig}${certidoes}\\b`).test(n);
+}
+
+/**
  * Os tipos de certidões que o TEXTO nomeia, por palavra inteira (fix round 2): relatório -> relatório; zip, pasta (não
  * como lugar), "todas as certidões" -> ZIP; link -> link. "Baixar" (ZIP) e "compartilhar" (link) só contam quando o
  * texto não nomeia tipo nenhum ("baixa o relatório" é o relatório).
  */
 function tiposDeCertidoesNoTexto(n: string): TipoDeEnvio[] {
   const tipos: TipoDeEnvio[] = [];
+  // Fix 2 do aceite (F2): "as certidões e o relatório" pede as certidões E o relatório. O ZIP da pasta traz as duas
+  // coisas (o relatório vai dentro dele), então é o ZIP; "o relatório das certidões" segue sendo só o relatório.
+  if (/\brelatorios?\b/.test(n) && pedeAsCertidoesAlemDoRelatorio(n)) return ["certidoes_zip"];
   if (/\brelatorios?\b/.test(n)) tipos.push("certidoes_relatorio");
   if (pedeOZip(n) || /\btodas as certidoes\b/.test(n)) tipos.push("certidoes_zip");
   if (/\blinks?\b/.test(n)) tipos.push("certidoes_link");
@@ -364,27 +419,98 @@ function pedeORelatorioDaPasta(texto: string, rotulosDeNegocio: readonly string[
 /** A pessoa diz que quer o ANEXO ("o relatório anexado", "o anexo do relatório"): os anexos concorrem. */
 const FALA_DE_ANEXO = /\b(?:anexos?|anexad[oa]s?)\b/;
 
-/** Palavras de rótulo que não identificam negócio (marcadores de teste, siglas curtas). */
-const ROTULO_GENERICO = new Set(["teste", "testes"]);
+/**
+ * Palavras de rótulo que não identificam negócio (marcadores de teste, siglas curtas). "cod"/"codigo": os títulos
+ * Newcore começam com "Cód 21658 - ...", e "Cód" no texto da pessoa não aponta negócio nenhum (o NÚMERO aponta).
+ */
+const ROTULO_GENERICO = new Set([
+  "teste", "testes", "cod", "codigo",
+  // Palavras de título de imóvel/negócio: não identificam NINGUÉM ("contrato de venda do Joao Silva" com os dois Joao
+  // Silva pergunta, em vez de escolher o "Joao Silva - Venda Rua X" porque "venda" está no texto).
+  "venda", "vendas", "locacao", "aluguel", "contrato", "proposta", "negocio", "cliente", "comprador", "vendedor",
+  "locatario", "locador", "financiamento", "administracao",
+  "rua", "avenida", "alameda", "travessa", "centro", "bairro", "jardim", "vila", "casa", "apartamento", "apto",
+  "imovel", "terreno", "sala", "loja", "comercial", "residencial", "condominio", "edificio",
+]);
+
+/** Código do título ("Cód 21658"): 5+ dígitos. Mais curto é número de lista ou ano, nunca código. */
+const CODIGO_DE_TITULO = /^\d{5,}$/;
 
 /**
- * O negócio que o texto da pessoa cita pelo NOME, entre os negócios do mapa vigente: palavra inteira do rótulo (3+
- * letras, sem dígito, sem vazias nem marcador de teste) no texto. Sem radical ("dias" do rótulo não casa o "dia" de
- * "bom dia"). Um negócio: `um`; mais de um: `varios`; nenhum: o texto não cita negócio.
+ * Os negócios do mapa que o texto da pessoa cita pelo NOME ou pelo CÓDIGO do título, na ordem do mapa.
+ *
+ * Cada negócio casa por palavra inteira do rótulo (3+ letras, sem dígito, sem vazias, sem marcador de teste, sem
+ * "cód") ou pelo código de 5+ dígitos que o rótulo traz. Fix 2 do aceite (F4): entre os que casam, o que casou um
+ * CONJUNTO MENOR de palavras que o de outro negócio perde ("Carlos QA Almeida" casa "Carlos" e "Almeida"; o "Carlos
+ * Souza" só casa "Carlos": o nome mais completo escolhe). Empate (mesmo conjunto, inclusive títulos IGUAIS) fica:
+ * não há como escolher por nome, e quem chama pergunta, com os candidatos numerados.
+ */
+export function negociosNomeadosNoTexto<T extends { id: string; rotulo: string }>(
+  texto: string | undefined,
+  negocios: readonly T[]
+): T[] {
+  const doTexto = new Set(normalizar(texto ?? "").split(" "));
+  const casados = negocios
+    .map((n) => ({
+      n,
+      palavras: new Set(
+        normalizar(n.rotulo)
+          .split(" ")
+          .filter((w) =>
+            CODIGO_DE_TITULO.test(w)
+              ? doTexto.has(w)
+              : w.length >= 3 && !/\d/.test(w) && !VAZIAS.has(w) && !ROTULO_GENERICO.has(w) && doTexto.has(w)
+          )
+      ),
+    }))
+    .filter((c) => c.palavras.size > 0);
+  const ehSubconjuntoEstrito = (a: Set<string>, b: Set<string>) => a.size < b.size && [...a].every((w) => b.has(w));
+  return casados
+    .filter((c) => !casados.some((o) => ehSubconjuntoEstrito(c.palavras, o.palavras)))
+    .map((c) => c.n);
+}
+
+/**
+ * O negócio que o texto da pessoa cita pelo nome ou pelo código, entre os negócios do mapa vigente (ver
+ * `negociosNomeadosNoTexto`). Um negócio: `um`; mais de um: `varios`; nenhum: o texto não cita negócio.
  */
 export function negocioNomeadoNoTexto(
   texto: string | undefined,
   negocios: readonly { id: string; rotulo: string }[]
 ): { tipo: "um"; id: string } | { tipo: "varios" } | { tipo: "nenhum" } {
-  const doTexto = new Set(normalizar(texto ?? "").split(" "));
-  const citados = negocios.filter((n) =>
-    normalizar(n.rotulo)
-      .split(" ")
-      .some((w) => w.length >= 3 && !/\d/.test(w) && !VAZIAS.has(w) && !ROTULO_GENERICO.has(w) && doTexto.has(w))
-  );
-  const ids = [...new Set(citados.map((n) => n.id))];
+  const ids = [...new Set(negociosNomeadosNoTexto(texto, negocios).map((n) => n.id))];
   if (ids.length === 1) return { tipo: "um", id: ids[0]! };
   return ids.length > 1 ? { tipo: "varios" } : { tipo: "nenhum" };
+}
+
+/**
+ * Os negócios que a pergunta "de qual negócio é o documento?" MOSTROU (número que a pessoa leu + id), guardados no
+ * checkpoint junto com o pedido que a abriu. A resposta ("2", "o negócio 2") vale contra ESTES ids, nunca contra uma
+ * lista que o modelo remontou neste turno (`numerarLista` recomeça do 1 a cada turno). Fix round 1 do fix 2, I3.
+ */
+export interface NegociosDaPergunta {
+  itens: { n: number; id: string }[];
+  /** O pedido de arquivo que abriu a pergunta: é ele que ancora o tipo do envio quando a resposta chega. */
+  pedido: string;
+  criadoEm: number;
+}
+
+/**
+ * A mensagem é SÓ a escolha de um dos candidatos que a pergunta mostrou ("2", "o negócio 2", "item 2", "o 2")? Devolve o
+ * id dele. Qualquer outra coisa (número que a pergunta não mostrou, pedido novo, pergunta vencida) devolve `null`:
+ * a pergunta cai e nenhum número escrito pela pessoa troca o negócio do envio.
+ */
+export function escolhaDoNegocioDaPergunta(
+  texto: string | undefined,
+  pergunta: NegociosDaPergunta | null | undefined,
+  agora: number,
+  ttlMs: number
+): { id: string } | null {
+  if (!pergunta || pergunta.criadoEm > agora || agora - pergunta.criadoEm > ttlMs) return null;
+  const m = normalizar(texto ?? "").match(/^(?:(?:o|a|pelo|pela|do|da)\s+)?(?:(?:negocio|item|numero)\s+)?(\d{1,3})$/);
+  if (!m) return null;
+  const item = pergunta.itens.find((i) => i.n === Number(m[1]));
+  return item ? { id: item.id } : null;
 }
 
 /** Verbo de envio no texto: é pedido NOVO, não resposta à pergunta em aberto. */
@@ -495,6 +621,8 @@ export function decidirEnvio(p: {
     if (!NEGACAO.test(n) && !TUDO.test(n) && pedeOContratoDoNegocio(texto)) return { acao: "perguntar", pergunta: "contrato_ou_anexo", candidatos: [] };
     return umPorVez(p.tipo === "anexo" ? p.arquivos : []);
   }
+  // Fix 2 do aceite (F3): "o pdf do contrato" pede o CONTRATO; o modelo que o chamou de anexo é corrigido aqui.
+  if (p.tipo === "anexo" && pedeSoOContrato(texto)) return { acao: "enviar", tipo: "contrato", corrigiuOModelo: true };
   if (p.tipo === "contrato") {
     // Só o contrato: "já recebi o contrato, manda a matrícula" nomeia um anexo e não manda o contrato.
     const nomeiaAnexo = SUBSTANTIVOS_DE_ANEXO.some((r) => r.test(normalizar(texto)));
