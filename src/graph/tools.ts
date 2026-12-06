@@ -6,7 +6,7 @@ import type { ScopeQueryVerb } from "./scope-contract";
 import { ESTADOS_DE_PROPOSTA, PERIODOS_DE_METRICA, QUEBRAS_DE_METRICA } from "./scope-contract";
 import { ALIAS_DE_TIPO_DE_AVISO } from "./preferencias-contract";
 import { TIPOS_DE_ENVIO, REGRA_DO_CODIGO_DE_ENVIO } from "./documentos";
-import { NOMES_DE_ANEXO } from "./ancora-do-envio";
+import { NOMES_DE_ANEXO, pedeSoOContrato } from "./ancora-do-envio";
 import { SUBSTANTIVO_DE_DOCUMENTO, pedeDocumento } from "./pedido-de-documento";
 import type { Candidate } from "@/lib/identity";
 import { captacaoLigada } from "./captacao-flags";
@@ -1047,7 +1047,8 @@ const ENVIO_DESCRICAO =
   "Chame SÓ se a pessoa pediu para mandar o arquivo; perguntar sobre o documento é consulta, use listar_documentos. " +
   "Só para a própria pessoa: nunca para cliente, parte ou terceiro; se pedirem para mandar a outra pessoa, diga que só envia para quem pediu. " +
   "O arquivo ou o link chega por este envio: depois dele, diga só o nome e a versão enviados, sem repetir link. " +
-  "Se não houver lista anterior, chame listar_negocios primeiro; nunca escolha um negócio por conta própria.";
+  "Antes de enviar, ache o negócio com listar_negocios (busca = nome do cliente ou o código do título, ex.: 21658); nunca escolha um negócio por conta própria. " +
+  "Pedido do contrato (\"pdf do contrato\", assinado, enviado, último) é sempre tipo contrato, sem listar_documentos.";
 
 /**
  * O catálogo de LEITURA. As de escrita seguem fora — ver `selecionarTools`.
@@ -1063,7 +1064,7 @@ const EXTENDED_READS: Array<{nome:string;verb:ScopeQueryVerb;pattern:RegExp;patt
  {nome:"situacao_contrato",verb:"contract.status",pattern:/contrat|assinatur/i,description:"Consulta estado e versão do contrato de negócio autorizado. Use numero da lista de negócios; se não houver lista, consulte listar_negocios primeiro. Não retorna corpo nem signatários do contrato.",required:["numero"]},
  {nome:"situacao_certidoes",verb:"certidao.status",pattern:CERTIDAO_NA_FRASE,soUsuario:true,description:CERTIDOES_DESCRICAO,required:["numero"],props:{de:{type:"string",enum:["negocio","proposta"],description:"De onde é o número: da lista de negócios (padrão) ou da lista de propostas. Opcional."}}},
  {nome:"listar_documentos",verb:"document.list",pattern:DOCUMENTO_NA_FRASE,patternSemEnvio:/documento|anexo|arquivo|pasta/i,soUsuario:true,description:DOCUMENTOS_DESCRICAO,required:["numero"],props:{de:{type:"string",enum:["negocio","proposta"],description:"De onde é o número: da lista de negócios (padrão) ou da lista de propostas. Opcional."}}}, {nome:"status_cobranca",verb:"charge.status",pattern:COBRANCA_NA_FRASE,soUsuario:true,description:COBRANCA_DESCRICAO,required:["numero"]},
- {nome:"enviar_documento",verb:"document.send",pattern:ENVIO_NA_FRASE,soUsuario:true,description:ENVIO_DESCRICAO,required:["numero","tipo"],props:{tipo:{type:"string",enum:[...TIPOS_DE_ENVIO],description:"O que enviar: contrato, certidoes_zip, certidoes_relatorio, certidoes_link ou anexo."},documento_ref:{type:"string",description:"Só para tipo anexo: o código [envio: arq-xxxx] da linha do arquivo no resultado de listar_documentos, copiado exatamente (ex.: arq-kpqz). Nunca a posição na lista nem um número que a pessoa disse."}}},
+ {nome:"enviar_documento",verb:"document.send",pattern:ENVIO_NA_FRASE,soUsuario:true,description:ENVIO_DESCRICAO,required:["numero","tipo"],props:{tipo:{type:"string",enum:[...TIPOS_DE_ENVIO],description:"O que enviar: contrato, certidoes_zip, certidoes_relatorio, certidoes_link ou anexo. \"pdf do contrato\" é contrato, nunca anexo."},documento_ref:{type:"string",description:"Só para tipo anexo: o código [envio: arq-xxxx] da linha do arquivo no resultado de listar_documentos, copiado exatamente (ex.: arq-kpqz). Nunca a posição na lista nem um número que a pessoa disse."}}},
 ];
 /**
  * A `enviar_documento` do turno que RESPONDE à pergunta de envio em aberto (fix round 3): só o tipo `anexo`, entre os
@@ -1492,6 +1493,12 @@ export function ferramentasDoTurno(params: {
   packs?: readonly ToolPack[];
   /** `options.fluxoV2` do servidor: com a feature da org, liga a tolerância a erro de digitação (T3). */
   fluxoV2?: boolean;
+  /**
+   * O pedido é SÓ o contrato do negócio (padrão: `pedeSoOContrato(texto)`). A confirmação curta ("Si") herda o pedido
+   * anterior, então o chamador passa o dele. Com `document.send` oferecido, tira `listar_documentos`: o contrato não
+   * depende da lista de arquivos, e a lista antes de achar o negócio dava `referencia_invalida` (aceite, F3).
+   */
+  soOContrato?: boolean;
 }): { entradas: EntradaDeTool[]; cortadas: number } {
   const registro = entradasDoDeploy(params.packs);
   const escrita = registro.filter(
@@ -1518,13 +1525,17 @@ export function ferramentasDoTurno(params: {
   // `enviar_documento` do anexo precisa do número que só o `listar_documentos` dá: oferecido o envio, a lista vai junto
   // (se a política a concede; o catálogo já está filtrado por identidade e por `MAX_EXTENDED_QUERIES`). Nunca o contrário.
   const lista = catalogoDeLeitura.find((e) => e.verb === "document.list");
+  const envioOferecido = leitura.tools.some((t) => t.verb === "document.send");
+  const semLista = envioOferecido && (params.soOContrato ?? pedeSoOContrato(params.texto));
+  const leituraSemLista = semLista ? leitura.tools.filter((t) => t.verb !== "document.list") : leitura.tools;
   const leituraComLista =
     lista &&
-    leitura.tools.some((t) => t.verb === "document.send") &&
+    envioOferecido &&
+    !semLista &&
     !leitura.tools.some((t) => t.verb === "document.list") &&
     params.policy.includes(lista.capability)
       ? [...leitura.tools, lista]
-      : leitura.tools;
+      : leituraSemLista;
   // Oferecido o envio, `listar_negocios` vai junto (se a política a concede): o modelo precisa achar o negócio pelo
   // código ("21624") ou pelo nome ("Costa e Cancilleri") antes de enviar (aceite em produção, 05/12/2026). Antes da
   // ordem por prioridade, e só quando entra: sem `document.send` esta linha não muda nada.

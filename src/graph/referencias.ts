@@ -227,9 +227,9 @@ export function arquivosEnviaveis(mapa: MapaDeReferencias | null | undefined, ag
 }
 
 /** Os negócios do mapa vigente (id e rótulo), para achar o negócio que a pessoa cita pelo nome. Vencido: nenhum. */
-export function negociosDoMapa(mapa: MapaDeReferencias | null | undefined, agora: number): { id: string; rotulo: string }[] {
+export function negociosDoMapa(mapa: MapaDeReferencias | null | undefined, agora: number): { id: string; rotulo: string; n: number }[] {
   if (!mapa || agora - mapa.criadoEm > REFERENCIA_TTL_MS) return [];
-  return mapa.itens.filter((i) => i.tipo === "negocio").map((i) => ({ id: i.id, rotulo: i.rotulo }));
+  return mapa.itens.filter((i) => i.tipo === "negocio").map((i) => ({ id: i.id, rotulo: i.rotulo, n: i.n }));
 }
 
 /** Os rótulos dos negócios do mapa vigente (as palavras deles apontam o negócio, não o arquivo). */

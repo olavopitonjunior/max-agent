@@ -160,6 +160,14 @@ describe("R2c — enviar_documento oferecida leva listar_negocios junto", () => 
     const nomes = oferta(FRASE_2);
     expect(nomes).toContain("enviar_documento");
     expect(nomes).toContain("listar_negocios");
+    // Fix 2 do aceite (F3): a frase 2 pede SÓ o contrato; a lista de arquivos da pasta não serve a ele.
+    expect(nomes).not.toContain("listar_documentos");
+  });
+
+  it("o pedido de um arquivo da pasta (matrícula) oferece o envio com listar_negocios E listar_documentos", () => {
+    const nomes = oferta("me manda a matrícula do Marcos");
+    expect(nomes).toContain("enviar_documento");
+    expect(nomes).toContain("listar_negocios");
     expect(nomes).toContain("listar_documentos");
   });
 
