@@ -188,6 +188,16 @@ const CONTRATO_QUALIFICADO = new RegExp(
 );
 
 /**
+ * O texto qualifica o "contrato" como OUTRO arquivo ("aditivo do contrato", "contrato de financiamento", "a versão
+ * anterior do contrato", "o contrato do Joao Silva"). A régua ÚNICA do que NÃO é a referência nua: `pedeSoOContrato`
+ * e o tipo `contrato` do modelo (`decidirEnvio`) a usam, para o contrato principal nunca sair no lugar de outro arquivo.
+ */
+export function qualificaOContratoComoOutroArquivo(texto: string | undefined): boolean {
+  const n = normalizar(texto ?? "");
+  return OUTRO_ARQUIVO_DO_CONTRATO.test(n) || CONTRATO_QUALIFICADO.test(n);
+}
+
+/**
  * O texto pede SÓ o contrato do negócio, pela referência NUA ("o contrato", "o pdf deste contrato", "o último contrato
  * enviado para assinatura", "o contrato assinado", "o contrato do negócio 21658"): nenhum anexo nomeado, nem certidão,
  * relatório, ZIP, pasta, nem a palavra genérica "documento/arquivo/anexo", e nenhum qualificador que nomeie OUTRO
@@ -202,8 +212,7 @@ export function pedeSoOContrato(texto: string | undefined): boolean {
     !SUBSTANTIVOS_DE_ANEXO.some((r) => r.test(n)) &&
     !CERTIDAO_NO_TEXTO.test(n) &&
     !/\b(?:relatorios?|zip|pasta|documentos?|arquivos?|anexos?|downloads?|links?)\b/.test(n) &&
-    !OUTRO_ARQUIVO_DO_CONTRATO.test(n) &&
-    !CONTRATO_QUALIFICADO.test(n)
+    !qualificaOContratoComoOutroArquivo(texto)
   );
 }
 
@@ -626,9 +635,13 @@ export function decidirEnvio(p: {
   if (p.tipo === "contrato") {
     // Só o contrato: "já recebi o contrato, manda a matrícula" nomeia um anexo e não manda o contrato.
     const nomeiaAnexo = SUBSTANTIVOS_DE_ANEXO.some((r) => r.test(normalizar(texto)));
-    return pedeOContratoDoNegocio(texto) && !nomeiaAnexo
-      ? { acao: "enviar", tipo: "contrato", corrigiuOModelo: false }
-      : { acao: "perguntar", pergunta: "contrato_nao_pedido", candidatos: [] };
+    if (!pedeOContratoDoNegocio(texto) || nomeiaAnexo) return { acao: "perguntar", pergunta: "contrato_nao_pedido", candidatos: [] };
+    // Fix 2, rodada 2 (caso 7 do aceite): "o aditivo do contrato" com `tipo: "contrato"` do modelo mandava o contrato
+    // PRINCIPAL. O contrato qualificado como OUTRO arquivo segue a régua do anexo (a mesma do `tipo: "anexo"`): o arquivo de
+    // nome casado sai, senão pergunta qual, senão lista a pasta (`sem_lista`). Só sobra o contrato quando nada do que
+    // qualifica nomeia arquivo ("o contrato do Joao Silva": o nome é do negócio).
+    if (qualificaOContratoComoOutroArquivo(texto)) return decidirEnvio({ ...p, tipo: "anexo", relatorioDaPasta: false });
+    return { acao: "enviar", tipo: "contrato", corrigiuOModelo: false };
   }
   if (p.tipo !== "anexo") {
     const nt = normalizar(texto);
@@ -670,7 +683,10 @@ export function decidirEnvio(p: {
   }
   const doArquivo = palavrasDoPedido(texto, p.rotulosDeNegocio);
   // "manda o contrato" com tipo anexo (rodada 4, D): o contrato do negócio, nunca um anexo qualquer.
-  if (doArquivo.length === 0 && pedeOContratoDoNegocio(texto)) return { acao: "enviar", tipo: "contrato", corrigiuOModelo: true };
+  // Fix 2, rodada 2: "a versão do contrato" (todas as palavras são vazias) é outro arquivo, não a referência nua.
+  if (doArquivo.length === 0 && pedeOContratoDoNegocio(texto) && !OUTRO_ARQUIVO_DO_CONTRATO.test(normalizar(texto))) {
+    return { acao: "enviar", tipo: "contrato", corrigiuOModelo: true };
+  }
   if (p.arquivos.length === 0) return { acao: "sem_lista" };
   // Só o negócio ("o da Paula") ou nada que identifique ("o 2º"): pergunta pelo nome.
   if (doArquivo.length === 0) return { acao: "perguntar", pergunta: "sem_nome", candidatos: [...p.arquivos] };
