@@ -495,16 +495,20 @@ export async function despacharLeituras(params: {
       // Round 6 fix (P1.2): anexo -> relatório da pasta quando o texto pede o relatório DA PASTA (pedido novo). Contrato nunca.
       const deAnexoParaRelatorio = tipoPedido === "anexo" && !respondendo && decisaoDoTexto?.acao === "enviar" && decisaoDoTexto.tipo === "certidoes_relatorio";
       const trocaDeTipo = tipoPedido && decisaoDoTexto?.acao === "enviar" && decisaoDoTexto.tipo !== tipoPedido && (
-        (decisaoDoTexto.tipo === "anexo" && (respondendo || tipoPedido !== "contrato")) ||
+        decisaoDoTexto.tipo === "anexo" ||
         (ehCertidoes(tipoPedido) && ehCertidoes(decisaoDoTexto.tipo)) ||
         deAnexoParaRelatorio);
       if (trocaDeTipo && decisaoDoTexto?.acao === "enviar") {
         console.warn("[despachante] enviar_documento ancora_corrigiu_tipo", JSON.stringify({ de: tipoPedido, para: decisaoDoTexto.tipo }));
         tipoPedido = decisaoDoTexto.tipo;
       }
+      // Fix 2, rodada 2: o contrato qualificado como OUTRO arquivo ("aditivo do contrato") e sem lista de arquivos no mapa
+      // segue o caminho do anexo (`documento_invalido`: o modelo lista a pasta), nunca o contrato principal.
+      const contratoQualificadoSemLista = tipoPedido === "contrato" && decisaoDoTexto?.acao === "sem_lista";
+      if (contratoQualificadoSemLista) tipoPedido = "anexo";
       const pessoaCitou = negocioDoTextoPeloNome(agora);
       // Vale para o contrato e as certidões (o anexo já casa o negócio pelas palavras do rótulo, na âncora).
-      const ehDoNegocio = tipoPedido !== null && (tipoPedido !== "anexo" || (decisaoDoTexto?.acao === "enviar" && decisaoDoTexto.tipo === "contrato"));
+      const ehDoNegocio = tipoPedido !== null && (tipoPedido !== "anexo" || contratoQualificadoSemLista || (decisaoDoTexto?.acao === "enviar" && decisaoDoTexto.tipo === "contrato"));
       const decisao: DecisaoDeEnvio | null = ehDoNegocio && pessoaCitou === "varios"
         ? {
             acao: "perguntar", pergunta: "qual_negocio",
