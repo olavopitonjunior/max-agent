@@ -2,6 +2,7 @@ import { nomeDoAgente } from "@/lib/deploy-profile";
 import type { ContextoDoTurno, DepsDoFluxo, PassoDoFluxo } from "./fluxos";
 import { lerConfirmacao, normalizar } from "./tools";
 import { negaAcao } from "./capacidades";
+import { pedeDocumento } from "./pedido-de-documento";
 import { imobproBase } from "@/lib/http";
 import { avisoDeMais, buscarPropostas, codigoCitado, pedeBusca, pedeLista, rotuloDaProposta, termoDaResposta, termoDeBusca, type PropostaListada } from "./localizar";
 
@@ -55,10 +56,18 @@ export function referenciaPropostaExistente(texto: string, tipo?: "venda" | "loc
   return referenciaForte(t) || (tipo !== "proposta" && citaPessoa(t) && !criacao);
 }
 
-/** Pedidos de continuidade nunca podem cair na criação de formulário avulso. */
-export function pedeContinuidade(texto: string): boolean {
+/**
+ * Pedidos de continuidade nunca podem cair na criação de formulário avulso.
+ *
+ * Com `envioDeDocumento` (`document.send` na política), pedir o ARQUIVO de um negócio ("Carlos QA Almeida (negócio 1)
+ * Quero o pdf deste contrato") não é continuar proposta: o ramo fraco "negócio … deste" a sequestrava (aceite em
+ * staging, 05/12/2026). `pedeDocumento` é a lista única de substantivos de documento (proposta, rascunho e PROP-…
+ * ficam de fora dela, então "continua a proposta desse negócio" segue continuidade). Sem a opção nada muda.
+ */
+export function pedeContinuidade(texto: string, opcoes?: { envioDeDocumento?: boolean }): boolean {
   const t = normalizar(texto).replace(/^max\b[\s,:-]*/, "");
   if (/^(como|quando|onde|qual|quais|quanto|por que|o que)\b/.test(t) || negacao.test(t)) return false;
+  if (opcoes?.envioDeDocumento && pedeDocumento(t)) return false;
   if (conversao.test(t) && /\b(proposta|prop-\d{4})\b/.test(t)) return true;
   if (virar.test(t) && !indefinida.test(t) && (referenciaForte(t) || citaPessoa(t))) return true;
   return (/\b(concluir|conclua|converter|converta)\b/.test(t) && (/\b(proposta|prop-\d{4}|negocio|formulario)\b/.test(t) || /^(pode )?(concluir|conclua|converter|converta)[.!]?$/.test(t))) ||
@@ -133,11 +142,11 @@ export async function conduzirContinuidade(f: FluxoContinuidade, ctx: ContextoDo
     return resposta(null, "Parei a continuidade por aqui. A proposta e qualquer operação já registrada continuam preservadas.");
   }
   if (!permitido(f, ctx)) return resposta({ ...f, etapa: f.alvo ? "resumo" : "selecao" }, "Não consegui validar sua permissão para continuar agora. Não criei outro formulário.");
-  if (!f.chave && f.alvo && pedeContinuidade(ctx.texto)) {
+  if (!f.chave && f.alvo && pedeContinuidade(ctx.texto, { envioDeDocumento: ctx.envioDeDocumento })) {
     const texto = termoDeBusca(ctx.texto) ? ctx.texto : `${ctx.texto} ${f.alvo.codigo}`;
     return iniciarContinuidade({ ...ctx, texto }, deps);
   }
-  if (lerConfirmacao(ctx.texto) === "nenhum" && f.etapa !== "selecao" && !pedeContinuidade(ctx.texto)) {
+  if (lerConfirmacao(ctx.texto) === "nenhum" && f.etapa !== "selecao" && !pedeContinuidade(ctx.texto, { envioDeDocumento: ctx.envioDeDocumento })) {
     return { liberar: true, fluxo: f, evento: "continuidade_outro_assunto" };
   }
   if (f.etapa === "selecao") {
@@ -161,7 +170,7 @@ export async function conduzirContinuidade(f: FluxoContinuidade, ctx: ContextoDo
   // resultado se a pessoa PEDIR a continuidade de novo; "sim"/"ok"/qualquer outra coisa
   // é do assunto mais recente (o modelo pode ter acabado de perguntar algo — prod 13/10).
   if (f.etapa === "concluida") {
-    if (pedeContinuidade(ctx.texto)) return resposta(f, f.resultado ?? "Essa operação já foi concluída.");
+    if (pedeContinuidade(ctx.texto, { envioDeDocumento: ctx.envioDeDocumento })) return resposta(f, f.resultado ?? "Essa operação já foi concluída.");
     return { liberar: true, fluxo: f, evento: "continuidade_concluida_liberada" };
   }
   if (f.etapa === "resumo") return resumo({ ...f, atualizadoEm: ctx.agora });

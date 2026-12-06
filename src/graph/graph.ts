@@ -18,8 +18,15 @@ import { payloadDoNumero } from "@/lib/aviso/numero";
 import { iniciarAtividade, textoDeOcupado, textoAtividadeNaoLiberada, type OperacaoDeAtividade } from "./atividades";
 import { iniciarPreferencias, preferenciasPermitidas, TEXTO_PREFS_NAO_LIBERADO } from "./preferencias";
 import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
-import { respostaAoEnvioEmAberto } from "./ancora-do-envio";
+import { escolhaDoNegocioDaPergunta, pedeSoOContrato, respostaAoEnvioEmAberto, type NegociosDaPergunta } from "./ancora-do-envio";
 import { ENVIO_FALHOU, linhasDeOpcoes, reservaSemTextoDoModelo, respostaDoEnvioDoTurno } from "./resposta-do-envio";
+
+/** A oferta de envio de um turno (ver `MaxState.envioOfertado`). */
+export interface EnvioOfertado {
+  em: number;
+  /** O pedido de arquivo que abriu o envio; `null` quando o turno não foi um pedido (ex.: a pergunta do Max). */
+  pedido: string | null;
+}
 
 /**
  * A pergunta de envio que o Max deixou em aberto ("qual arquivo primeiro?", fix round 2). ATRAVESSA turnos (fora do
@@ -69,6 +76,9 @@ import {
   PENDING_TTL_MS,
   buscarNoRegistro,
   ferramentasDoTurno,
+  continuaOEnvio,
+  pedidoQueAbreOEnvio,
+  textoDoPedidoDeEnvio,
   pedidoEmAberto,
   lerConfirmacao,
   podeEscrever,
@@ -616,6 +626,40 @@ export const MaxState = Annotation.Root({
    * manda; qualquer outra coisa o descarta.
    */
   envioEmAberto: Annotation<EnvioEmAberto | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
+  }),
+
+  /**
+   * O que o turno que ACABOU de responder deixou de oferta de envio: quando ofereceu `enviar_documento` (relógio, ms) e
+   * o PEDIDO de arquivo que abriu o envio (texto da pessoa; `null` se o turno não foi um pedido de arquivo). Atravessa
+   * turns de propósito (não está no `RESET_DO_TURN`), mas só por UM: o `gate` (todo turno passa por ele, inclusive os de
+   * fluxo determinístico) o move para `envioAnterior` e o zera; o `answer` o regrava se oferecer de novo; o `tools` o
+   * zera quando um envio se completa. "Si" depois de "quer o PDF do contrato?" não tem verbo nem substantivo: só isto diz
+   * que é a continuação, e o pedido guardado é o que o despachante usa de âncora. Default `null`: checkpoint antigo não
+   * quebra e nada é oferecido.
+   */
+  envioOfertado: Annotation<EnvioOfertado | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
+  }),
+
+  /**
+   * Os negócios que a pergunta "de qual negócio é o documento?" MOSTROU (número + id) e o pedido que a abriu (fix round 1
+   * do fix 2 do aceite, I3). Atravessa UM turno de propósito (fora do `RESET_DO_TURN`): o `gate` o apaga em toda
+   * mensagem que não seja a escolha de um dos números mostrados ("2", "o negócio 2"), e o `tools` o apaga quando o envio
+   * é despachado. A resposta vale contra ESTES ids, nunca contra a lista que o modelo remontar no turno da resposta.
+   * Default `null` e validade de `REFERENCIA_TTL_MS`, como a oferta de envio: checkpoint antigo não quebra.
+   */
+  negociosDaPergunta: Annotation<NegociosDaPergunta | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
+  }),
+
+  /**
+   * `envioOfertado` do turno ANTERIOR, lido pelo `gate` no começo deste turno. Do turn: zerado no `RESET_DO_TURN`.
+   */
+  envioAnterior: Annotation<EnvioOfertado | null>({
     reducer: (_prev, next) => next,
     default: () => null,
   }),
@@ -1185,9 +1229,12 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
 
   // Crédito (M2): antes da consulta e da criação ("ficha de crédito" não é
   // formulário). Flag desligada = o Max segue como antes, sem citar crédito.
+  // Com `document.send` na política efetiva (e a oferta da tool aberta), "me manda o contrato" é pedido do arquivo.
+  const envioDoContrato = !state.politicaIndisponivel && state.identity.kind === "user" && state.policy.includes("document.send") && featureEnabled("queries", state.identity.orgId);
   const ctxDoTurno = { texto: userText, messageId: state.inbound.messageId, policy: state.policy,
     politicaIndisponivel: state.politicaIndisponivel, agora, orgName: state.identity.orgName,
-    thread: threadIdFor(state.identity.orgId, state.inbound.fromPhone) };
+    thread: threadIdFor(state.identity.orgId, state.inbound.fromPhone),
+    envioDeDocumento: envioDoContrato };
   const credito = creditoLigado() && livre && !escritaEmAberto ? pedeCredito(userText) : null;
   if (credito) {
     const deps = depsDoFluxo(state, usage);
@@ -1298,9 +1345,7 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
   const gestao = !assinatura && podeEscrever(state.identity) && livre && atual?.kind !== "gestao" ? pedeGestao(userText) : null;
   // "Não converte a proposta da X" é o contrário do pedido: a negação vem antes.
   const negada = !atual ? negaAcao(userText) : null;
-  const continuidade = podeEscrever(state.identity) && !negada && pedeContinuidade(userText);
-  // Com `document.send` na política efetiva (e a oferta da tool aberta), "me manda o contrato" é pedido do arquivo.
-  const envioDoContrato = !state.politicaIndisponivel && state.identity.kind === "user" && state.policy.includes("document.send") && featureEnabled("queries", state.identity.orgId);
+  const continuidade = podeEscrever(state.identity) && !negada && pedeContinuidade(userText, { envioDeDocumento: envioDoContrato });
   const foraDoMax = coletando || gestao || assinatura || continuidade ? null : pedeAcaoForaDoMax(userText, { envioDeDocumento: envioDoContrato });
   // "O contrato já foi enviado?" e "não exclui a proposta X": respostas do
   // sistema (eval 09/10 — o modelo confundia o contrato com o envio da
@@ -1373,7 +1418,7 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
   // Ajuste curto de uma lista ("Que sou responsável", "Todos") herda o pedido anterior.
   const textoConsulta = textoDaConsulta(userText, state.messages);
   if (livre && !emSelecao && podeEscrever(state.identity) &&
-      !pedeEnvio(userText) && pedeConsulta(textoConsulta)) {
+      !pedeEnvio(userText, { envioDeDocumento: envioDoContrato }) && pedeConsulta(textoConsulta)) {
     // Reconhecer a consulta independe da permissão: sem leitura, recusa aqui.
     // Deixar passar ao modelo oferece criação e pode converter o código citado
     // em continuidade de proposta, mesmo quando a pessoa pediu só o status.
@@ -1408,7 +1453,7 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
       citaOutraProposta(userText, atual.codigo)) ||
     (atual.kind === "gestao" && !atual.chave) ||
     (atual.kind === "assinatura" && !atual.chave);
-  if (naoComecou && podeEscrever(state.identity) && pedeEnvio(userText)) {
+  if (naoComecou && podeEscrever(state.identity) && pedeEnvio(userText, { envioDeDocumento: envioDoContrato })) {
     const passo = await retomarEnvio(
       {
         texto: userText,
@@ -1863,6 +1908,88 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     };
   }
 
+  const userText = textoDoTurno(state).trim() || "(mensagem sem texto)";
+  const history = state.messages.slice(-MAX_HISTORY);
+  // Short follow-ups inherit only read intent; authorization is still checked
+  // by the offering registry and the dispatcher on every turn.
+  const ultimaConsulta = [...history].reverse().find(m => m.role === "user" && /contrat|im[oó]ve[il]/i.test(m.content))?.content ?? "";
+  const continuacao = /^(mais|continue|pr[oó]xima(?: p[aá]gina)?)[.!?\s]*$/i.test(userText)
+    ? state.referencias?.continuacao?.tool ?? "" : "";
+  const selecao = /^\d+[.!?\s]*$/.test(userText) && state.referencias && ultimaConsulta
+    ? /contrat/i.test(ultimaConsulta) ? "contrato" : "imóvel" : "";
+  // A resposta à pergunta "qual arquivo?" ("o relatório") não tem verbo de envio: com a pergunta em aberto e a
+  // resposta apontando UM arquivo listado, o envio volta a ser oferecido (fix round 2). A âncora decide pelo texto.
+  const respostaDoEnvio = state.toolRounds === 0 && envioAberto?.resposta === "enviar" ? "manda o documento" : "";
+  // "Si" depois de uma oferta de envio (ou de "quer o PDF…?") continua o envio: sem verbo nem substantivo, só o turno
+  // anterior diz isso. Só com a capability, a identidade e a feature (a oferta ainda passa pela política).
+  const envioNoPrompt =
+    !state.politicaIndisponivel &&
+    state.identity.kind === "user" &&
+    state.policy.includes("document.send") &&
+    featureEnabled("queries", state.identity.orgId);
+  const ultimaDoMax = history[history.length - 1];
+  // A resposta numerada à pergunta "de qual negócio" ("2", "o negócio 2"), casada com os ids que a PERGUNTA mostrou
+  // (fix round 1, I3): continua o pedido que a abriu, como a confirmação curta continua o envio oferecido.
+  const escolhaDoNegocio =
+    state.toolRounds === 0 && envioNoPrompt
+      ? escolhaDoNegocioDaPergunta(userText, state.negociosDaPergunta, Date.now(), REFERENCIA_TTL_MS)
+      : null;
+  const continuaEnvio =
+    state.toolRounds === 0 &&
+    envioNoPrompt &&
+    (escolhaDoNegocio !== null ||
+      continuaOEnvio({
+        texto: userText,
+        ofertadoEm: state.envioAnterior?.em,
+        falaDoMax: ultimaDoMax?.role === "assistant" ? ultimaDoMax.content : null,
+        agora: Date.now(),
+        ttlMs: REFERENCIA_TTL_MS,
+      }))
+      ? "manda o documento"
+      : "";
+  const pedidoAnterior = escolhaDoNegocio !== null ? state.negociosDaPergunta?.pedido ?? null : state.envioAnterior?.pedido ?? null;
+  const contextoLeitura = `${continuacao} ${selecao} ${perguntaDoContrato(userText) ? "negócios" : ""} ${respostaDoEnvio} ${continuaEnvio}`;
+
+  /**
+   * O que entra no prompt deste turn — escrita E leitura pelo MESMO crivo
+   * (`ferramentasDoTurno`): política, identidade e prefiltro (G4).
+   *
+   * A `propor_criacao` passou a obedecer à política neste PR. Antes era
+   * oferecida por `podeEscrever && shouldOfferTools`, sem política, porque
+   * nenhuma org concedia `form.create`; o `POLITICA_PADRAO` do ImobPro agora
+   * concede `form.create` e `proposal.create` a todo papel. Perfil fora do ar
+   * = sem escrita neste turn (fail-closed).
+   *
+   * Nas voltas seguintes do laço nada de novo é oferecido: o modelo já tem o
+   * resultado e o que se espera dele é a resposta, não outra chamada. O que
+   * foi oferecido na volta 0 continua valendo para o despachante (trava b).
+   */
+  const oferta =
+    state.toolRounds === 0
+      ? ferramentasDoTurno({
+          policy: state.policy,
+          texto: `${userText} ${contextoLeitura}`,
+          identity: state.identity,
+          textoAnterior: pedidoEmAberto(history),
+          // O pedido em foco: na confirmação curta ("Si"), o pedido de arquivo guardado; senão, a frase do turno. Só o
+          // contrato dispensa `listar_documentos` (a lista do contexto de leitura não conta: ela traz "documento").
+          soOContrato: pedeSoOContrato(continuaEnvio !== "" ? pedidoAnterior ?? "" : userText),
+        })
+      : { entradas: [], cortadas: 0 };
+
+  if (oferta.cortadas > 0) {
+    // Corte silencioso viraria "a feature não funciona às vezes".
+    console.info(
+      `[answer] teto de tools cortou ${oferta.cortadas} em ${state.identity.orgId}`
+    );
+  }
+
+  // A tool de envio foi oferecida neste turno? Na volta 0 é a oferta calculada agora; nas seguintes, a que a volta 0 gravou.
+  const envioOfertado =
+    state.toolRounds === 0
+      ? oferta.entradas.some((e) => e.nome === "enviar_documento")
+      : state.toolsOferecidas.includes("enviar_documento");
+
   const system = buildSystemPrompt({
     orgName: state.identity.orgName,
     userName: displayName(state.identity),
@@ -1886,59 +2013,14 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     // Vazio na primeira volta; preenchido quando o `tools` já rodou.
     toolResults: state.toolResults,
     credito: creditoLigado(),
-    // A regra de envio só existe com a capability E a oferta do verbo (mesmos predicados de `ferramentasDoTurno`):
-    // desligada, o prompt é byte a byte o de antes.
-    envioDeDocumento:
-      !state.politicaIndisponivel &&
-      state.identity.kind === "user" &&
-      state.policy.includes("document.send") &&
-      featureEnabled("queries", state.identity.orgId),
+    // A regra de envio só existe com a capability (mesmos predicados de `ferramentasDoTurno`) E a oferta do verbo
+    // neste turno; desligada a capability, o prompt é byte a byte o de antes.
+    envioDeDocumento: envioNoPrompt && envioOfertado,
+    // Capability sem a tool NESTE turno: o prompt manda não prometer envio (aceite em produção, 05/12/2026: o modelo
+    // escreveu a chamada como texto e inventou condição). Sem `document.send`, nada disto existe.
+    envioSemFerramenta: envioNoPrompt && !envioOfertado,
   });
 
-  const userText = textoDoTurno(state).trim() || "(mensagem sem texto)";
-  const history = state.messages.slice(-MAX_HISTORY);
-  // Short follow-ups inherit only read intent; authorization is still checked
-  // by the offering registry and the dispatcher on every turn.
-  const ultimaConsulta = [...history].reverse().find(m => m.role === "user" && /contrat|im[oó]ve[il]/i.test(m.content))?.content ?? "";
-  const continuacao = /^(mais|continue|pr[oó]xima(?: p[aá]gina)?)[.!?\s]*$/i.test(userText)
-    ? state.referencias?.continuacao?.tool ?? "" : "";
-  const selecao = /^\d+[.!?\s]*$/.test(userText) && state.referencias && ultimaConsulta
-    ? /contrat/i.test(ultimaConsulta) ? "contrato" : "imóvel" : "";
-  // A resposta à pergunta "qual arquivo?" ("o relatório") não tem verbo de envio: com a pergunta em aberto e a
-  // resposta apontando UM arquivo listado, o envio volta a ser oferecido (fix round 2). A âncora decide pelo texto.
-  const respostaDoEnvio = state.toolRounds === 0 && envioAberto?.resposta === "enviar" ? "manda o documento" : "";
-  const contextoLeitura = `${continuacao} ${selecao} ${perguntaDoContrato(userText) ? "negócios" : ""} ${respostaDoEnvio}`;
-
-  /**
-   * O que entra no prompt deste turn — escrita E leitura pelo MESMO crivo
-   * (`ferramentasDoTurno`): política, identidade e prefiltro (G4).
-   *
-   * A `propor_criacao` passou a obedecer à política neste PR. Antes era
-   * oferecida por `podeEscrever && shouldOfferTools`, sem política, porque
-   * nenhuma org concedia `form.create`; o `POLITICA_PADRAO` do ImobPro agora
-   * concede `form.create` e `proposal.create` a todo papel. Perfil fora do ar
-   * = sem escrita neste turn (fail-closed).
-   *
-   * Nas voltas seguintes do laço nada de novo é oferecido: o modelo já tem o
-   * resultado e o que se espera dele é a resposta, não outra chamada. O que
-   * foi oferecido na volta 0 continua valendo para o despachante (trava b).
-   */
-  const oferta =
-    state.toolRounds === 0
-      ? ferramentasDoTurno({
-          policy: state.policy,
-          texto: `${userText} ${contextoLeitura}`,
-          identity: state.identity,
-          textoAnterior: pedidoEmAberto(history),
-        })
-      : { entradas: [], cortadas: 0 };
-
-  if (oferta.cortadas > 0) {
-    // Corte silencioso viraria "a feature não funciona às vezes".
-    console.info(
-      `[answer] teto de tools cortou ${oferta.cortadas} em ${state.identity.orgId}`
-    );
-  }
 
   const googleDefs = state.toolRounds === 0 ? googleToolsForTurn(googleContext(state), userText, state.googleRefs, state.referencias) : [];
   const daSegundaVolta = state.toolRounds === 0 ? [] : leiturasDaVolta(state);
@@ -1947,7 +2029,9 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
   const oferecidas =
     state.toolRounds === 0 ? [...oferta.entradas.map((e) => e.nome), ...googleDefs.map(e => e.name)] : daSegundaVolta.map((e) => e.nome);
   // Só a volta 0 grava: as seguintes herdam a oferta do turn.
-  const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null, ...(envioAberto?.resposta === "fora" ? { envioEmAberto: null } : {}) }
+  // O pedido que abriu o envio: o desta mensagem, se ela pede o arquivo; na confirmação ("Si"), o que o turno anterior guardou.
+  const pedidoDoEnvio = continuaEnvio !== "" ? pedidoAnterior : pedidoQueAbreOEnvio(userText) ? userText : null;
+  const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null, envioOfertado: oferecidas.includes("enviar_documento") ? { em: Date.now(), pedido: pedidoDoEnvio } : null, ...(envioAberto?.resposta === "fora" ? { envioEmAberto: null } : {}) }
     : clarification?.options.length ? { queryOptions: { subjectKey: stageSubject, createdAt: Date.now(),
         options: clarification.options, offset: 0, numbered: false } } : {};
   // Turno que responde à pergunta de envio em aberto: a tool de envio diz que só o anexo listado vale (fix round 3).
@@ -2380,6 +2464,12 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
    * superfície). Mesma classe do `descartarSeVazou`, uma camada acima: lá o
    * campo, aqui o verbo.
    */
+  // A escolha numerada da pergunta "de qual negócio" (id guardado no checkpoint): o envio sai para ELA e o pedido
+  // que abriu a pergunta ancora o tipo (a resposta "2" não tem verbo nem substantivo).
+  const escolhaDoNegocio = escolhaDoNegocioDaPergunta(textoDoTurno(state), state.negociosDaPergunta, Date.now(), REFERENCIA_TTL_MS);
+  const textoDoEnvio = escolhaDoNegocio && state.negociosDaPergunta
+    ? state.negociosDaPergunta.pedido
+    : textoDoPedidoDeEnvio({ texto: textoDoTurno(state), anterior: state.envioAnterior, agora: Date.now(), ttlMs: REFERENCIA_TTL_MS });
   const dispatch = (calls: typeof chamadas) => despacharLeituras({
     chamadas: calls,
     oferecidas: oferecidasDaVolta(state),
@@ -2388,9 +2478,11 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     fromPhone: state.inbound.fromPhone,
     referencias: state.referencias,
     turno: state.inbound.messageId,
-    texto: textoDoTurno(state),
+    // "Si" depois de um pedido de arquivo: o pedido que abriu o envio vale junto com a confirmação (só para envio).
+    texto: chamadas.some((c) => c.name === "enviar_documento") ? textoDoEnvio : textoDoTurno(state),
     inboundEmMs: state.inbound.timestampMs,
     arquivosDoPedido: state.envioEmAberto?.refs ?? null,
+    negocioEscolhido: escolhaDoNegocio?.id ?? null,
   });
   let prepared = chamadas;
   const preflightLog: ToolLogEntry[] = [];
@@ -2444,11 +2536,13 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
   }
 
   const envioEmAberto = envioEmAbertoDaVolta(state, trilha, resultados);
+  const negociosDaPergunta = negociosDaPerguntaDaVolta(trilha, resultados, textoDoEnvio);
   return {
     pendingToolCalls: [],
     googleRefs: referencias !== state.referencias ? null : state.googleRefs,
     toolRounds: state.toolRounds + 1,
     ...(envioEmAberto !== undefined ? { envioEmAberto } : {}),
+    ...(negociosDaPergunta !== undefined ? { negociosDaPergunta } : {}),
     // Só quando mudou: uma volta sem lista não pode apagar a numeração que a
     // pessoa acabou de ler.
     ...(referencias !== state.referencias ? { referencias } : {}),
@@ -2459,7 +2553,19 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     // Mesma regra: nunca espalha lista vazia (o reducer a lê como reset).
     ...(anexos.length > 0 ? { anexos } : {}),
     ...(textosDeEnvio.length > 0 ? { textosDeEnvio } : {}),
+    // Envio concluído: a oferta acabou; um "ok" depois não pode convidar o modelo a mandar de novo.
+    ...(trilha.some((t) => t.name === "enviar_documento" && t.outcome === "ok") ? { envioOfertado: null } : {}),
   };
+}
+
+/**
+ * Os candidatos que a pergunta "de qual negócio" desta volta mostrou, guardados para a resposta numerada (fix round 1
+ * do fix 2, I3). Envio despachado sem pergunta de negócio apaga (a escolha foi consumida). `undefined`: a volta não mexe.
+ */
+function negociosDaPerguntaDaVolta(trilha: readonly ToolLogEntry[], resultados: readonly ResultadoDeTool[], pedido: string): NegociosDaPergunta | null | undefined {
+  const pergunta = resultados.find((r) => r.motivo === "documento_pergunta" && r.pergunta === "qual_negocio" && (r.candidatosDeNegocio?.length ?? 0) > 0);
+  if (pergunta?.candidatosDeNegocio) return { itens: pergunta.candidatosDeNegocio, pedido, criadoEm: Date.now() };
+  return trilha.some((t) => t.name === "enviar_documento") ? null : undefined;
 }
 
 /**
@@ -2795,7 +2901,20 @@ function cronometrar(
   return async (state) => {
     const iniciadoEm = Date.now();
     runEvent("agent.started", no);
-    const update = blindarEnvioDeDocumento(state, blindarCredito(state, await fn(state)));
+    const bruto = blindarEnvioDeDocumento(state, blindarCredito(state, await fn(state)));
+    // A oferta de envio vale só para o turno SEGUINTE ao que a fez: o gate (toda mensagem passa por ele, mesmo a que
+    // um fluxo determinístico responde sem `answer`) a passa para `envioAnterior` e a zera. Quem oferecer de novo a regrava.
+    // A pergunta numerada de "qual negócio" só sobrevive à mensagem que ESCOLHE um dos números que ela mostrou.
+    const update = no === "gate"
+      ? {
+          ...bruto,
+          envioAnterior: state.envioOfertado,
+          envioOfertado: null,
+          ...(state.negociosDaPergunta && !escolhaDoNegocioDaPergunta(textoDoTurno(state), state.negociosDaPergunta, Date.now(), REFERENCIA_TTL_MS)
+            ? { negociosDaPergunta: null }
+            : {}),
+        }
+      : bruto;
     const specialized = (update.fluxo as {kind?:string}|null|undefined)?.kind ?? (no === "conduzir" ? state.fluxo?.kind : undefined);
     if (specialized) { runEvent("specialist.completed", specialized, { implementation: "deterministic-flow", model: null }); }
     runEvent("agent.completed", no, { durationMs: Date.now() - iniciadoEm });
@@ -3008,6 +3127,8 @@ export const RESET_DO_TURN = {
     // A oferta é do turn: herdada, deixaria o despachante aceitar chamada de
     // uma tool que este turn nem mostrou ao modelo.
     toolsOferecidas: [],
+    // Lido do turno anterior pelo `gate`, no começo de cada turno.
+    envioAnterior: null,
     timings: [],
     politicaIndisponivel: false,
     // M1 (PII) — mapa de tokenização é DO TURN. Ver o comentário no Annotation.

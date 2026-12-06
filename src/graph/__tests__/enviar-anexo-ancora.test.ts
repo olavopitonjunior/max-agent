@@ -118,6 +118,16 @@ function roteiro(args: (i: number) => Record<string, unknown>, textoDaVolta1 = "
     .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
 }
 
+/**
+ * Pedido SÓ do contrato: `listar_documentos` não é oferecido (fix 2 do aceite, F3), então o modelo não tem lista de onde
+ * copiar código. Ele chama `enviar_documento` direto, tipo anexo, com um código que não existe no mapa.
+ */
+function roteiroSemLista(args: Record<string, unknown>) {
+  llm
+    .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args }], usage: uso } as never)
+    .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
+}
+
 describe("grafo: o modelo copia o código ERRADO e o motor manda o arquivo que o texto aponta", () => {
   it("(a) 'manda a matrícula do item 1' com o código do Relatório -> o CM recebe a matrícula", async () => {
     roteiro((i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "Relatorio_certidoes_cmwnvs.pdf") }));
@@ -135,8 +145,9 @@ describe("grafo: o modelo copia o código ERRADO e o motor manda o arquivo que o
   });
 
   it("(e) 'manda o contrato' com tipo anexo + código do TESTE-cndt-sem-cpf -> o CM recebe o CONTRATO do negócio", async () => {
-    roteiro((i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "TESTE-cndt-sem-cpf.pdf") }));
+    roteiroSemLista({ numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" });
     const r = await run("manda o contrato do item 1");
+    expect(nomesDasTools(0)).not.toContain("listar_documentos");
     expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "contrato" }]);
     expect(r.reply).not.toMatch(/cndt/);
   });
@@ -471,7 +482,7 @@ describe("Fix round 2 — IMPORTANT 2: o negócio citado pelo nome vence o numer
   });
 
   it("anexo -> contrato: 'manda o contrato do Bruno' com tipo anexo e código de arquivo da Paula -> contrato do Bruno", async () => {
-    roteiro((i) => ({ numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(i, "TESTE-cndt-sem-cpf.pdf") }));
+    roteiroSemLista({ numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" });
     await run("manda o contrato do Bruno");
     expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-2", tipo: "contrato" }]);
   });
@@ -1331,7 +1342,9 @@ describe("Round 7 fix 2 (grafo) — 'nao_oferecida' fica abaixo de todo resultad
     llm
       .mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" } }], usage: uso } as never)
       .mockResolvedValue({ text: "Pronto, matrícula enviada ✅", toolCalls: [], usage: uso } as never);
-    const r = await run5("preciso da matrícula");
+    // Era "preciso da matrícula"; desde o aceite de 05/12/2026 o verbo de PEDIDO oferece o envio (R2a), e aqui a
+    // chamada tem de ser a de uma tool NÃO oferecida: uma pergunta de consulta ("já chegou?") não oferece.
+    const r = await run5("a matrícula já chegou?");
     expect(desfechos(r)).toEqual(["nao_oferecida"]);
     expect(enviosAoCM()).toEqual([]);
     expect(r.reply).toBe(ENVIO_NAO_FEITO);

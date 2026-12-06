@@ -80,7 +80,7 @@ export function temInstrucaoInterna(texto: string): boolean {
   return MARCAS_DE_INSTRUCAO_INTERNA.some((m) => n.includes(m));
 }
 
-type Opcao = { nome: string; negocio?: string };
+type Opcao = { nome: string; negocio?: string; n?: number };
 
 /** Linhas distintas mostradas na pergunta; o resto vira "e mais N arquivos". */
 export const LINHAS_DA_PERGUNTA = 8;
@@ -110,6 +110,19 @@ export function linhasDeOpcoes(opcoes: readonly Opcao[]): string {
   return mostradas.join("\n");
 }
 
+/**
+ * "De qual negócio?": cada negócio numerado com o NÚMERO do mapa (a pessoa responde repetindo o pedido com ele) e uma
+ * linha por negócio, mesmo com títulos iguais: dois "Paula Reis" só se distinguem pelo número (fix 2 do aceite, F2).
+ */
+function linhasDeNegocios(opcoes: readonly Opcao[]): string {
+  const linhas = opcoes.slice(0, LINHAS_DA_PERGUNTA).map((o, i) => `${o.n ?? i + 1}. ${o.nome.replace(/\s+/g, " ").trim().slice(0, 80)}`);
+  const restantes = opcoes.length - linhas.length;
+  if (restantes > 0) linhas.push(`e mais ${restantes} ${restantes === 1 ? "negócio" : "negócios"}`);
+  return linhas.length === 0
+    ? "De qual negócio é o documento? Me diga o nome do cliente ou o número do negócio."
+    : `De qual negócio é o documento?\n${linhas.join("\n")}\nResponda com o número do negócio (ex.: "o negócio ${opcoes[0]?.n ?? 1}") e o que você quer receber.`;
+}
+
 /** A pergunta que a PESSOA lê, de modelo fixo: a pergunta + as opções listadas. Nunca texto do modelo. */
 export function perguntaDoEnvioParaAPessoa(pergunta: PerguntaDoEnvio, opcoes: readonly Opcao[]): string {
   const lista = linhasDeOpcoes(opcoes);
@@ -132,7 +145,7 @@ export function perguntaDoEnvioParaAPessoa(pergunta: PerguntaDoEnvio, opcoes: re
     case "contrato_ou_anexo":
       return "Você citou o contrato e outro documento. Qual deles você quer receber agora?";
     case "qual_negocio":
-      return com("De qual negócio é o documento?", "De qual negócio é o documento?");
+      return linhasDeNegocios(opcoes);
   }
 }
 
