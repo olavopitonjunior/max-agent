@@ -411,9 +411,11 @@ describe("negativos que não podem regredir (com document.send)", () => {
   it("'o contrato do negócio X já foi assinado?' é consulta: nada é enviado e o envio nem é oferecido", async () => {
     politica(...COM_TUDO);
     llm.mockResolvedValue({ text: "Ainda não.", toolCalls: [], usage: uso } as never);
-    await turno(buildGraph().compile({ checkpointer: new MemorySaver() }), "o contrato do negócio Carlos QA Almeida já foi assinado?", "n1");
+    const rr = await turno(buildGraph().compile({ checkpointer: new MemorySaver() }), "o contrato do negócio Carlos QA Almeida já foi assinado?", "n1");
     expect(enviosAoCM()).toHaveLength(0);
-    if (llm.mock.calls.length > 0) expect(nomesDaChamada(0)).not.toContain("enviar_documento");
+    // Quem responde é o fluxo determinístico de escopo ("andamento do contrato"), não o modelo nem o envio.
+    expect(logDe(rr).some((l) => l.name === "fluxo" && l.args?.kind === "escopo")).toBe(true);
+    expect(logDe(rr).some((l) => l.name === "enviar_documento")).toBe(false);
   });
 
   it("'ok' depois de um envio concluído não oferece nem envia nada", async () => {
@@ -444,8 +446,12 @@ describe("sem document.send: o comportamento é o de antes", () => {
   it.each([P1, P2, P3, F1])("%s: nenhuma oferta de envio, nenhum envio", async (frase) => {
     politica(...SEM_ENVIO);
     llm.mockResolvedValue({ text: "ok", toolCalls: [], usage: uso } as never);
-    await turno(buildGraph().compile({ checkpointer: new MemorySaver() }), frase, `i-${frase.length}`);
+    const rr = await turno(buildGraph().compile({ checkpointer: new MemorySaver() }), frase, `i-${frase.length}`);
+    // Ou um fluxo determinístico respondeu (envio/continuidade "sem política"), ou o modelo foi chamado: nunca nada.
+    const respondeuUmFluxo = logDe(rr).some((l) => l.name === "fluxo");
+    expect(respondeuUmFluxo || llm.mock.calls.length > 0).toBe(true);
     if (llm.mock.calls.length > 0) expect(nomesDaChamada(0)).not.toContain("enviar_documento");
+    expect(logDe(rr).some((l) => l.name === "enviar_documento")).toBe(false);
     expect(enviosAoCM()).toHaveLength(0);
   });
 });

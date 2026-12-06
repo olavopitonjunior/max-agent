@@ -24,7 +24,7 @@ import {
   type PendingAction,
 } from "./tools";
 import { ITENS_POR_LISTA, REFERENCIA_TTL_MS, resolverReferencia, numerarLista, acrescentarReferencias, documentosEnviaveis, resolverDocumento, arquivosEnviaveis, rotulosDeNegocio, negociosDoMapa, type MapaDeReferencias } from "./referencias";
-import { decidirEnvio, decidirRespostaAoEnvio, negocioNomeadoNoTexto, negociosNomeadosNoTexto, numeroDoNegocioNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
+import { decidirEnvio, decidirRespostaAoEnvio, negocioNomeadoNoTexto, negociosNomeadosNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
 import type { StageClarification } from "./query-options";
 import { projetarParaOModelo } from "./preferencias";
 import { projetarNotificacao } from "./notificacao-projecao";
@@ -167,6 +167,11 @@ export interface ResultadoDeTool {
    * Em `documento_pergunta`, os arquivos a citar na pergunta (o bloco do prompt mostra só nome e negócio).
    */
   documentos?: { nome: string; ref: string; negocio: string; n?: number }[];
+  /**
+   * Só na pergunta `qual_negocio`: o número que a pessoa LEU e o id de cada candidato. O grafo os guarda no checkpoint
+   * (`negociosDaPergunta`) para a resposta "2" valer contra eles, e nunca vai ao prompt.
+   */
+  candidatosDeNegocio?: { n: number; id: string }[];
   /** `documento_pergunta`: o que a âncora do envio decidiu perguntar (`ancora-do-envio.ts`). */
   pergunta?: PerguntaDoEnvio;
   /** Vários negócios têm o nome citado: `items` são os candidatos numerados; a resposta é uma pergunta. */
@@ -208,6 +213,12 @@ export async function despacharLeituras(params: {
    * entre eles, e só eles concorrem na âncora. Vazio ou ausente: concorrem todos os arquivos do mapa.
    */
   arquivosDoPedido?: readonly string[] | null;
+  /**
+   * O negócio que a pessoa ESCOLHEU respondendo à pergunta numerada "de qual negócio" (id guardado no checkpoint, já
+   * conferido contra os candidatos que a própria pergunta mostrou). Vale mais que o `numero` do modelo e que o nome no
+   * texto. Ausente: nada muda.
+   */
+  negocioEscolhido?: string | null;
 }): Promise<{
   resultados: ResultadoDeTool[];
   trilha: ToolLogEntry[];
@@ -257,14 +268,12 @@ export async function despacharLeituras(params: {
    * cita mais de um (pergunta).
    */
   const negocioDoTextoPeloNome = (agora: number): string | "varios" | null => {
+    // A resposta à pergunta numerada, já casada com os ids que a PERGUNTA mostrou (fix round 1, I3). Nenhum número
+    // escrito no texto é lido contra o mapa deste turno: o nano pode tê-lo remontado em outra ordem.
+    if (params.negocioEscolhido) return params.negocioEscolhido;
     const r = negocioNomeadoNoTexto(params.texto, negociosDoMapa(referencias, agora));
     if (r.tipo === "um") return r.id;
-    if (r.tipo === "varios") return "varios";
-    // Sem nome no texto, "o negócio 2" escrito pela PESSOA (a resposta à pergunta "de qual negócio") vale mais que o
-    // `numero` do modelo: é o número que a própria pergunta mostrou (fix 2 do aceite, F2).
-    const n = numeroDoNegocioNoTexto(params.texto);
-    const doNumero = n === null ? null : resolverReferencia(referencias, n, { agora, tipo: "negocio" });
-    return doNumero?.ok ? doNumero.item.id : null;
+    return r.tipo === "varios" ? "varios" : null;
   };
   const avisarTroca = (de: string | null, para: string) => {
     if (de !== para) console.warn("[despachante] enviar_documento ancora_corrigiu_negocio", JSON.stringify({ modeloResolveu: de !== null }));
@@ -509,6 +518,9 @@ export async function despacharLeituras(params: {
         resultados.push({
           tool: chamada.name, items: null, truncated: false, motivo: "documento_pergunta", pergunta: pergunta.pergunta,
           documentos: pergunta.candidatos.map(({ nome, ref, negocio, n }) => ({ nome, ref, negocio, ...(n === undefined ? {} : { n }) })),
+          ...(pergunta.pergunta === "qual_negocio"
+            ? { candidatosDeNegocio: pergunta.candidatos.flatMap((c) => (c.n === undefined ? [] : [{ n: c.n, id: c.pai }])) }
+            : {}),
         });
         trilha.push({ name: chamada.name, args: chamada.args, outcome: "documento_pergunta" });
         continue;

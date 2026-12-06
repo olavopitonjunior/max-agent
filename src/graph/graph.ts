@@ -18,7 +18,7 @@ import { payloadDoNumero } from "@/lib/aviso/numero";
 import { iniciarAtividade, textoDeOcupado, textoAtividadeNaoLiberada, type OperacaoDeAtividade } from "./atividades";
 import { iniciarPreferencias, preferenciasPermitidas, TEXTO_PREFS_NAO_LIBERADO } from "./preferencias";
 import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
-import { pedeSoOContrato, respostaAoEnvioEmAberto } from "./ancora-do-envio";
+import { escolhaDoNegocioDaPergunta, pedeSoOContrato, respostaAoEnvioEmAberto, type NegociosDaPergunta } from "./ancora-do-envio";
 import { ENVIO_FALHOU, linhasDeOpcoes, reservaSemTextoDoModelo, respostaDoEnvioDoTurno } from "./resposta-do-envio";
 
 /** A oferta de envio de um turno (ver `MaxState.envioOfertado`). */
@@ -755,6 +755,18 @@ export const MaxState = Annotation.Root({
    * quebra e nada é oferecido.
    */
   envioOfertado: Annotation<EnvioOfertado | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
+  }),
+
+  /**
+   * Os negócios que a pergunta "de qual negócio é o documento?" MOSTROU (número + id) e o pedido que a abriu (fix round 1
+   * do fix 2 do aceite, I3). Atravessa UM turno de propósito (fora do `RESET_DO_TURN`): o `gate` o apaga em toda
+   * mensagem que não seja a escolha de um dos números mostrados ("2", "o negócio 2"), e o `tools` o apaga quando o envio
+   * é despachado. A resposta vale contra ESTES ids, nunca contra a lista que o modelo remontar no turno da resposta.
+   * Default `null` e validade de `REFERENCIA_TTL_MS`, como a oferta de envio: checkpoint antigo não quebra.
+   */
+  negociosDaPergunta: Annotation<NegociosDaPergunta | null>({
     reducer: (_prev, next) => next,
     default: () => null,
   }),
@@ -2225,18 +2237,26 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     state.policy.includes("document.send") &&
     featureEnabled("queries", state.identity.orgId);
   const ultimaDoMax = history[history.length - 1];
+  // A resposta numerada à pergunta "de qual negócio" ("2", "o negócio 2"), casada com os ids que a PERGUNTA mostrou
+  // (fix round 1, I3): continua o pedido que a abriu, como a confirmação curta continua o envio oferecido.
+  const escolhaDoNegocio =
+    state.toolRounds === 0 && envioNoPrompt
+      ? escolhaDoNegocioDaPergunta(userText, state.negociosDaPergunta, Date.now(), REFERENCIA_TTL_MS)
+      : null;
   const continuaEnvio =
     state.toolRounds === 0 &&
     envioNoPrompt &&
-    continuaOEnvio({
-      texto: userText,
-      ofertadoEm: state.envioAnterior?.em,
-      falaDoMax: ultimaDoMax?.role === "assistant" ? ultimaDoMax.content : null,
-      agora: Date.now(),
-      ttlMs: REFERENCIA_TTL_MS,
-    })
+    (escolhaDoNegocio !== null ||
+      continuaOEnvio({
+        texto: userText,
+        ofertadoEm: state.envioAnterior?.em,
+        falaDoMax: ultimaDoMax?.role === "assistant" ? ultimaDoMax.content : null,
+        agora: Date.now(),
+        ttlMs: REFERENCIA_TTL_MS,
+      }))
       ? "manda o documento"
       : "";
+  const pedidoAnterior = escolhaDoNegocio !== null ? state.negociosDaPergunta?.pedido ?? null : state.envioAnterior?.pedido ?? null;
   const contextoLeitura = `${continuacao} ${selecao} ${perguntaDoContrato(userText) ? "negócios" : ""} ${respostaDoEnvio} ${continuaEnvio}`;
 
   /**
@@ -2262,7 +2282,7 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
           textoAnterior: pedidoEmAberto(history),
           // O pedido em foco: na confirmação curta ("Si"), o pedido de arquivo guardado; senão, a frase do turno. Só o
           // contrato dispensa `listar_documentos` (a lista do contexto de leitura não conta: ela traz "documento").
-          soOContrato: pedeSoOContrato(continuaEnvio !== "" ? state.envioAnterior?.pedido ?? "" : userText),
+          soOContrato: pedeSoOContrato(continuaEnvio !== "" ? pedidoAnterior ?? "" : userText),
           ...(await fluxoV2DoServidor(state)),
         })
       : { entradas: [], cortadas: 0 };
@@ -2320,7 +2340,7 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     state.toolRounds === 0 ? [...oferta.entradas.map((e) => e.nome), ...googleDefs.map(e => e.name)] : daSegundaVolta.map((e) => e.nome);
   // Só a volta 0 grava: as seguintes herdam a oferta do turn.
   // O pedido que abriu o envio: o desta mensagem, se ela pede o arquivo; na confirmação ("Si"), o que o turno anterior guardou.
-  const pedidoDoEnvio = continuaEnvio !== "" ? state.envioAnterior?.pedido ?? null : pedidoQueAbreOEnvio(userText) ? userText : null;
+  const pedidoDoEnvio = continuaEnvio !== "" ? pedidoAnterior : pedidoQueAbreOEnvio(userText) ? userText : null;
   const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null, envioOfertado: oferecidas.includes("enviar_documento") ? { em: Date.now(), pedido: pedidoDoEnvio } : null, ...(envioAberto?.resposta === "fora" ? { envioEmAberto: null } : {}) }
     : clarification?.options.length ? { queryOptions: { subjectKey: stageSubject, createdAt: Date.now(),
         options: clarification.options, offset: 0, numbered: false } } : {};
@@ -2762,6 +2782,12 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
    * superfície). Mesma classe do `descartarSeVazou`, uma camada acima: lá o
    * campo, aqui o verbo.
    */
+  // A escolha numerada da pergunta "de qual negócio" (id guardado no checkpoint): o envio sai para ELA e o pedido
+  // que abriu a pergunta ancora o tipo (a resposta "2" não tem verbo nem substantivo).
+  const escolhaDoNegocio = escolhaDoNegocioDaPergunta(textoDoTurno(state), state.negociosDaPergunta, Date.now(), REFERENCIA_TTL_MS);
+  const textoDoEnvio = escolhaDoNegocio && state.negociosDaPergunta
+    ? state.negociosDaPergunta.pedido
+    : textoDoPedidoDeEnvio({ texto: textoDoTurno(state), anterior: state.envioAnterior, agora: Date.now(), ttlMs: REFERENCIA_TTL_MS });
   const dispatch = (calls: typeof chamadas) => despacharLeituras({
     chamadas: calls,
     oferecidas: oferecidasDaVolta(state),
@@ -2771,11 +2797,10 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     referencias: state.referencias,
     turno: state.inbound.messageId,
     // "Si" depois de um pedido de arquivo: o pedido que abriu o envio vale junto com a confirmação (só para envio).
-    texto: chamadas.some((c) => c.name === "enviar_documento")
-      ? textoDoPedidoDeEnvio({ texto: textoDoTurno(state), anterior: state.envioAnterior, agora: Date.now(), ttlMs: REFERENCIA_TTL_MS })
-      : textoDoTurno(state),
+    texto: chamadas.some((c) => c.name === "enviar_documento") ? textoDoEnvio : textoDoTurno(state),
     inboundEmMs: state.inbound.timestampMs,
     arquivosDoPedido: state.envioEmAberto?.refs ?? null,
+    negocioEscolhido: escolhaDoNegocio?.id ?? null,
   });
   let prepared = chamadas;
   const preflightLog: ToolLogEntry[] = [];
@@ -2829,11 +2854,13 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
   }
 
   const envioEmAberto = envioEmAbertoDaVolta(state, trilha, resultados);
+  const negociosDaPergunta = negociosDaPerguntaDaVolta(trilha, resultados, textoDoEnvio);
   return {
     pendingToolCalls: [],
     googleRefs: referencias !== state.referencias ? null : state.googleRefs,
     toolRounds: state.toolRounds + 1,
     ...(envioEmAberto !== undefined ? { envioEmAberto } : {}),
+    ...(negociosDaPergunta !== undefined ? { negociosDaPergunta } : {}),
     // Só quando mudou: uma volta sem lista não pode apagar a numeração que a
     // pessoa acabou de ler.
     ...(referencias !== state.referencias ? { referencias } : {}),
@@ -2847,6 +2874,16 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     // Envio concluído: a oferta acabou; um "ok" depois não pode convidar o modelo a mandar de novo.
     ...(trilha.some((t) => t.name === "enviar_documento" && t.outcome === "ok") ? { envioOfertado: null } : {}),
   };
+}
+
+/**
+ * Os candidatos que a pergunta "de qual negócio" desta volta mostrou, guardados para a resposta numerada (fix round 1
+ * do fix 2, I3). Envio despachado sem pergunta de negócio apaga (a escolha foi consumida). `undefined`: a volta não mexe.
+ */
+function negociosDaPerguntaDaVolta(trilha: readonly ToolLogEntry[], resultados: readonly ResultadoDeTool[], pedido: string): NegociosDaPergunta | null | undefined {
+  const pergunta = resultados.find((r) => r.motivo === "documento_pergunta" && r.pergunta === "qual_negocio" && (r.candidatosDeNegocio?.length ?? 0) > 0);
+  if (pergunta?.candidatosDeNegocio) return { itens: pergunta.candidatosDeNegocio, pedido, criadoEm: Date.now() };
+  return trilha.some((t) => t.name === "enviar_documento") ? null : undefined;
 }
 
 /**
@@ -3216,7 +3253,17 @@ function cronometrar(
     const bruto = blindarEnvioDeDocumento(state, blindarFalaV2(state, blindarFormularioV2(state, blindarCredito(state, await fn(state)))));
     // A oferta de envio vale só para o turno SEGUINTE ao que a fez: o gate (toda mensagem passa por ele, mesmo a que
     // um fluxo determinístico responde sem `answer`) a passa para `envioAnterior` e a zera. Quem oferecer de novo a regrava.
-    const update = no === "gate" ? { ...bruto, envioAnterior: state.envioOfertado, envioOfertado: null } : bruto;
+    // A pergunta numerada de "qual negócio" só sobrevive à mensagem que ESCOLHE um dos números que ela mostrou.
+    const update = no === "gate"
+      ? {
+          ...bruto,
+          envioAnterior: state.envioOfertado,
+          envioOfertado: null,
+          ...(state.negociosDaPergunta && !escolhaDoNegocioDaPergunta(textoDoTurno(state), state.negociosDaPergunta, Date.now(), REFERENCIA_TTL_MS)
+            ? { negociosDaPergunta: null }
+            : {}),
+        }
+      : bruto;
     const specialized = (update.fluxo as {kind?:string}|null|undefined)?.kind ?? (no === "conduzir" ? state.fluxo?.kind : undefined);
     if (specialized) { runEvent("specialist.completed", specialized, { implementation: "deterministic-flow", model: null }); }
     runEvent("agent.completed", no, { durationMs: Date.now() - iniciadoEm });
