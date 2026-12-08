@@ -695,6 +695,20 @@ describe("autorização do iList (2026-12-08)", () => {
     expect(KINDS_COM_ACEITE).not.toContain(KIND);
     expect(d.umPorJanela).toBeUndefined();
   });
+
+  it("a recusa por quebra de linha é SÓ deste template: os antigos seguem saindo", () => {
+    const comQuebra = { ...linha, params: { proposta: "PROP\n1", quem: "o\r\nproprietário" } };
+    for (const def of [CATALOGO.proposal_completed, CATALOGO.proposal_refused]) {
+      expect(templateUsavel(def, comQuebra), def.name).toBe(true);
+      expect(parametroObrigatorioFaltando(def, comQuebra), def.name).toBeNull();
+    }
+    expect(parametrosDoCorpo(CATALOGO.proposal_refused, comQuebra)).toContain("PROP 1");
+    expect(
+      todosOsTemplates()
+        .filter((d) => d.paramsSemQuebra)
+        .map((d) => [d.name, d.paramsSemQuebra]),
+    ).toEqual([["max_ilist_autorizacao", ["aviso"]]]);
+  });
 });
 
 describe("renderMessage: link no texto livre", () => {

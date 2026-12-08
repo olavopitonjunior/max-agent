@@ -165,9 +165,8 @@ export interface TemplateDef {
    */
   cabecalho?: { tipo: "imagem" };
   /**
-   * Params (chaves de `linha.params`) que precisam estar presentes, NÃO
-   * vazios e sem quebra de linha para este template poder ser usado (ver
-   * `templateUsavel`).
+   * Params (chaves de `linha.params`) que precisam estar presentes e NÃO
+   * vazios para este template poder ser usado (ver `templateUsavel`).
    * Ausente/`[]` = comportamento antigo: falta vira o `FALLBACK` abaixo.
    * Existe porque o mesmo `{ param: X }` genérico serve a dois mundos — o
    * `negocio`/`quem` antigos, que sempre tiveram fallback, e o `proposta`/
@@ -175,6 +174,12 @@ export interface TemplateDef {
    * proposta em andamento foi assinada" seria pior que não enviar.
    */
   paramsObrigatorios?: string[];
+  /**
+   * Params que, vindo com quebra de linha, descartam este template em vez de
+   * serem achatados numa linha só. Opt-in por template: sem o campo, a quebra
+   * vira espaço (`parametro`).
+   */
+  paramsSemQuebra?: string[];
   /**
    * Aviso neutro de "um por janela" (atividades pendentes, 14/10/2026): fora
    * da janela de 24h, o outbox manda este template só para a PRIMEIRA linha
@@ -601,14 +606,17 @@ CATALOGO.deal_form_reminder = CATALOGO.form_reminder;
  * da linha (`/r/<id>`). No contractmaker, o WhatsApp fica atrás da flag
  * `vendas.ilist_autorizacao_whatsapp`, OFF até a Meta aprovar o template.
  */
-CATALOGO.ilist_autorizacao_pendente = t(
-  "max_ilist_autorizacao",
-  "Olá, {{1}}! A {{2}} precisa da sua autorização para atualizar o anúncio do negócio {{3}} no iList: {{4}}. Toque no botão abaixo para abrir e decidir.",
-  [NOME, ORG, NEGOCIO, { param: "aviso" }],
-  ["Ana", "RE/MAX Trio", "Venda Apto 302", "trocar o preço para R$ 850 mil"],
-  ABRIR_NEGOCIO,
-  ["aviso"]
-);
+CATALOGO.ilist_autorizacao_pendente = {
+  ...t(
+    "max_ilist_autorizacao",
+    "Olá, {{1}}! A {{2}} precisa da sua autorização para atualizar o anúncio do negócio {{3}} no iList: {{4}}. Toque no botão abaixo para abrir e decidir.",
+    [NOME, ORG, NEGOCIO, { param: "aviso" }],
+    ["Ana", "RE/MAX Trio", "Venda Apto 302", "trocar o preço para R$ 850 mil"],
+    ABRIR_NEGOCIO,
+    ["aviso"]
+  ),
+  paramsSemQuebra: ["aviso"],
+};
 
 /**
  * Kinds cujo texto (`outbox.body`) só é entregue depois do OK — quando saem
@@ -1024,9 +1032,9 @@ function parametro(valor: string | null | undefined, fallback: string): string {
 }
 
 /**
- * Falso quando `def.paramsObrigatorios` tem alguma chave ausente, vazia ou com
- * quebra de linha em `linha.params` — este candidato NÃO pode ser usado para esta linha, nunca
- * com o `FALLBACK` (ver o comentário do campo em `TemplateDef`). Quem decide
+ * Falso quando `def.paramsObrigatorios` tem alguma chave ausente ou vazia em
+ * `linha.params` (ou `def.paramsSemQuebra` alguma com quebra de linha) — este
+ * candidato NÃO pode ser usado para esta linha, nunca com o `FALLBACK` (ver o comentário do campo em `TemplateDef`). Quem decide
  * o template a usar (`outbox.ts`) filtra os candidatos por isto ANTES de
  * checar aprovação da Meta — um template sem o parâmetro obrigatório não
  * entra na disputa por "o aprovado", mesmo que esteja `APPROVED`.
@@ -1071,13 +1079,15 @@ function avisoPermiteTemplate(def: TemplateDef, linha: LinhaParaTemplate): boole
   return true;
 }
 
-/** O primeiro parâmetro obrigatório que falta (ou veio com quebra de linha) nesta linha, ou `null`. */
+/**
+ * O primeiro parâmetro que impede este template nesta linha (obrigatório que
+ * falta, ou de `paramsSemQuebra` com quebra de linha), ou `null`.
+ */
 export function parametroObrigatorioFaltando(def: TemplateDef, linha: LinhaParaTemplate): string | null {
   return (
-    def.paramsObrigatorios?.find((chave) => {
-      const valor = linha.params?.[chave];
-      return !valor?.trim() || /[\r\n]/.test(valor);
-    }) ?? null
+    def.paramsObrigatorios?.find((chave) => !linha.params?.[chave]?.trim()) ??
+    def.paramsSemQuebra?.find((chave) => /[\r\n]/.test(linha.params?.[chave] ?? "")) ??
+    null
   );
 }
 
