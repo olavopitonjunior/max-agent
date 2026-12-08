@@ -24,6 +24,9 @@
  * de atividade (`activity_completed` etc.) continua FORA, pela decisão de 14/10.
  * Desde 02/11/2026, o resumo do horário marcado (`horario_marcado`): uma
  * contagem dos avisos desde o último horário, com a lista em /avisos.
+ * Desde 08/12/2026 (aprovado pelo Olavo), a autorização do iList
+ * (`ilist_autorizacao_pendente`): o pedido para a pessoa decidir uma
+ * atualização do anúncio do negócio.
  * Nenhum texto cita o nome do sistema. Tudo o mais é FORA DA RÉGUA: sai como texto livre dentro da
  * janela de 24h e, fora dela, não sai pelo WhatsApp (`templateDoKind` devolve
  * `null` e o outbox desiste). Não existe mais template genérico — ele fazia
@@ -162,8 +165,9 @@ export interface TemplateDef {
    */
   cabecalho?: { tipo: "imagem" };
   /**
-   * Params (chaves de `linha.params`) que precisam estar presentes e NÃO
-   * vazios para este template poder ser usado (ver `templateUsavel`).
+   * Params (chaves de `linha.params`) que precisam estar presentes, NÃO
+   * vazios e sem quebra de linha para este template poder ser usado (ver
+   * `templateUsavel`).
    * Ausente/`[]` = comportamento antigo: falta vira o `FALLBACK` abaixo.
    * Existe porque o mesmo `{ param: X }` genérico serve a dois mundos — o
    * `negocio`/`quem` antigos, que sempre tiveram fallback, e o `proposta`/
@@ -590,6 +594,23 @@ CATALOGO.proposal_awaiting_decision = CATALOGO.proposal_signed_proponente;
 CATALOGO.deal_form_reminder = CATALOGO.form_reminder;
 
 /**
+ * Autorização do iList (08/12/2026, texto aprovado pelo Olavo; contractmaker
+ * R3-4): fora da janela, o pedido de autorização para atualizar o anúncio.
+ * `aviso` (o que vai mudar) é OBRIGATÓRIO: o fallback viraria "no iList:
+ * atualização", pedindo uma decisão sem dizer qual. O botão abre o `linkUrl`
+ * da linha (`/r/<id>`). No contractmaker, o WhatsApp fica atrás da flag
+ * `vendas.ilist_autorizacao_whatsapp`, OFF até a Meta aprovar o template.
+ */
+CATALOGO.ilist_autorizacao_pendente = t(
+  "max_ilist_autorizacao",
+  "Olá, {{1}}! A {{2}} precisa da sua autorização para atualizar o anúncio do negócio {{3}} no iList: {{4}}. Toque no botão abaixo para abrir e decidir.",
+  [NOME, ORG, NEGOCIO, { param: "aviso" }],
+  ["Ana", "RE/MAX Trio", "Venda Apto 302", "trocar o preço para R$ 850 mil"],
+  ABRIR_NEGOCIO,
+  ["aviso"]
+);
+
+/**
  * Kinds cujo texto (`outbox.body`) só é entregue depois do OK — quando saem
  * por template. Mora aqui, e não em `lib/aceite.ts`, porque o outbox também
  * precisa dela e o aceite importa o outbox.
@@ -1003,17 +1024,15 @@ function parametro(valor: string | null | undefined, fallback: string): string {
 }
 
 /**
- * Falso quando `def.paramsObrigatorios` tem alguma chave ausente ou vazia em
- * `linha.params` — este candidato NÃO pode ser usado para esta linha, nunca
+ * Falso quando `def.paramsObrigatorios` tem alguma chave ausente, vazia ou com
+ * quebra de linha em `linha.params` — este candidato NÃO pode ser usado para esta linha, nunca
  * com o `FALLBACK` (ver o comentário do campo em `TemplateDef`). Quem decide
  * o template a usar (`outbox.ts`) filtra os candidatos por isto ANTES de
  * checar aprovação da Meta — um template sem o parâmetro obrigatório não
  * entra na disputa por "o aprovado", mesmo que esteja `APPROVED`.
  */
 export function templateUsavel(def: TemplateDef, linha: LinhaParaTemplate): boolean {
-  if (def.paramsObrigatorios && def.paramsObrigatorios.length > 0) {
-    if (!def.paramsObrigatorios.every((chave) => !!linha.params?.[chave]?.trim())) return false;
-  }
+  if (parametroObrigatorioFaltando(def, linha) !== null) return false;
   return avisoPermiteTemplate(def, linha);
 }
 
@@ -1052,9 +1071,14 @@ function avisoPermiteTemplate(def: TemplateDef, linha: LinhaParaTemplate): boole
   return true;
 }
 
-/** O primeiro parâmetro obrigatório que falta nesta linha, ou `null`. */
+/** O primeiro parâmetro obrigatório que falta (ou veio com quebra de linha) nesta linha, ou `null`. */
 export function parametroObrigatorioFaltando(def: TemplateDef, linha: LinhaParaTemplate): string | null {
-  return def.paramsObrigatorios?.find((chave) => !linha.params?.[chave]?.trim()) ?? null;
+  return (
+    def.paramsObrigatorios?.find((chave) => {
+      const valor = linha.params?.[chave];
+      return !valor?.trim() || /[\r\n]/.test(valor);
+    }) ?? null
+  );
 }
 
 /**

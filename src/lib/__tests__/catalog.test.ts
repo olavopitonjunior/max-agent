@@ -100,6 +100,7 @@ describe("a régua do Olavo (01/10/2026)", () => {
         "form_reminder",
         "form_reminder_parte",
         "horario_marcado",
+        "ilist_autorizacao_pendente",
         "manual_message",
         "manual_message_parte",
         "onboarding_pending",
@@ -634,6 +635,65 @@ describe("resumo do horário marcado (2026-11-02)", () => {
     expect(templateUsavel(d, { ...linha, params: null })).toBe(true);
     expect(d.umPorJanela).toBeUndefined();
     expect(templatesDoKind("horario_marcado").map((t) => t.name)).toEqual(["max_resumo_avisos"]);
+  });
+});
+
+describe("autorização do iList (2026-12-08)", () => {
+  const KIND = "ilist_autorizacao_pendente";
+  /** O que o contractmaker manda ao `/notify` (R3-4). */
+  const linha = {
+    recipient_name: "Ana Souza",
+    org_name: "RE/MAX Trio",
+    title: "Autorização do iList",
+    params: { negocio: "Venda Apto 302", aviso: "trocar o preço para R$ 850 mil" },
+  };
+
+  it.each([
+    ["sem params", null],
+    ["sem a chave `aviso`", { negocio: "Venda Apto 302" }],
+    ["`aviso` vazio", { negocio: "Venda Apto 302", aviso: "" }],
+    ["`aviso` só com espaços", { negocio: "Venda Apto 302", aviso: "   " }],
+    ["`aviso` com \\n", { negocio: "Venda Apto 302", aviso: "trocar o preço\npara R$ 850 mil" }],
+    ["`aviso` com \\r", { negocio: "Venda Apto 302", aviso: "trocar o preço\rpara R$ 850 mil" }],
+  ] as Array<[string, Record<string, string> | null]>)("NEGADO, %s: não gera template", (_caso, params) => {
+    const candidatos = templatesDoKindComV5(KIND);
+    // O kind está na régua: a recusa é do parâmetro, não de template inexistente.
+    expect(candidatos).toHaveLength(1);
+    expect(candidatos.filter((d) => templateUsavel(d, { ...linha, params }))).toEqual([]);
+    expect(parametroObrigatorioFaltando(candidatos[0], { ...linha, params })).toBe("aviso");
+  });
+
+  it("vetor fixo: nome do template e lista ordenada exata", () => {
+    const candidatos = templatesDoKindComV5(KIND);
+    expect(candidatos.map((d) => d.name)).toEqual(["max_ilist_autorizacao"]);
+    const [d] = candidatos;
+    expect(templateUsavel(d, linha)).toBe(true);
+    expect(parametrosDoCorpo(d, linha)).toEqual([
+      "Ana",
+      "RE/MAX Trio",
+      "Venda Apto 302",
+      "trocar o preço para R$ 850 mil",
+    ]);
+  });
+
+  it("texto e exemplo exatos aprovados pelo Olavo (08/12/2026)", () => {
+    const d = CATALOGO[KIND];
+    expect(d.body).toBe(
+      "Olá, {{1}}! A {{2}} precisa da sua autorização para atualizar o anúncio do negócio {{3}} no iList: {{4}}. Toque no botão abaixo para abrir e decidir.",
+    );
+    expect(d.body.replace(/\{\{(\d)\}\}/g, (_m, n) => d.exemplos[Number(n) - 1])).toBe(
+      "Olá, Ana! A RE/MAX Trio precisa da sua autorização para atualizar o anúncio do negócio Venda Apto 302 no iList: trocar o preço para R$ 850 mil. Toque no botão abaixo para abrir e decidir.",
+    );
+    expect(d.lang).toBe("pt_BR");
+    expect(d.category).toBe("UTILITY");
+  });
+
+  it("botão de URL 'Abrir negócio' (o `/r/<id>` leva ao linkUrl), sem resposta pelo Max", () => {
+    const d = CATALOGO[KIND];
+    expect(botoesEmOrdem(d.botao)).toEqual([{ tipo: "url", texto: "Abrir negócio" }]);
+    expect(botoesDaLinha(d, "r1")).toEqual([{ tipo: "url", param: "r1" }]);
+    expect(KINDS_COM_ACEITE).not.toContain(KIND);
+    expect(d.umPorJanela).toBeUndefined();
   });
 });
 
