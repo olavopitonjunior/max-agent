@@ -665,24 +665,27 @@ describe("autorização do iList (2026-12-08)", () => {
 
   it("vetor fixo: nome do template e lista ordenada exata", () => {
     const candidatos = templatesDoKindComV5(KIND);
-    expect(candidatos.map((d) => d.name)).toEqual(["max_ilist_autorizacao"]);
+    expect(candidatos.map((d) => d.name)).toEqual(["max_ilist_autorizacao_v2"]);
     const [d] = candidatos;
     expect(templateUsavel(d, linha)).toBe(true);
     expect(parametrosDoCorpo(d, linha)).toEqual([
       "Ana",
-      "RE/MAX Trio",
       "Venda Apto 302",
       "trocar o preço para R$ 850 mil",
     ]);
   });
 
+  it("o v1, que a Meta classificou como MARKETING, não é mais usado nem submetido", () => {
+    expect(todosOsTemplates().map((d) => d.name)).not.toContain("max_ilist_autorizacao");
+  });
+
   it("texto e exemplo exatos aprovados pelo Olavo (08/12/2026)", () => {
     const d = CATALOGO[KIND];
     expect(d.body).toBe(
-      "Olá, {{1}}! A {{2}} precisa da sua autorização para atualizar o anúncio do negócio {{3}} no iList: {{4}}. Toque no botão abaixo para abrir e decidir.",
+      "Olá, {{1}}. O anúncio do negócio {{2}} aguarda sua autorização no iList: {{3}}. Abra o negócio para decidir.",
     );
     expect(d.body.replace(/\{\{(\d)\}\}/g, (_m, n) => d.exemplos[Number(n) - 1])).toBe(
-      "Olá, Ana! A RE/MAX Trio precisa da sua autorização para atualizar o anúncio do negócio Venda Apto 302 no iList: trocar o preço para R$ 850 mil. Toque no botão abaixo para abrir e decidir.",
+      "Olá, Ana. O anúncio do negócio Venda Apto 302 aguarda sua autorização no iList: trocar o preço para R$ 850 mil. Abra o negócio para decidir.",
     );
     expect(d.lang).toBe("pt_BR");
     expect(d.category).toBe("UTILITY");
@@ -707,7 +710,7 @@ describe("autorização do iList (2026-12-08)", () => {
       todosOsTemplates()
         .filter((d) => d.paramsSemQuebra)
         .map((d) => [d.name, d.paramsSemQuebra]),
-    ).toEqual([["max_ilist_autorizacao", ["aviso"]]]);
+    ).toEqual([["max_ilist_autorizacao_v2", ["aviso"]]]);
   });
 });
 

@@ -605,13 +605,15 @@ CATALOGO.deal_form_reminder = CATALOGO.form_reminder;
  * atualização", pedindo uma decisão sem dizer qual. O botão abre o `linkUrl`
  * da linha (`/r/<id>`). No contractmaker, o WhatsApp fica atrás da flag
  * `vendas.ilist_autorizacao_whatsapp`, OFF até a Meta aprovar o template.
+ * v2: a Meta aprovou o v1 (`max_ilist_autorizacao`) como MARKETING; o texto
+ * novo é seco e transacional. O v1 saiu do catálogo e segue intocado na Meta.
  */
 CATALOGO.ilist_autorizacao_pendente = {
   ...t(
-    "max_ilist_autorizacao",
-    "Olá, {{1}}! A {{2}} precisa da sua autorização para atualizar o anúncio do negócio {{3}} no iList: {{4}}. Toque no botão abaixo para abrir e decidir.",
-    [NOME, ORG, NEGOCIO, { param: "aviso" }],
-    ["Ana", "RE/MAX Trio", "Venda Apto 302", "trocar o preço para R$ 850 mil"],
+    "max_ilist_autorizacao_v2",
+    "Olá, {{1}}. O anúncio do negócio {{2}} aguarda sua autorização no iList: {{3}}. Abra o negócio para decidir.",
+    [NOME, NEGOCIO, { param: "aviso" }],
+    ["Ana", "Venda Apto 302", "trocar o preço para R$ 850 mil"],
     ABRIR_NEGOCIO,
     ["aviso"]
   ),
