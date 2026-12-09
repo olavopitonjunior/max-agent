@@ -8,6 +8,8 @@ import {
   textoDoAvisoDeCredito,
   templatesDoKind as templatesDoKindComV5,
   botoesEmOrdem,
+  parametroCurto,
+  parametroInvalido,
   parametroObrigatorioFaltando,
   parametrosDoCorpo,
   templateUsavel,
@@ -655,6 +657,7 @@ describe("autorização do iList (2026-12-08)", () => {
     ["`aviso` só com espaços", { negocio: "Venda Apto 302", aviso: "   " }],
     ["`aviso` com \\n", { negocio: "Venda Apto 302", aviso: "trocar o preço\npara R$ 850 mil" }],
     ["`aviso` com \\r", { negocio: "Venda Apto 302", aviso: "trocar o preço\rpara R$ 850 mil" }],
+    ["`aviso` só com tab", { negocio: "Venda Apto 302", aviso: "\t\t" }],
   ] as Array<[string, Record<string, string> | null]>)("NEGADO, %s: não gera template", (_caso, params) => {
     const candidatos = templatesDoKindComV5(KIND);
     // O kind está na régua: a recusa é do parâmetro, não de template inexistente.
@@ -673,6 +676,56 @@ describe("autorização do iList (2026-12-08)", () => {
       "Venda Apto 302",
       "trocar o preço para R$ 850 mil",
     ]);
+  });
+
+  it("tab no meio do `aviso` não é quebra de linha: sai, com o tab virando espaço", () => {
+    const [d] = templatesDoKindComV5(KIND);
+    const comTab = { ...linha, params: { negocio: "Venda Apto 302", aviso: "trocar o preço\tpara R$ 850 mil" } };
+    expect(templateUsavel(d, comTab)).toBe(true);
+    expect(parametrosDoCorpo(d, comTab)[2]).toBe("trocar o preço para R$ 850 mil");
+  });
+
+  it("`aviso` com mais de 120 caracteres: corta em 119 + reticências (120 no total)", () => {
+    const [d] = templatesDoKindComV5(KIND);
+    const p = parametrosDoCorpo(d, { ...linha, params: { negocio: "Venda Apto 302", aviso: "a".repeat(150) } })[2];
+    expect(p).toBe(`${"a".repeat(119)}…`);
+    expect(p).toHaveLength(120);
+  });
+
+  it("`aviso` com exatamente 120 caracteres: sai inteiro, sem reticências", () => {
+    const [d] = templatesDoKindComV5(KIND);
+    const exato = "a".repeat(120);
+    expect(parametrosDoCorpo(d, { ...linha, params: { negocio: "Venda Apto 302", aviso: exato } })[2]).toBe(exato);
+  });
+
+  it("121 caracteres: corta em 119 + reticências", () => {
+    expect(parametroCurto("a".repeat(121))).toBe(`${"a".repeat(119)}…`);
+  });
+
+  it("espaço na posição 119: o corte não termina em espaço e fica com menos de 120", () => {
+    const p = parametroCurto(`${"a".repeat(118)} ${"b".repeat(10)}`);
+    expect(p).toBe(`${"a".repeat(118)}…`);
+    expect(Array.from(p)).toHaveLength(119);
+  });
+
+  it("emoji nas posições 119-120 (UTF-16): o corte nunca parte o emoji ao meio", () => {
+    const p = parametroCurto(`${"a".repeat(118)}😀😀bb`);
+    expect(p).toBe(`${"a".repeat(118)}😀…`);
+    expect(p).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    expect(Array.from(p)).toHaveLength(120);
+  });
+
+  it("o motivo da recusa separa quebra de linha de parâmetro ausente", () => {
+    const [d] = templatesDoKindComV5(KIND);
+    expect(parametroInvalido(d, { ...linha, params: { negocio: "Venda Apto 302", aviso: "a\nb" } })).toEqual({
+      param: "aviso",
+      motivo: "quebra_de_linha",
+    });
+    expect(parametroInvalido(d, { ...linha, params: { negocio: "Venda Apto 302" } })).toEqual({
+      param: "aviso",
+      motivo: "ausente",
+    });
+    expect(parametroInvalido(d, linha)).toBeNull();
   });
 
   it("o v1, que a Meta classificou como MARKETING, não é mais usado nem submetido", () => {

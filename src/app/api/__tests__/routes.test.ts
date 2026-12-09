@@ -213,6 +213,16 @@ describe("POST /api/notify", () => {
     );
   });
 
+  it("param com mais de 120 caracteres chega à fila cortado em 119 + reticências", async () => {
+    const base = JSON.parse(CORPO_DO_CM);
+    const params = { negocio: "Venda Apto 302", etapa: "b".repeat(150) };
+    const res = await postar(JSON.stringify({ ...base, params, dedupeKey: "log-longo" }));
+    expect(res.status).toBe(202);
+    expect(enfileiraOut).toHaveBeenCalledWith(
+      expect.objectContaining({ params: { negocio: "Venda Apto 302", etapa: `${"b".repeat(119)}…` } })
+    );
+  });
+
   it("perfil newton: cada família de aviso interno entra na fila com kind e params", async () => {
     vi.stubEnv("AGENT_DEPLOY_PROFILE", "newton");
     const base = JSON.parse(CORPO_DO_CM);
