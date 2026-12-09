@@ -1033,12 +1033,14 @@ export const PARAMETRO_MAX = 120;
 /**
  * Uma linha (todo espaço, tab e quebra vira um espaço), sem espaço nas pontas,
  * no máximo `PARAMETRO_MAX` caracteres. Quando corta, termina em "…" para
- * quem lê saber que o texto continua.
+ * quem lê saber que o texto continua. Conta por caractere (`Array.from`), não
+ * por unidade UTF-16, para nunca partir um emoji ao meio.
  */
 export function parametroCurto(valor: string | null | undefined): string {
   const limpo = (valor ?? "").replace(/\s+/g, " ").trim();
-  if (limpo.length <= PARAMETRO_MAX) return limpo;
-  return `${limpo.slice(0, PARAMETRO_MAX - 1).trimEnd()}…`;
+  const caracteres = Array.from(limpo);
+  if (caracteres.length <= PARAMETRO_MAX) return limpo;
+  return `${caracteres.slice(0, PARAMETRO_MAX - 1).join("").trimEnd()}…`;
 }
 
 /** Uma linha, curta, nunca vazia — a Meta recusa as três coisas. */

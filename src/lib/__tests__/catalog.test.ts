@@ -8,6 +8,7 @@ import {
   textoDoAvisoDeCredito,
   templatesDoKind as templatesDoKindComV5,
   botoesEmOrdem,
+  parametroCurto,
   parametroInvalido,
   parametroObrigatorioFaltando,
   parametrosDoCorpo,
@@ -695,6 +696,23 @@ describe("autorização do iList (2026-12-08)", () => {
     const [d] = templatesDoKindComV5(KIND);
     const exato = "a".repeat(120);
     expect(parametrosDoCorpo(d, { ...linha, params: { negocio: "Venda Apto 302", aviso: exato } })[2]).toBe(exato);
+  });
+
+  it("121 caracteres: corta em 119 + reticências", () => {
+    expect(parametroCurto("a".repeat(121))).toBe(`${"a".repeat(119)}…`);
+  });
+
+  it("espaço na posição 119: o corte não termina em espaço e fica com menos de 120", () => {
+    const p = parametroCurto(`${"a".repeat(118)} ${"b".repeat(10)}`);
+    expect(p).toBe(`${"a".repeat(118)}…`);
+    expect(Array.from(p)).toHaveLength(119);
+  });
+
+  it("emoji nas posições 119-120 (UTF-16): o corte nunca parte o emoji ao meio", () => {
+    const p = parametroCurto(`${"a".repeat(118)}😀😀bb`);
+    expect(p).toBe(`${"a".repeat(118)}😀…`);
+    expect(p).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    expect(Array.from(p)).toHaveLength(120);
   });
 
   it("o motivo da recusa separa quebra de linha de parâmetro ausente", () => {

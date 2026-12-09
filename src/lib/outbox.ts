@@ -78,7 +78,11 @@ export function marcaParametroAusente(param: string): string {
   return `parametro_ausente: ${param} — falta o parâmetro obrigatório do template, não enviado`;
 }
 
-/** O parâmetro existe, mas veio com quebra de linha e o template não aceita (`paramsSemQuebra`). */
+/**
+ * O parâmetro existe, mas veio com quebra de linha e o template não aceita
+ * (`paramsSemQuebra`). O `/api/notify` já troca `\r\n` por espaço antes do
+ * `enqueue`, então esta marca só pega linhas que chegam à fila por outro caminho.
+ */
 export function marcaParametroComQuebra(param: string): string {
   return `parametro_com_quebra: ${param} — descartado: parâmetro ${param} com quebra de linha, não enviado`;
 }
@@ -1101,7 +1105,7 @@ export async function dispatchDue(
             WHERE id = $1 AND status = 'sending'`,
           [row.id, marca]
         );
-        log.info("outbox.parametro_ausente", {
+        log.info("outbox.parametro_invalido", {
           rowId: row.id,
           orgId: row.org_id,
           kind: row.kind,
