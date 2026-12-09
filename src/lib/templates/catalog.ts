@@ -1027,10 +1027,23 @@ export interface LinhaParaTemplate {
   deal_id?: string | null;
 }
 
+/** Tamanho máximo de um parâmetro de template, já com as reticências do corte. */
+export const PARAMETRO_MAX = 120;
+
+/**
+ * Uma linha (todo espaço, tab e quebra vira um espaço), sem espaço nas pontas,
+ * no máximo `PARAMETRO_MAX` caracteres. Quando corta, termina em "…" para
+ * quem lê saber que o texto continua.
+ */
+export function parametroCurto(valor: string | null | undefined): string {
+  const limpo = (valor ?? "").replace(/\s+/g, " ").trim();
+  if (limpo.length <= PARAMETRO_MAX) return limpo;
+  return `${limpo.slice(0, PARAMETRO_MAX - 1).trimEnd()}…`;
+}
+
 /** Uma linha, curta, nunca vazia — a Meta recusa as três coisas. */
 function parametro(valor: string | null | undefined, fallback: string): string {
-  const limpo = (valor ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
-  return limpo || fallback;
+  return parametroCurto(valor) || fallback;
 }
 
 /**
@@ -1081,16 +1094,28 @@ function avisoPermiteTemplate(def: TemplateDef, linha: LinhaParaTemplate): boole
   return true;
 }
 
+/** Por que um parâmetro impede o template: falta, ou tem quebra de linha. */
+export interface ParametroInvalido {
+  param: string;
+  motivo: "ausente" | "quebra_de_linha";
+}
+
 /**
- * O primeiro parâmetro que impede este template nesta linha (obrigatório que
- * falta, ou de `paramsSemQuebra` com quebra de linha), ou `null`.
+ * O primeiro parâmetro que impede este template nesta linha, com o motivo:
+ * obrigatório que falta (`ausente`) ou de `paramsSemQuebra` com quebra de
+ * linha (`quebra_de_linha`); `null` quando nenhum impede.
  */
+export function parametroInvalido(def: TemplateDef, linha: LinhaParaTemplate): ParametroInvalido | null {
+  const ausente = def.paramsObrigatorios?.find((chave) => !linha.params?.[chave]?.trim());
+  if (ausente) return { param: ausente, motivo: "ausente" };
+  const comQuebra = def.paramsSemQuebra?.find((chave) => /[\r\n]/.test(linha.params?.[chave] ?? ""));
+  if (comQuebra) return { param: comQuebra, motivo: "quebra_de_linha" };
+  return null;
+}
+
+/** Só o nome do parâmetro de `parametroInvalido`, ou `null`. */
 export function parametroObrigatorioFaltando(def: TemplateDef, linha: LinhaParaTemplate): string | null {
-  return (
-    def.paramsObrigatorios?.find((chave) => !linha.params?.[chave]?.trim()) ??
-    def.paramsSemQuebra?.find((chave) => /[\r\n]/.test(linha.params?.[chave] ?? "")) ??
-    null
-  );
+  return parametroInvalido(def, linha)?.param ?? null;
 }
 
 /**

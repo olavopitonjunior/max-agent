@@ -33,7 +33,7 @@ import {
   templatesDoKind,
   textoDoAvisoDeCredito,
   templateUsavel,
-  parametroObrigatorioFaltando,
+  parametroInvalido,
   parametrosDoCorpo,
   type TemplateDef,
 } from "./templates/catalog";
@@ -76,6 +76,11 @@ export const MARCA_FORA_DA_REGUA =
  */
 export function marcaParametroAusente(param: string): string {
   return `parametro_ausente: ${param} — falta o parâmetro obrigatório do template, não enviado`;
+}
+
+/** O parâmetro existe, mas veio com quebra de linha e o template não aceita (`paramsSemQuebra`). */
+export function marcaParametroComQuebra(param: string): string {
+  return `parametro_com_quebra: ${param} — descartado: parâmetro ${param} com quebra de linha, não enviado`;
 }
 
 /**
@@ -1085,8 +1090,10 @@ export async function dispatchDue(
       if (candidatos.length === 0) {
         // Qualquer versão pode ser a que não coube (o V5 sai por falta de `aviso`, não de
         // parâmetro): procura o parâmetro faltante em TODAS, não só na primeira.
-        const faltando = candidatosDoKind.map((c) => parametroObrigatorioFaltando(c, row)).find((p) => !!p) ?? "?";
-        const marca = marcaParametroAusente(faltando);
+        const invalido = candidatosDoKind.map((c) => parametroInvalido(c, row)).find((p) => !!p) ?? null;
+        const faltando = invalido?.param ?? "?";
+        const marca =
+          invalido?.motivo === "quebra_de_linha" ? marcaParametroComQuebra(faltando) : marcaParametroAusente(faltando);
         await query(
           `UPDATE outbox
               SET status = 'failed', last_error = $2, send_started_at = NULL,
@@ -1099,6 +1106,7 @@ export async function dispatchDue(
           orgId: row.org_id,
           kind: row.kind,
           param: faltando,
+          motivo: invalido?.motivo ?? "ausente",
         });
         totals.failed += 1;
         continue;

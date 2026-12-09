@@ -30,7 +30,7 @@ vi.mock("../meta", async (orig) => ({
   connectionStatus: vi.fn().mockResolvedValue({ connected: true, raw: {} }),
 }));
 
-const { enqueue, dispatchDue, botoesDaLinha, marcaParametroAusente } = await import("../outbox");
+const { enqueue, dispatchDue, botoesDaLinha, marcaParametroAusente, marcaParametroComQuebra } = await import("../outbox");
 const { interceptar } = await import("../aceite");
 const { CATALOGO } = await import("../templates/catalog");
 const { query } = await import("../db");
@@ -172,6 +172,24 @@ d("parâmetro obrigatório + botões de ação (Postgres real)", () => {
       const l = await estado("pa-sem-quem");
       expect(l.status).toBe("failed");
       expect(l.last_error).toBe(marcaParametroAusente("quem"));
+    });
+
+    it("ilist_autorizacao_pendente com `aviso` em duas linhas: descartado com a marca de quebra de linha", async () => {
+      await aprovar("max_ilist_autorizacao_v2");
+      await linha("pa-ilist-quebra", "ilist_autorizacao_pendente", {
+        negocio: "Venda Apto 302",
+        aviso: "trocar o preço\npara R$ 850 mil",
+      });
+
+      const totals = await dispatchDue();
+
+      expect(metaSendTemplate).not.toHaveBeenCalled();
+      expect(totals.failed).toBe(1);
+      const l = await estado("pa-ilist-quebra");
+      expect(l.status).toBe("failed");
+      expect(l.last_error).toBe(marcaParametroComQuebra("aviso"));
+      expect(l.last_error).toContain("descartado: parâmetro aviso com quebra de linha");
+      expect(l.last_error).not.toContain("parametro_ausente");
     });
 
     /** Nunca é `fora_da_regua`: o kind TEM template — falta é o parâmetro. */

@@ -5,7 +5,7 @@ import { deployProfile } from "@/lib/deploy-profile";
 import { enqueue } from "@/lib/outbox";
 import { toE164NoPlus } from "@/lib/phone";
 import { isOrgKnown } from "@/lib/orgs";
-import { textoDoAvisoDeCredito } from "@/lib/templates/catalog";
+import { parametroCurto, textoDoAvisoDeCredito } from "@/lib/templates/catalog";
 import { avisoSchema, avisoParaAudiencia } from "@/lib/aviso/schema";
 
 export const dynamic = "force-dynamic";
@@ -26,7 +26,7 @@ function limparParams(raw: Record<string, unknown> | undefined): Record<string, 
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(raw).slice(0, 8)) {
     if (!PARAM_KEY_RE.test(k) || typeof v !== "string") continue;
-    const limpo = v.replace(/\s+/g, " ").trim().slice(0, 120);
+    const limpo = parametroCurto(v);
     if (limpo) out[k] = limpo;
   }
   return Object.keys(out).length > 0 ? out : null;
