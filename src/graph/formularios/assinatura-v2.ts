@@ -99,7 +99,7 @@ export async function definirTestemunhas(
 export function textoDoErroDeTestemunhas(erro: ErroDeTestemunhas, extra: { maximo?: number } = {}): string {
   switch (erro) {
     case "teto_testemunhas":
-      return `Não gravei: o máximo é de ${extra.maximo ?? 4} testemunhas na proposta (a do corretor, se houver, conta). Me diga quais ficam.`;
+      return `Não gravei: o máximo é de ${extra.maximo ?? 4} testemunhas na proposta (o corretor que assina como testemunha conta; o intermediador, não). Me diga quais ficam.`;
     case "testemunha_obrigatoria":
       return "Não gravei: há testemunha obrigatória do cadastro que não pode ficar de fora. Me diga de novo quais ficam, mantendo as obrigatórias.";
     case "nao_editavel":
