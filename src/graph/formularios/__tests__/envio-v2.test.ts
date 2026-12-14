@@ -948,7 +948,7 @@ describe("R25: o celular do Aceite é conferido contra o RASCUNHO, nunca contra 
     await t.fala("sim", "wamid.sim-testemunhas");
     const p = await t.fala("aceite");
     expect(p.reply).toContain("Dora Testemunha");
-    expect(p.reply).toMatch(/cônjuge ou testemunha/);
+    expect(p.reply).toMatch(/cônjuge, testemunha ou intermediador/);
     expect(t.de("proposal.update")).toHaveLength(0);
   });
 });

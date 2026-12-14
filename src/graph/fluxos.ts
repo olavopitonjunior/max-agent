@@ -2977,7 +2977,7 @@ async function enviar(f: FluxoProposta, ctx: ContextoDoTurno, deps: DepsDoFluxo)
     if (deOutro) {
       return {
         reply:
-          `Para enviar falta completar dados de um assinante que eu não edito por aqui (cônjuge ou testemunha). ` +
+          `Para enviar falta completar dados de um assinante que eu não edito por aqui (cônjuge, testemunha ou intermediador). ` +
           `Complete pela tela; o rascunho${f.codigo ? ` ${f.codigo}` : ""} continua salvo.`,
         fluxo: null,
         evento: "envio_pendencia_outro_papel",

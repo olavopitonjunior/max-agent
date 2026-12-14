@@ -462,7 +462,7 @@ type ProximoCelular =
   | null;
 
 const POR_QUE_NAO_GRAVA: Record<MotivoSemCaminho, string> = {
-  papel_nao_gravavel: "esse é um papel (cônjuge ou testemunha) que eu não edito por aqui",
+  papel_nao_gravavel: "esse é um papel (cônjuge, testemunha ou intermediador) que eu não edito por aqui",
   varias_pessoas: "com mais de um vendedor ou comprador o celular é preenchido na tela",
   nome_divergente: "o nome não bate com o que está no rascunho, então não sei com segurança de quem é",
   rascunho_indisponivel: "não consigo conferir no rascunho de quem é esse celular",
@@ -672,7 +672,7 @@ function voltarParaFicha(e: E, faltando: Pendencia[]): Resposta {
   }
   const deOutro = reais.some((p) => p.signatario && !PAPEIS_QUE_O_MAX_EDITA.has(normalizar(p.signatario.papel)));
   if (deOutro) {
-    return dizer(e, base, "Para enviar falta completar dados de um assinante que eu não edito por aqui (cônjuge ou testemunha). Complete pela tela; o rascunho continua salvo.", "envio_pendencia_outro_papel");
+    return dizer(e, base, "Para enviar falta completar dados de um assinante que eu não edito por aqui (cônjuge, testemunha ou intermediador). Complete pela tela; o rascunho continua salvo.", "envio_pendencia_outro_papel");
   }
   const p = proximaPergunta(reais, new Set(), e.obrigatorios);
   if (!p) return dizer(e, base, "Para enviar ainda falta completar dados da proposta. Complete pela tela; o rascunho continua salvo.", "envio_pendencias");
