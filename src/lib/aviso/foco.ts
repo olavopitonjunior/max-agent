@@ -25,20 +25,21 @@ export interface FocoDoAviso {
 export interface DadosDoFoco {
   /**
    * A última linha ENVIADA da outbox deste telefone, desde `desde`, cujo aviso oferece `enviar_contrato`
-   * (a oferta só existe para quem tem `document.send`). Mais nova primeiro: o aviso mais novo troca o foco.
+   * (a oferta só existe para quem tem `document.send`), da MESMA org da identidade (o telefone pode existir em mais de
+   * uma). Mais nova primeiro: o aviso mais novo troca o foco.
    */
-  ultimo(phone: string, desde: Date): Promise<{ id: string; aviso: Aviso | null; title: string } | null>;
+  ultimo(phone: string, orgId: string, desde: Date): Promise<{ id: string; aviso: Aviso | null; title: string } | null>;
 }
 
 export const dadosDoFoco: DadosDoFoco = {
-  async ultimo(phone, desde) {
+  async ultimo(phone, orgId, desde) {
     const rows = await query<{ id: string; aviso: Aviso | null; title: string }>(
       `SELECT id, aviso, title
          FROM outbox
-        WHERE phone = $1 AND status = 'sent' AND sent_at >= $2
+        WHERE phone = $1 AND org_id = $2 AND status = 'sent' AND sent_at >= $3
           AND aviso->'acoes' @> '[{"id":"enviar_contrato"}]'
         ORDER BY sent_at DESC LIMIT 1`,
-      [phone, desde]
+      [phone, orgId, desde]
     );
     return rows[0] ?? null;
   },
@@ -54,12 +55,13 @@ function umaLinha(texto: string): string {
  */
 export async function focoDoContratoPronto(
   phone: string,
+  orgId: string,
   agora: number,
   dados: DadosDoFoco = dadosDoFoco
 ): Promise<FocoDoAviso | null> {
   let linha: Awaited<ReturnType<DadosDoFoco["ultimo"]>>;
   try {
-    linha = await dados.ultimo(conversationKey(phone), new Date(agora - FOCO_DO_AVISO_MS));
+    linha = await dados.ultimo(conversationKey(phone), orgId, new Date(agora - FOCO_DO_AVISO_MS));
   } catch (err) {
     console.warn("[aviso] foco indisponível:", err instanceof Error ? err.message : String(err));
     return null;

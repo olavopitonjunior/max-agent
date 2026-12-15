@@ -12,6 +12,7 @@ import {
 import { podeEscrever } from "@/graph/tools";
 import type { AnexoDeSaida } from "@/graph/documentos";
 import type { MapaDeReferencias } from "@/graph/referencias";
+import type { EnvioEmAberto } from "@/graph/graph";
 
 /**
  * Roteamento do toque num botão de atividade: payload `atv:<id>:concluir|comentar|recusar`
@@ -72,6 +73,8 @@ export interface RespostaDoBotao {
   textosDeEnvio?: string[];
   /** Só a pasta ("2"): o mapa de arquivos numerados, para a resposta seguinte ("manda a matrícula") resolver. */
   referencias?: MapaDeReferencias | null;
+  /** Só a pasta ("2"): a pergunta "qual arquivo?" em aberto, como o `listar_documentos`/`enviar_documento` deixa no grafo. */
+  envioEmAberto?: EnvioEmAberto | null;
 }
 
 export const TEXTO_BOTAO_SEM_LEITURA =

@@ -521,9 +521,19 @@ describe("envio a partir do aviso (contrato pronto)", () => {
     expect(banco.reivindicar).not.toHaveBeenCalled();
   });
 
-  it("toque numa linha de lista (alvoId) também resolve a ação gravada", async () => {
-    await rodar({ payload: "av:row1:item:d1", row: linha({ aviso: AVISO_ENVIO }) });
-    expect(envio).toHaveBeenCalledWith(expect.objectContaining({ acao: "enviar_contrato", negocioId: "d1" }));
+  it("`item:<alvoId>` com o mesmo alvo em 3 ações é ambíguo: indisponível, nada é enviado (nunca adivinha o contrato)", async () => {
+    const r = await rodar({ payload: "av:row1:item:d1", row: linha({ aviso: AVISO_ENVIO }) });
+    expect(r.reply).toBe(TEXTO_AVISO_INDISPONIVEL);
+    expect(r.evento).toBe("aviso_botao_acao_ambigua");
+    expect(envio).not.toHaveBeenCalled();
+  });
+
+  it("na lista, cada envio vai pelo próprio id (alvoId repetido não colide)", async () => {
+    const lista: Aviso = { ...AVISO_ENVIO, forma: "lista" };
+    for (const acao of ["enviar_contrato", "enviar_pasta", "enviar_certidoes"]) {
+      await rodar({ payload: `av:row1:${acao}`, row: linha({ aviso: lista }) });
+      expect(envio).toHaveBeenLastCalledWith(expect.objectContaining({ acao, negocioId: "d1" }));
+    }
   });
 
   it("ação sem alvoId gravado: aviso indisponível, nada é chamado", async () => {

@@ -115,6 +115,23 @@ describe("payloadDoNumero", () => {
     expect(await payloadDoNumero(FONE, "2", AGORA, dados(ultimo({ aviso }), true))).toBeNull();
   });
 
+  it("lista com o MESMO alvoId nas 3 ações (forma do CM): 1/2/3 vão pelo id da ação, nunca item:<alvoId>", async () => {
+    const aviso: Aviso = {
+      ...BASE,
+      evento: "contrato_pronto",
+      forma: "lista",
+      acoes: [
+        { id: "abrir", alvoId: "d1" },
+        { id: "enviar_contrato", alvoId: "d1" },
+        { id: "enviar_pasta", alvoId: "d1" },
+        { id: "enviar_certidoes", alvoId: "d1" },
+      ],
+    };
+    expect(await payloadDoNumero(FONE, "1", AGORA, dados(ultimo({ aviso })))).toBe("av:row1:enviar_contrato");
+    expect(await payloadDoNumero(FONE, "2", AGORA, dados(ultimo({ aviso })))).toBe("av:row1:enviar_pasta");
+    expect(await payloadDoNumero(FONE, "3", AGORA, dados(ultimo({ aviso })))).toBe("av:row1:enviar_certidoes");
+  });
+
   it("lista: a linha escolhida vai pelo alvoId (item), não pelo id da ação repetido", async () => {
     const aviso: Aviso = {
       ...BASE,

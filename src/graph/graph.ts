@@ -1418,6 +1418,8 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
       ...(anexos.length > 0 ? { anexos } : {}),
       ...(textosDeEnvio.length > 0 ? { textosDeEnvio } : {}),
       ...(toque.referencias ? { referencias: toque.referencias } : {}),
+      // A pasta ("2") deixa a pergunta "qual arquivo?" em aberto, como o despachante: a resposta seguinte é casada com os listados.
+      ...(toque.envioEmAberto ? { envioEmAberto: toque.envioEmAberto } : {}),
     };
   }
 
@@ -2330,7 +2332,7 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     state.toolRounds > 0
       ? state.focoDoAviso
       : deployProfile().agentKey === "newton" && envioNoPrompt
-        ? await focoDoContratoPronto(state.inbound.fromPhone, Date.now())
+        ? await focoDoContratoPronto(state.inbound.fromPhone, state.identity.orgId, Date.now())
         : null;
   const focoNoMapa = foco ? comFocoDoAviso(state.referencias, foco, Date.now(), turnoDoFoco(state)) : null;
 

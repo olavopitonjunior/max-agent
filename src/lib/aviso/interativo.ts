@@ -43,6 +43,23 @@ function corta(s: string, n: number): string {
   return cs.length > n ? `${cs.slice(0, n - 1).join("")}…` : s;
 }
 
+/**
+ * O id (payload `av:`) da ação `a` do `aviso`.
+ *
+ * Na lista cada linha é uma ação com o seu alvo, e `item:<alvoId>` a identifica quando o `alvoId` é único. Quando o
+ * MESMO `alvoId` se repete (o "contrato pronto": enviar_contrato, enviar_pasta e enviar_certidoes do mesmo negócio),
+ * `item:` apontaria sempre a primeira ação com aquele alvo; então a ação vai pelo próprio id, desde que ele seja único
+ * no aviso. Só se nem o id nem o alvo são únicos cai em `item:` (caso ambíguo de qualquer forma).
+ */
+export function idDaAcaoDoAviso(aviso: Aviso, rowId: string, a: Aviso["acoes"][number], naLista: boolean): string {
+  const porId = `${PREFIXO_AVISO}${rowId}:${a.id}`;
+  if (!naLista || !a.alvoId) return porId;
+  const alvoRepetido = aviso.acoes.filter((x) => x.alvoId === a.alvoId).length > 1;
+  const idUnico = aviso.acoes.filter((x) => x.id === a.id).length === 1;
+  if (alvoRepetido && idUnico) return porId;
+  return `${PREFIXO_AVISO}${rowId}:item:${a.alvoId}`;
+}
+
 function lista(aviso: Aviso, rowId: string, corpo: string): Interativo | null {
   const opcoes: OpcaoInterativa[] = [];
   aviso.acoes.slice(0, AVISO_ACOES_LISTA_MAX).forEach((a, i) => {
@@ -50,7 +67,7 @@ function lista(aviso: Aviso, rowId: string, corpo: string): Interativo | null {
     const texto = aviso.itens[i]?.trim() || `Item ${i + 1}`;
     const longo = Array.from(texto).length > MAX_TITULO_LINHA;
     opcoes.push({
-      id: `${PREFIXO_AVISO}${rowId}:item:${a.alvoId}`,
+      id: idDaAcaoDoAviso(aviso, rowId, a, true),
       titulo: corta(texto, MAX_TITULO_LINHA),
       ...(longo ? { descricao: corta(texto, MAX_DESCRICAO_LINHA) } : {}),
     });

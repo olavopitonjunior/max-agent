@@ -120,6 +120,22 @@ describe("interativoDoAviso", () => {
     expect(out!.opcoes[1].titulo.length).toBeGreaterThan(0);
   });
 
+  it("lista com o MESMO alvoId em ações diferentes (contrato pronto): cada linha vai pelo id da ação, sem colidir", () => {
+    const lista: Aviso = {
+      ...BASE,
+      evento: "contrato_pronto",
+      forma: "lista",
+      itens: ["Contrato", "Pasta", "Certidões"],
+      acoes: [
+        { id: "enviar_contrato", alvoId: "d1" },
+        { id: "enviar_pasta", alvoId: "d1" },
+        { id: "enviar_certidoes", alvoId: "d1" },
+      ],
+    };
+    const ids = interativoDoAviso(lista, ROW, "c")!.opcoes.map((o) => o.id);
+    expect(ids).toEqual([`av:${ROW}:enviar_contrato`, `av:${ROW}:enviar_pasta`, `av:${ROW}:enviar_certidoes`]);
+  });
+
   it("lista: ação sem alvoId não vira linha; sem nenhuma linha, null", () => {
     const lista: Aviso = { ...BASE, forma: "lista", acoes: [{ id: "abrir" }] };
     expect(interativoDoAviso(lista, ROW, "c")).toBeNull();

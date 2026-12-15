@@ -104,6 +104,9 @@ describe('"2": pasta de documentos', () => {
     expect(docs[0]).toMatchObject({ id: "att-1", pai: "d1", rotulo: "RG do vendedor.pdf", categoria: "rg" });
     expect(docs[0]?.ref).toMatch(/^arq-[a-z]{4}$/);
     expect(r.referencias?.turno).toBe("wamid.T1");
+    // Como o despachante: a pergunta "qual arquivo?" fica em aberto, com os códigos do que foi listado.
+    expect(r.envioEmAberto).toEqual({ refs: [docs[0]!.ref], falhas: 0, criadoEm: AGORA });
+    expect(r.reply).toMatch(/^- RG do vendedor\.pdf/m);
     // A pessoa lê os nomes, nunca o código nem o id; a pergunta fecha a resposta.
     expect(r.reply).toContain("RG do vendedor.pdf");
     expect(r.reply).not.toMatch(/arq-|att-1/);

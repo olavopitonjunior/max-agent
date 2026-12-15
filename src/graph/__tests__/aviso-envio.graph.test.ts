@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Identity } from "@/lib/identity";
 import type { Aviso } from "@/lib/aviso/schema";
 import { VETOR_DOCUMENT_LIST_USER } from "./documentos-vectors";
+import { VETOR_DOCUMENT_SEND_USER } from "./documentos-envio-vectors";
 import { withExecution } from "@/lib/runtime/context";
 
 /**
@@ -99,7 +100,7 @@ function msg(text: string, buttonPayload: string | null) {
 async function toque(texto: string, payload: string) {
   return withExecution(
     {
-      orgId: ORG, subject: { kind: "user", userId: "u1" }, conversationId: `aviso-envio-${Math.random()}`,
+      orgId: ORG, subject: { kind: "user", userId: "u1" }, conversationId: `aviso-envio-${ORG}`,
       taskId: "00000000-0000-4000-8000-0000000000a1", mode: "live", workflowVersion: "max-v1",
       controlVersion: 0, deadline: Date.now() + 30_000, budgetUsd: 0.25, maxConcurrency: 1,
     },
@@ -194,5 +195,37 @@ describe("aviso contrato_pronto no grafo (envio)", () => {
     const guardado = await tudoQueOCheckpointerGuardou();
     expect(guardado).toContain("att-1");
     expect(guardado).toContain("RG do vendedor.pdf");
+  });
+  it('"2" abre a pergunta "qual arquivo?" como o despachante: a resposta "o RG" envia ESSE arquivo (document.send com o id), sem o modelo escolher', async () => {
+    vi.stubEnv("AGENT_TRANSPORT", "");
+    const r1 = await toque("2. Documentos da pasta", "av:row1:enviar_pasta");
+    await r1.afterReply();
+    expect(r1.reply).toContain("RG do vendedor.pdf");
+    expect(r1.reply).not.toMatch(/arq-|att-1/);
+    expect(llm).not.toHaveBeenCalled();
+
+    const itemEnvio = (JSON.parse(VETOR_DOCUMENT_SEND_USER) as { items: Record<string, unknown>[] }).items[0]!;
+    escopo.mockImplementation((async (p: { verb: string; args: Record<string, unknown> }) =>
+      p.verb === "document.send"
+        ? { items: [{ ...itemEnvio, tipo: "anexo", nome: "RG do vendedor.pdf", versao: null }], truncated: false }
+        : JSON.parse(VETOR_DOCUMENT_LIST_USER)) as never);
+    // O modelo erra o código do arquivo: quem decide é o texto da pessoa, casado com a lista que o aviso mostrou.
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" } }], usage: uso } as never);
+    llm.mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
+
+    const r2 = await withExecution(
+      {
+        orgId: ORG, subject: { kind: "user", userId: "u1" }, conversationId: `aviso-envio-${ORG}`,
+        taskId: "00000000-0000-4000-8000-0000000000a2", mode: "live", workflowVersion: "max-v1",
+        controlVersion: 0, deadline: Date.now() + 30_000, budgetUsd: 0.25, maxConcurrency: 1,
+      },
+      () => runTurn(msg("o RG", null))
+    );
+    await r2.afterReply();
+
+    const envios = escopo.mock.calls.map((c) => c[0] as { verb: string; args: Record<string, unknown> }).filter((c) => c.verb === "document.send");
+    expect(envios).toHaveLength(1);
+    expect(envios[0]!.args).toEqual({ negocio_id: "d1", tipo: "anexo", documento_id: "att-1" });
+    expect(r2.anexos).toEqual([expect.objectContaining({ nome: "RG do vendedor.pdf" })]);
   });
 });

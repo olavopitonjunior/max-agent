@@ -214,9 +214,12 @@ export async function rotearBotaoDeAviso(params: {
   if (ctx.agora - enviadoEm > AVISO_VALIDADE_MS) return resposta(TEXTO_AVISO_EXPIRADO, "expirado");
 
   // Botão: a ação tem de estar no aviso. Lista: a linha tocada é a ação com aquele `alvoId`.
-  const item = parsed.acao
-    ? aviso.acoes.find((a) => a.id === parsed.acao)
-    : aviso.acoes.find((a) => a.alvoId === parsed.alvoId);
+  const doAlvo = parsed.acao ? [] : aviso.acoes.filter((a) => a.alvoId === parsed.alvoId);
+  // `item:<alvoId>` com o mesmo alvo em mais de uma ação (contrato pronto: 3 envios do mesmo negócio) é ambíguo: nunca
+  // adivinha a primeira (mandaria o contrato por um "2"). Os ids nunca geram isso (`idDaAcaoDoAviso`); payload antigo
+  // ou forjado cai aqui.
+  if (doAlvo.length > 1) return resposta(TEXTO_AVISO_INDISPONIVEL, "acao_ambigua");
+  const item = parsed.acao ? aviso.acoes.find((a) => a.id === parsed.acao) : doAlvo[0];
   if (!item) return resposta(TEXTO_AVISO_INDISPONIVEL, "acao_fora_do_aviso");
   const acao = item.id;
   const alvoId = item.alvoId ?? null;

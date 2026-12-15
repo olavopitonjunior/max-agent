@@ -38,13 +38,16 @@ import type { ResultadoDeLeitura } from "@/lib/scope";
  *
  * ── Pasta ("2") ─────────────────────────────────────────────────────────────
  *
- * Não envia nada: lista os anexos e deixa no mapa de referências (`referencias`, tipo `documento`, `pai` = negócio,
- * código `arq-xxxx`) a mesma estrutura que o `listar_documentos` do despachante deixa. A resposta seguinte da pessoa
- * ("manda a matrícula") cai no fluxo normal de `enviar_documento`, com a âncora no texto (um arquivo por vez).
+ * Não envia nada: lista os anexos e deixa no estado o mesmo que o `listar_documentos` do despachante + a pergunta de
+ * "qual arquivo?" do `enviar_documento` deixam: o mapa de referências (`referencias`, tipo `documento`, `pai` =
+ * negócio, código `arq-xxxx`) e a pergunta em aberto (`envioEmAberto`, com os códigos listados). A resposta seguinte
+ * da pessoa ("a matrícula", "o RG") é casada pelo grafo com os arquivos listados (um por vez), sem depender do
+ * modelo, e o `enviar_documento` volta a ser oferecido. A lista sai com marcadores, não numerada: a escolha é pelo
+ * nome (como a pergunta do despachante), e um "2" solto não promete apontar um arquivo.
  */
 
 export const TEXTO_ENVIO_FALHOU = "Não consegui buscar o arquivo agora. Tente de novo em instantes.";
-const PERGUNTA_DA_PASTA = "Me diga o nome do arquivo (um por vez). Qual você quer que eu envie?";
+const PERGUNTA_DA_PASTA = "Envio um arquivo por vez. Me diga o nome do arquivo que você quer primeiro?";
 
 export type AcaoDeEnvio = "enviar_contrato" | "enviar_pasta" | "enviar_certidoes";
 
@@ -137,7 +140,7 @@ async function listarPasta(p: Parameters<typeof executarEnvioDoAviso>[0]): Promi
     turno: p.turno,
     agora: p.agora,
   }).mapa;
-  const { mapa } = acrescentarReferencias({
+  const { mapa, refs } = acrescentarReferencias({
     anterior: base,
     itens: anexos.map((d) => ({ id: d.id, rotulo: d.nome, categoria: d.categoria })),
     pai: p.negocioId,
@@ -149,9 +152,14 @@ async function listarPasta(p: Parameters<typeof executarEnvioDoAviso>[0]): Promi
   const linhas = mostrados.map((d, i) => {
     const nome = limpo(d.nome) || "Documento";
     const categoria = d.categoria ? limpo(d.categoria.replace(/_/g, " ")) : "";
-    return `${i + 1}. ${nome}${categoria ? ` (${categoria})` : ""}`;
+    return `- ${nome}${categoria ? ` (${categoria})` : ""}`;
   });
   const corte = anexos.length > mostrados.length ? [`Mostrando os ${mostrados.length} primeiros.`] : [];
   const reply = ["Documentos da pasta:", ...linhas, ...corte, "", PERGUNTA_DA_PASTA].join("\n");
-  return resposta(reply, "pasta_ok", { referencias: mapa });
+  // Só os arquivos que a pessoa LEU valem como resposta (os códigos que o mapa atribuiu a eles).
+  const listados = mostrados.map((d) => refs.get(d.id)).filter((r): r is string => !!r);
+  return resposta(reply, "pasta_ok", {
+    referencias: mapa,
+    envioEmAberto: { refs: [...new Set(listados)], falhas: 0, criadoEm: p.agora },
+  });
 }
