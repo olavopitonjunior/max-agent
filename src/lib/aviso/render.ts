@@ -25,13 +25,16 @@ export interface AvisoRenderCtx {
 /** Ações que abrem uma URL: o botão/linha 👉 cumpre, nunca entram na lista numerada. */
 const ACOES_DE_LINK: ReadonlySet<AcaoAviso> = new Set(["abrir", "ver_formulario", "ver_proposta"]);
 
-/** Rótulos do modo numerado: sem emoji, minúsculos. */
+/** Rótulos do modo numerado: sem emoji. Os de envio (contrato pronto) começam com maiúscula porque a spec fixa o texto. */
 const ROTULO_NUMERADO: Partial<Record<AcaoAviso, string>> = {
   reenviar_link: "reenviar link",
   lembrar_amanha: "lembrar amanhã",
   concluir: "concluir",
   adiar_1d: "adiar 1 dia",
   criar_atividade: "próximo passo",
+  enviar_contrato: "Contrato em PDF",
+  enviar_pasta: "Documentos da pasta",
+  enviar_certidoes: "Certidões (ZIP)",
 };
 
 /**

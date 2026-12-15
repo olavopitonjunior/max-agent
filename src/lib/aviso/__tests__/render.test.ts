@@ -137,6 +137,23 @@ describe("renderAvisoTexto", () => {
     expect(out).not.toContain("*4*");
   });
 
+  it("contrato pronto numera as 3 ações", () => {
+    const out = renderAvisoTexto(
+      {
+        ...BASE,
+        evento: "contract_ready",
+        nivel: "B",
+        titulo: "Contrato pronto",
+        forma: "lista",
+        acoes: [{ id: "abrir" }, { id: "enviar_contrato" }, { id: "enviar_pasta" }, { id: "enviar_certidoes" }],
+      },
+      { ...CTX, modo: "numerado", respondaNumerado: true }
+    );
+    expect(out).toContain("*1* · Contrato em PDF\n*2* · Documentos da pasta\n*3* · Certidões (ZIP)");
+    expect(out).not.toContain("*4*");
+    expect(out).toContain("👉 Abrir negócio:");
+  });
+
   it("modo numerado só com ações de link: sem bloco Responda", () => {
     const out = renderAvisoTexto({ ...BASE, acoes: [{ id: "abrir" }, { id: "ver_proposta" }] }, { ...CTX, modo: "numerado", respondaNumerado: true });
     expect(out).not.toContain("Responda:");

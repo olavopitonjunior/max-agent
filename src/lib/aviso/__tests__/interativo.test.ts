@@ -43,6 +43,9 @@ describe("interativoDoAviso", () => {
       concluir: "✅ Concluir",
       adiar_1d: "📅 Adiar 1 dia",
       criar_atividade: "➕ Próximo passo",
+      enviar_contrato: "📄 Contrato em PDF",
+      enviar_pasta: "📁 Docs da pasta",
+      enviar_certidoes: "🧾 Certidões (ZIP)",
     });
     for (const r of Object.values(ROTULOS_BOTAO)) expect(Array.from(r).length).toBeLessThanOrEqual(20);
   });
@@ -115,6 +118,22 @@ describe("interativoDoAviso", () => {
     // Sem item textual para a 2ª linha: título genérico, ainda tocável.
     expect(out!.opcoes[1].id).toBe(`av:${ROW}:item:a2`);
     expect(out!.opcoes[1].titulo.length).toBeGreaterThan(0);
+  });
+
+  it("lista com o MESMO alvoId em ações diferentes (contrato pronto): cada linha vai pelo id da ação, sem colidir", () => {
+    const lista: Aviso = {
+      ...BASE,
+      evento: "contrato_pronto",
+      forma: "lista",
+      itens: ["Contrato", "Pasta", "Certidões"],
+      acoes: [
+        { id: "enviar_contrato", alvoId: "d1" },
+        { id: "enviar_pasta", alvoId: "d1" },
+        { id: "enviar_certidoes", alvoId: "d1" },
+      ],
+    };
+    const ids = interativoDoAviso(lista, ROW, "c")!.opcoes.map((o) => o.id);
+    expect(ids).toEqual([`av:${ROW}:enviar_contrato`, `av:${ROW}:enviar_pasta`, `av:${ROW}:enviar_certidoes`]);
   });
 
   it("lista: ação sem alvoId não vira linha; sem nenhuma linha, null", () => {

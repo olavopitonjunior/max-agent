@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { z } from "zod";
 import { avisoSchema, avisoParaAudiencia, groupKeyDoAviso, type Aviso } from "../schema";
 
 const VALIDO = {
@@ -40,6 +41,24 @@ describe("avisoSchema", () => {
       Array.from({ length: n }, (_, i) => ({ id: "concluir", alvoId: `a${i}` }));
     expect(avisoSchema.safeParse({ ...VALIDO, nivel: "B", forma: "lista", acoes: acoes(10) }).success).toBe(true);
     expect(avisoSchema.safeParse({ ...VALIDO, forma: "lista", acoes: acoes(11) }).success).toBe(false);
+  });
+
+  it("aceita 4 ações (abrir + 3 de envio) com forma lista", () => {
+    const r = avisoSchema.safeParse({
+      ...VALIDO,
+      forma: "lista",
+      acoes: [{ id: "abrir" }, { id: "enviar_contrato" }, { id: "enviar_pasta" }, { id: "enviar_certidoes" }],
+    });
+    expect(r.success).toBe(true);
+  });
+
+  it("ação desconhecida não derruba o aviso (janela de deploy): vira undefined sem lançar", () => {
+    // Mesmo parse do /notify (`src/app/api/notify/route.ts`).
+    const corpo = z.object({ aviso: avisoSchema.optional().catch(undefined) });
+    const r = corpo.parse({
+      aviso: { ...VALIDO, forma: "lista", acoes: [{ id: "abrir" }, { id: "acao_futura" }] },
+    });
+    expect(r.aviso).toBeUndefined();
   });
 
   it("recusa URL do link acima de 900 chars (cabe inteira no teto de 1500)", () => {
