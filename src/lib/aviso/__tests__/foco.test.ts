@@ -50,6 +50,13 @@ describe("focoDoContratoPronto", () => {
     expect(dados.chamadas[0].desde.getTime()).toBe(AGORA - FOCO_DO_AVISO_MS);
   });
 
+  it("não corta o rótulo em 80 antes do tokenizar: CPF perto do corte chega inteiro (o prompt corta depois)", async () => {
+    const titulo = "Venda " + "x".repeat(60) + " CPF 123.456.789-01";
+    const dados = falso([{ id: "o1", aviso: aviso([{ id: "enviar_contrato", alvoId: "d1" }], titulo), title: "t", enviadoHa: ha(1) }]);
+    const foco = await focoDoContratoPronto("5511987654321", ORG, AGORA, dados);
+    expect(foco?.rotulo).toContain("123.456.789-01");
+  });
+
   it("foco expira em 12 h", async () => {
     const dados = falso([{ id: "o1", aviso: CONTRATO, title: "t", enviadoHa: ha(13) }]);
     expect(await focoDoContratoPronto("5511987654321", ORG, AGORA, dados)).toBeNull();
@@ -162,6 +169,12 @@ describe("textoCitaOutroNegocio (o foco só vale para pedido sem negócio citado
     expect(textoCitaOutroNegocio("manda o contrato do Bruno", CODIGO, m, AGORA)).toBe(true);
     expect(textoCitaOutroNegocio("manda o contrato do Bruno, do 21659", CODIGO, m, AGORA)).toBe(false);
     expect(textoCitaOutroNegocio("manda as certidões", CODIGO, m, AGORA)).toBe(false);
+  });
+
+  it("outro código vence a coincidência de nome com o foco", () => {
+    const foco = { negocioId: "d1", rotulo: "Cód 21659 - Diana Silva" };
+    expect(textoCitaOutroNegocio("manda o contrato do 21700 da Maria Silva", foco, null, AGORA)).toBe(true);
+    expect(textoCitaOutroNegocio("manda o contrato da Diana Silva", foco, null, AGORA)).toBe(false);
   });
 
   it("lista vencida pelo TTL não conta", () => {

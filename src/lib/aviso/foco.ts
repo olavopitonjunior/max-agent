@@ -46,8 +46,9 @@ export const dadosDoFoco: DadosDoFoco = {
   },
 };
 
+/** Uma linha, com teto folgado: o corte de 80 é no prompt, DEPOIS do `tokenizar` (cortar antes partiria um CPF e o vazaria cru). */
 function umaLinha(texto: string): string {
-  return texto.replace(/\s+/g, " ").trim().slice(0, 80);
+  return texto.replace(/\s+/g, " ").trim().slice(0, 300);
 }
 
 /**
@@ -123,9 +124,10 @@ export function textoCitaOutroNegocio(
   const doFoco = normalizar(foco.rotulo);
   const palavrasDoFoco = new Set(doFoco.split(" "));
   const codigos = normalizar(texto).match(CODIGO_NO_TEXTO) ?? [];
-  const citaOFoco = codigos.some((c) => palavrasDoFoco.has(c)) || negociosNomeadosNoTexto(texto, [{ id: foco.negocioId, rotulo: foco.rotulo }]).length > 0;
-  if (citaOFoco) return false;
-  if (codigos.length > 0) return true;
+  // Código que não é o do foco vence qualquer coincidência de nome ("o 21700 da Maria Silva" com foco "21659 - Diana Silva").
+  if (codigos.some((c) => !palavrasDoFoco.has(c))) return true;
+  if (codigos.length > 0) return false;
+  if (negociosNomeadosNoTexto(texto, [{ id: foco.negocioId, rotulo: foco.rotulo }]).length > 0) return false;
   const outros = negociosDoMapa(mapa, agora).filter((n) => n.id !== foco.negocioId);
   return negociosNomeadosNoTexto(texto, outros).length > 0;
 }
