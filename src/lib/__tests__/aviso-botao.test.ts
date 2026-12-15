@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { executarEnvioDoAviso } from "../aviso/envio";
 import type { Capability } from "@/graph/policy";
 import type { ContextoDoTurno } from "@/graph/fluxos";
@@ -485,7 +485,40 @@ describe("envio a partir do aviso (contrato pronto)", () => {
   const envio = vi.mocked(executarEnvioDoAviso);
   const RESPOSTA = { reply: "ok", fluxo: null, evento: "aviso_botao_envio_ok", anexos: [], textosDeEnvio: ["t"] };
 
-  beforeEach(() => envio.mockResolvedValue(RESPOSTA));
+  beforeEach(() => {
+    envio.mockResolvedValue(RESPOSTA);
+    // O envio pelo aviso exige a feature `queries` da org, como o caminho do modelo.
+    vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ org1: ["queries"] }));
+    vi.stubEnv("MAX_EXTENDED_QUERIES", "true");
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("feature `queries` desligada na org: indisponível nas 3 ações, nada é consultado", async () => {
+    vi.stubEnv("MAX_EXTENDED_QUERIES", "false");
+    for (const acao of ["enviar_contrato", "enviar_pasta", "enviar_certidoes"]) {
+      const r = await rodar({ payload: `av:row1:${acao}`, row: linha({ aviso: AVISO_ENVIO }) });
+      expect(r.reply).toBe(TEXTO_AVISO_INDISPONIVEL);
+      expect(r.evento).toBe("aviso_botao_queries_desligado");
+    }
+    vi.stubEnv("MAX_EXTENDED_QUERIES", "true");
+    vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ outra: ["queries"] }));
+    expect((await rodar({ payload: "av:row1:enviar_contrato", row: linha({ aviso: AVISO_ENVIO }) })).reply).toBe(TEXTO_AVISO_INDISPONIVEL);
+    expect(envio).not.toHaveBeenCalled();
+  });
+
+  it("ocupado (escrita em aberto): as 3 ações devolvem a resposta de ocupado e não rodam nada", async () => {
+    for (const acao of ["enviar_contrato", "enviar_pasta", "enviar_certidoes"]) {
+      const r = await rodar({ payload: `av:row1:${acao}`, row: linha({ aviso: AVISO_ENVIO }), ocupado: "Antes, termine o pedido." });
+      expect(r.reply).toBe("Antes, termine o pedido.");
+      expect(r.evento).toBe("aviso_botao_ocupado");
+    }
+    expect(envio).not.toHaveBeenCalled();
+  });
+
+  it("o tipo da identidade segue para o envio (rede de segurança)", async () => {
+    await rodar({ payload: "av:row1:enviar_contrato", row: linha({ aviso: AVISO_ENVIO }) });
+    expect(envio).toHaveBeenCalledWith(expect.objectContaining({ kind: "user" }));
+  });
 
   it("o negocioId vem da AÇÃO GRAVADA na linha, nunca do payload; policy, fone e instante vão junto", async () => {
     const r = await rodar({

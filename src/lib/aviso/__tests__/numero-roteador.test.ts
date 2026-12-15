@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { payloadDoNumero, type DadosDoNumero } from "../numero";
 import { acoesNumeradas } from "../render";
 import type { Aviso } from "../schema";
@@ -77,7 +77,11 @@ async function responder(digito: string) {
 beforeEach(() => {
   vi.clearAllMocks();
   envio.mockResolvedValue({ reply: "ok", fluxo: null, evento: "aviso_botao_envio_ok" });
+  // O envio pelo aviso exige a feature `queries` da org.
+  vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ org1: ["queries"] }));
+  vi.stubEnv("MAX_EXTENDED_QUERIES", "true");
 });
+afterEach(() => vi.unstubAllEnvs());
 
 describe("contrato pronto: número -> payload -> roteador (forma do CM)", () => {
   it("o texto numera só as 3 ações de envio (o link 'abrir' não entra)", () => {

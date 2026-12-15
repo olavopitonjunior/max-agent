@@ -1,6 +1,7 @@
 import { query } from "../db";
 import { conversationKey } from "../phone";
-import { REFERENCIA_TTL_MS, type ItemReferenciado, type MapaDeReferencias } from "@/graph/referencias";
+import { negociosNomeadosNoTexto, normalizar } from "@/graph/ancora-do-envio";
+import { negociosDoMapa, REFERENCIA_TTL_MS, type ItemReferenciado, type MapaDeReferencias } from "@/graph/referencias";
 import type { Aviso } from "./schema";
 
 /**
@@ -99,4 +100,32 @@ export function comFocoDoAviso(
   const n = vigente.itens.reduce((m, i) => Math.max(m, i.n), 0) + 1;
   const item: ItemReferenciado = { n, tipo: "negocio", id: foco.negocioId, rotulo: foco.rotulo };
   return { mapa: { ...vigente, itens: [...vigente.itens, item] }, n };
+}
+
+/** Código do título Newcore ("Cód 21658"): 5+ dígitos (o mesmo corte do `negociosNomeadosNoTexto`; menos é lista ou ano). */
+const CODIGO_NO_TEXTO = /(?<!\d)\d{5,}(?!\d)/g;
+
+/**
+ * O texto da pessoa cita OUTRO negócio que não o do foco? Então o foco não vale neste turno: o modelo procura o negócio
+ * citado, em vez de receber o do aviso como "o negócio sem citação".
+ *
+ *  - um código de 5+ dígitos no texto que o rótulo do foco não traz;
+ *  - um negócio da lista vigente (que não é o do foco) citado pelo nome ou pelo código do título.
+ *
+ * Citar o próprio negócio do foco (código ou nome) mantém o foco. Pura.
+ */
+export function textoCitaOutroNegocio(
+  texto: string,
+  foco: FocoDoAviso,
+  mapa: MapaDeReferencias | null,
+  agora: number
+): boolean {
+  const doFoco = normalizar(foco.rotulo);
+  const palavrasDoFoco = new Set(doFoco.split(" "));
+  const codigos = normalizar(texto).match(CODIGO_NO_TEXTO) ?? [];
+  const citaOFoco = codigos.some((c) => palavrasDoFoco.has(c)) || negociosNomeadosNoTexto(texto, [{ id: foco.negocioId, rotulo: foco.rotulo }]).length > 0;
+  if (citaOFoco) return false;
+  if (codigos.length > 0) return true;
+  const outros = negociosDoMapa(mapa, agora).filter((n) => n.id !== foco.negocioId);
+  return negociosNomeadosNoTexto(texto, outros).length > 0;
 }

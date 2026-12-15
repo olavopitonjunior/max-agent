@@ -9,6 +9,7 @@ import type { RespostaDoBotao, LeitorDeAtividade, rotearBotaoDeAtividade } from 
 import { query } from "@/lib/db";
 import { conversationKey } from "@/lib/phone";
 import { subjectDe } from "@/lib/scope";
+import { featureEnabled } from "@/lib/runtime/rollout";
 import { amanhaAs } from "@/lib/window";
 import { PREFIXO_AVISO } from "@/lib/aviso/interativo";
 import { ACOES_AVISO, type AcaoAviso, type Aviso } from "@/lib/aviso/schema";
@@ -231,8 +232,13 @@ export async function rotearBotaoDeAviso(params: {
     if (!alvoId) return resposta(TEXTO_AVISO_INDISPONIVEL, "sem_alvo");
     if (identity.kind !== "user") return resposta(TEXTO_AVISO_INDISPONIVEL, "sem_login");
     if (ctx.politicaIndisponivel) return resposta(TEXTO_AVISO_ERRO, "politica_indisponivel");
+    // Mesma feature do caminho do modelo (`envioNoPrompt`): sem `queries` na org, o envio não existe.
+    if (!featureEnabled("queries", identity.orgId)) return resposta(TEXTO_AVISO_INDISPONIVEL, "queries_desligado");
+    // Como o `concluir`: com escrita em aberto, o toque não corre por cima do pedido.
+    if (params.ocupado) return resposta(params.ocupado, "ocupado");
     return executarEnvioDoAviso({
       acao: acao as "enviar_contrato" | "enviar_pasta" | "enviar_certidoes",
+      kind: identity.kind,
       negocioId: alvoId,
       policy: ctx.policy,
       consultar: deps.consultar,

@@ -15,7 +15,7 @@ import { interceptar, repassarDesconhecido } from "@/lib/aceite";
 import { rotearBotaoDeAtividade } from "@/lib/atividade-botao";
 import { ehPayloadDeAviso, rotearBotaoDeAviso } from "@/lib/aviso-botao";
 import { payloadDoNumero } from "@/lib/aviso/numero";
-import { comFocoDoAviso, focoDoContratoPronto, type FocoDoAviso } from "@/lib/aviso/foco";
+import { comFocoDoAviso, focoDoContratoPronto, textoCitaOutroNegocio, type FocoDoAviso } from "@/lib/aviso/foco";
 import { iniciarAtividade, textoDeOcupado, textoAtividadeNaoLiberada, type OperacaoDeAtividade } from "./atividades";
 import { iniciarPreferencias, preferenciasPermitidas, TEXTO_PREFS_NAO_LIBERADO } from "./preferencias";
 import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
@@ -2328,12 +2328,19 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
   // Newton: texto livre depois do aviso "contrato pronto" ("manda as certidões") sem negócio citado = o do aviso.
   // Só neste nó (turno de modelo, nunca fluxo determinístico), só com `document.send` na política efetiva, e UMA
   // consulta por turno: as voltas seguintes leem o que a volta 0 gravou.
-  const foco: FocoDoAviso | null =
+  const focoDoTurno: FocoDoAviso | null =
     state.toolRounds > 0
       ? state.focoDoAviso
       : deployProfile().agentKey === "newton" && envioNoPrompt
         ? await focoDoContratoPronto(state.inbound.fromPhone, state.identity.orgId, Date.now())
         : null;
+  // O texto cita OUTRO negócio (código ou nome): o foco sai do turno (prompt e item sintético) e o modelo o procura.
+  const foco = focoDoTurno && !textoCitaOutroNegocio(userText, focoDoTurno, state.referencias, Date.now()) ? focoDoTurno : null;
+  // M1 (PII): o rótulo do aviso é título de negócio (nome de cliente, às vezes CPF). Tokeniza como o texto da pessoa e
+  // compartilha o mapa do turno, para o eco do modelo ser destokenizado igual.
+  let mapaTurno = state.piiMap;
+  const focoRotuloTok = foco ? tokenizar(foco.rotulo, mapaTurno) : null;
+  if (focoRotuloTok) mapaTurno = focoRotuloTok.mapa;
   const focoNoMapa = foco ? comFocoDoAviso(state.referencias, foco, Date.now(), turnoDoFoco(state)) : null;
 
   const system = buildSystemPrompt({
@@ -2365,7 +2372,7 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     // Capability sem a tool NESTE turno: o prompt manda não prometer envio (aceite em produção, 05/12/2026: o modelo
     // escreveu a chamada como texto e inventou condição). Sem `document.send`, nada disto existe.
     envioSemFerramenta: envioNoPrompt && !envioOfertado,
-    focoDoAviso: foco && focoNoMapa ? { rotulo: foco.rotulo, n: focoNoMapa.n } : null,
+    focoDoAviso: foco && focoNoMapa && focoRotuloTok ? { rotulo: focoRotuloTok.texto, n: focoNoMapa.n } : null,
   });
 
 
@@ -2395,7 +2402,6 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
    * passa pelo token. Reaproveita `state.piiMap`: se um valor já apareceu
    * numa volta anterior do laço de tools, ganha o MESMO token de novo.
    */
-  let mapaTurno = state.piiMap;
   const historiaTokenizada = history.map((m) => {
     const r = tokenizar(m.content, mapaTurno);
     mapaTurno = r.mapa;

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { comFocoDoAviso, dadosDoFoco, focoDoContratoPronto, FOCO_DO_AVISO_MS, type DadosDoFoco } from "../foco";
+import { comFocoDoAviso, dadosDoFoco, textoCitaOutroNegocio, focoDoContratoPronto, FOCO_DO_AVISO_MS, type DadosDoFoco } from "../foco";
 import { query } from "../../db";
 import type { Aviso } from "../schema";
 import { REFERENCIA_TTL_MS, type MapaDeReferencias } from "@/graph/referencias";
@@ -128,5 +128,44 @@ describe("dadosDoFoco.ultimo (SQL)", () => {
     const [sql, params] = vi.mocked(query).mock.calls.at(-1)!;
     expect(sql).toMatch(/org_id = \$2/);
     expect(params).toEqual(["5511987654321", "org-9", desde]);
+  });
+});
+
+describe("textoCitaOutroNegocio (o foco só vale para pedido sem negócio citado)", () => {
+  const CODIGO: { negocioId: string; rotulo: string } = { negocioId: "d1", rotulo: "Cód 21659 - Venda Rua A" };
+  const mapa = (itens: MapaDeReferencias["itens"]): MapaDeReferencias => ({ criadoEm: AGORA - 60_000, turno: "t0", itens });
+
+  it("sem negócio no texto, o foco fica", () => {
+    expect(textoCitaOutroNegocio("manda as certidões", CODIGO, null, AGORA)).toBe(false);
+    expect(textoCitaOutroNegocio("agora manda o contrato", CODIGO, null, AGORA)).toBe(false);
+  });
+
+  it("o código do próprio foco mantém o foco", () => {
+    expect(textoCitaOutroNegocio("manda o contrato do 21659", CODIGO, null, AGORA)).toBe(false);
+  });
+
+  it("outro código (5+ dígitos) tira o foco", () => {
+    expect(textoCitaOutroNegocio("manda o contrato do 21700", CODIGO, null, AGORA)).toBe(true);
+    expect(textoCitaOutroNegocio("cód 21700, as certidões", CODIGO, null, AGORA)).toBe(true);
+  });
+
+  it("número curto (lista, ano, ordinal) não é código: o foco fica", () => {
+    expect(textoCitaOutroNegocio("manda o 2", CODIGO, null, AGORA)).toBe(false);
+    expect(textoCitaOutroNegocio("manda o contrato de 2026", CODIGO, null, AGORA)).toBe(false);
+  });
+
+  it("outro negócio da lista vigente citado pelo nome tira o foco; o nome do foco o mantém", () => {
+    const m = mapa([
+      { n: 1, tipo: "negocio", id: "d2", rotulo: "Venda do Bruno Almeida" },
+      { n: 2, tipo: "negocio", id: "d1", rotulo: "Cód 21659 - Venda Rua A" },
+    ]);
+    expect(textoCitaOutroNegocio("manda o contrato do Bruno", CODIGO, m, AGORA)).toBe(true);
+    expect(textoCitaOutroNegocio("manda o contrato do Bruno, do 21659", CODIGO, m, AGORA)).toBe(false);
+    expect(textoCitaOutroNegocio("manda as certidões", CODIGO, m, AGORA)).toBe(false);
+  });
+
+  it("lista vencida pelo TTL não conta", () => {
+    const velho = { ...mapa([{ n: 1, tipo: "negocio", id: "d2", rotulo: "Venda do Bruno Almeida" }]), criadoEm: AGORA - REFERENCIA_TTL_MS - 1 };
+    expect(textoCitaOutroNegocio("manda o contrato do Bruno", CODIGO, velho, AGORA)).toBe(false);
   });
 });

@@ -15,7 +15,7 @@ import {
 import { acrescentarReferencias, DOCUMENTOS_COM_CODIGO, numerarLista } from "@/graph/referencias";
 import { ENVIO_NAO_AUTORIZADO } from "@/graph/resposta-do-envio";
 import type { RespostaDoBotao } from "@/lib/atividade-botao";
-import type { ResultadoDeLeitura } from "@/lib/scope";
+import { descartarSeVazou, type ResultadoDeLeitura } from "@/lib/scope";
 
 /**
  * Envio a partir do toque/número do AVISO "contrato pronto" (Newton): `enviar_contrato` (1), `enviar_pasta` (2) e
@@ -62,8 +62,19 @@ function resposta(reply: string, evento: string, extra: Partial<RespostaDoBotao>
   return { reply, fluxo: null, evento: `aviso_botao_${evento}`, ...extra };
 }
 
+/**
+ * A rede de segurança da regra 5, a MESMA do `executarLeitura` do despachante. Aqui qualquer item removido derruba a
+ * resposta (`null`): um envio com parte do contrato do CM descartada não é um envio confiável.
+ */
+function semVazamento(r: ResultadoDeLeitura, kind: "user" | "broker"): ResultadoDeLeitura | null {
+  const seguros = descartarSeVazou(r.items, kind);
+  return seguros.length === r.items.length ? { ...r, items: seguros } : null;
+}
+
 export async function executarEnvioDoAviso(p: {
   acao: AcaoDeEnvio;
+  /** Tipo da identidade: a rede de segurança da regra 5 (`descartarSeVazou`) depende dele, como no despachante. */
+  kind: "user" | "broker";
   negocioId: string;
   policy: readonly string[];
   consultar: ConsultaDoAviso;
@@ -89,6 +100,7 @@ async function enviarArquivo(p: Parameters<typeof executarEnvioDoAviso>[0], tipo
   } catch {
     r = null;
   }
+  if (r) r = semVazamento(r, p.kind);
   if (!r) return resposta(TEXTO_ENVIO_FALHOU, "envio_falha");
 
   const motivo = lerMotivoSemEnvio(r.motivo);
@@ -121,6 +133,7 @@ async function listarPasta(p: Parameters<typeof executarEnvioDoAviso>[0]): Promi
   } catch {
     r = null;
   }
+  if (r) r = semVazamento(r, p.kind);
   if (!r) return resposta(TEXTO_ENVIO_FALHOU, "pasta_falha");
 
   const lidos = r.items.map(lerDocumento);

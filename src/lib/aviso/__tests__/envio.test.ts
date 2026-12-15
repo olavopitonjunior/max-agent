@@ -19,6 +19,7 @@ const consultar = vi.fn();
 function rodar(over: Partial<Parameters<typeof executarEnvioDoAviso>[0]> = {}) {
   return executarEnvioDoAviso({
     acao: "enviar_contrato",
+    kind: "user",
     negocioId: "d1",
     policy: ["document.send", "document.list"],
     consultar,
@@ -167,5 +168,28 @@ describe("recusas e falhas", () => {
     expect(consultar).not.toHaveBeenCalled();
     expect(r.reply).toBe("Você não tem permissão para receber documentos por aqui.");
     expect(r.evento).toBe("aviso_botao_envio_sem_permissao");
+  });
+});
+
+describe("rede de segurança da regra 5 (a mesma do despachante)", () => {
+  it("item com campo proibido ao broker é descartado e a resposta inteira falha: nada sai", async () => {
+    consultar.mockResolvedValue({ items: [item({ titulo: "Venda do João" })], truncated: false });
+    const r = await rodar({ kind: "broker" });
+    expect(r.reply).toBe(TEXTO_ENVIO_FALHOU);
+    expect(r.evento).toBe("aviso_botao_envio_falha");
+    expect(r.anexos ?? []).toEqual([]);
+    expect(r.textosDeEnvio ?? []).toEqual([]);
+  });
+
+  it("na pasta também: item vazado derruba a lista", async () => {
+    consultar.mockResolvedValue({ items: [...lista.items, { ...(lista.items[0] as object), cliente: "Maria" }], truncated: false });
+    const r = await rodar({ acao: "enviar_pasta", kind: "broker" });
+    expect(r.reply).toBe(TEXTO_ENVIO_FALHOU);
+    expect(r.evento).toBe("aviso_botao_pasta_falha");
+  });
+
+  it("usuário da plataforma: nada é descartado, o envio segue", async () => {
+    consultar.mockResolvedValue({ items: [item()], truncated: false });
+    expect((await rodar({ kind: "user" })).evento).toBe("aviso_botao_envio_ok");
   });
 });

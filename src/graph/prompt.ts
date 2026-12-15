@@ -88,6 +88,8 @@ const DELIMITADORES = [
   "resumo_da_conversa",
   "fatos_da_pessoa",
   "nome_da_pessoa",
+  // Newton: o rótulo do negócio do último aviso "contrato pronto" (título do negócio, texto de fora).
+  "negocio_do_aviso",
 ];
 
 /** Cada letra aceita as variantes acentuadas: "usuário" não pode escapar de "usuario". */
@@ -707,11 +709,12 @@ export function buildSystemPrompt(params: {
     parts.push(`\n\n${cercar("fatos_da_pessoa", params.facts.trim())}`);
   }
 
-  // O rótulo vem do aviso (texto de fora): uma linha só, no máximo 80 caracteres.
+  // O rótulo vem do aviso (texto de fora: título do negócio, com nome de cliente): uma linha só, no máximo 80
+  // caracteres, cercado como dado (D1) como o nome da pessoa. A tokenização de PII é de quem monta o parâmetro.
   if (params.focoDoAviso) {
     const rotulo = params.focoDoAviso.rotulo.replace(/\s+/g, " ").trim().slice(0, 80);
     parts.push(
-      `\n\nNegócio do último aviso de contrato pronto: ${rotulo} (número ${params.focoDoAviso.n}). Pedido de documento sem negócio citado é deste.`
+      `\n\nNegócio do último aviso de contrato pronto: ${cercar("negocio_do_aviso", rotulo, true)} (número ${params.focoDoAviso.n}). Pedido de documento sem negócio citado é deste.`
     );
   }
 
