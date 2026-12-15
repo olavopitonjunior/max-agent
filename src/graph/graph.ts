@@ -1392,11 +1392,21 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
     });
     // Fluxo novo (atividade) substitui; senão só fecha o que venceu e deixa o resto como está.
     const fluxo = toque.fluxo ?? (vencido ? atual : undefined);
+    // Envio a partir do aviso (Newton): os anexos e o texto REAL (com o link assinado) seguem o mesmo caminho do
+    // `document.send` do despachante. O update atravessa `cronometrar` -> `blindarEnvioDeDocumento`: o real fica em
+    // `TURNO_CRU` e o state guarda só `[link enviado]`. A resposta do turno é o texto do sistema (uma vez só), e o
+    // histórico guarda `toque.reply`, que já vem sem o link.
+    const textosDeEnvio = toque.textosDeEnvio ?? [];
+    const anexos = toque.anexos ?? [];
+    const replyDoTurno = textosDeEnvio.length > 0 ? textosDeEnvio.join("\n\n") : toque.reply;
     return {
       ...(fluxo !== undefined ? { fluxo } : {}),
-      reply: toque.reply,
+      reply: replyDoTurno,
       messages: [{ role: "user", content: userText }, { role: "assistant", content: toque.reply }],
       toolLog: [{ name: "fluxo", args: { kind: "aviso", ...(state.inbound.buttonPayload ? { botao: true } : { numero: true }) }, outcome: toque.evento }],
+      ...(anexos.length > 0 ? { anexos } : {}),
+      ...(textosDeEnvio.length > 0 ? { textosDeEnvio } : {}),
+      ...(toque.referencias ? { referencias: toque.referencias } : {}),
     };
   }
 
