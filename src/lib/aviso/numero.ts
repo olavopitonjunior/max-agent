@@ -1,6 +1,6 @@
 import { query } from "../db";
 import { conversationKey } from "../phone";
-import { PREFIXO_AVISO } from "./interativo";
+import { idDaAcaoDoAviso } from "./interativo";
 import { acoesNumeradas } from "./render";
 import type { Aviso } from "./schema";
 
@@ -102,9 +102,7 @@ export async function payloadDoNumero(
 
   if (await dados.houveRespostaDepois(fone, enviadoEm)) return null;
 
-  // Na lista cada linha é uma ação com o seu alvo: o id da ação se repete, o alvoId não.
-  if (ultimo.aviso.forma === "lista" && escolhida.alvoId) {
-    return `${PREFIXO_AVISO}${ultimo.id}:item:${escolhida.alvoId}`;
-  }
-  return `${PREFIXO_AVISO}${ultimo.id}:${escolhida.id}`;
+  // Na lista cada linha é uma ação com o seu alvo (o id da ação se repete, o alvoId não); quando é o alvo que se
+  // repete (contrato pronto), a ação vai pelo próprio id. Mesma regra dos ids das linhas da Meta.
+  return idDaAcaoDoAviso(ultimo.aviso, ultimo.id, escolhida, ultimo.aviso.forma === "lista");
 }

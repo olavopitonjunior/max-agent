@@ -71,7 +71,7 @@ function toque(rowId: string, acao: string, messageId: string, fone = FONE) {
     identity: usuario,
     ctx: { texto: "x", messageId, policy: ["form.create", "activity.write", "activity.list"], agora: Date.now(), orgName: "Imob" },
     ler: vi.fn(),
-    deps: { executar, enfileirar: enqueue, reagir, rotearAtividade },
+    deps: { executar, enfileirar: enqueue, reagir, rotearAtividade, consultar: vi.fn() },
   });
 }
 

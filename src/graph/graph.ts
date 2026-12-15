@@ -15,6 +15,7 @@ import { interceptar, repassarDesconhecido } from "@/lib/aceite";
 import { rotearBotaoDeAtividade } from "@/lib/atividade-botao";
 import { ehPayloadDeAviso, rotearBotaoDeAviso } from "@/lib/aviso-botao";
 import { payloadDoNumero } from "@/lib/aviso/numero";
+import { comFocoDoAviso, focoDoContratoPronto, textoCitaOutroNegocio, type FocoDoAviso } from "@/lib/aviso/foco";
 import { iniciarAtividade, textoDeOcupado, textoAtividadeNaoLiberada, type OperacaoDeAtividade } from "./atividades";
 import { iniciarPreferencias, preferenciasPermitidas, TEXTO_PREFS_NAO_LIBERADO } from "./preferencias";
 import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
@@ -621,6 +622,16 @@ export const MaxState = Annotation.Root({
   }),
 
   /**
+   * Newton: o negócio do último aviso "contrato pronto" (até 12 h), calculado UMA vez por turno no `answer` (volta 0) e
+   * lido pelas voltas seguintes e pelo `tools`. Do turn: zerado no `RESET_DO_TURN`. Só o código transforma isto em
+   * referência (`comFocoDoAviso`); o id nunca vai ao prompt.
+   */
+  focoDoAviso: Annotation<FocoDoAviso | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
+  }),
+
+  /**
    * G6 — o que o teto de tamanho cortou da última resposta. Atravessa UM turn
    * (como a pendência): se a mensagem seguinte pede o resto, o `continuar`
    * manda; qualquer outra coisa o descarta.
@@ -1174,15 +1185,29 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
         enfileirar: async (p) => (await import("@/lib/outbox")).enqueue(p),
         reagir: sendReaction,
         rotearAtividade: rotearBotaoDeAtividade,
+        consultar: (verb, args) => consultarEscopo({ orgId: state.identity.orgId, rawPhone: state.inbound.fromPhone,
+          subject: subjectDe(state.identity), verb: verb as never, args }),
       },
     });
     // Fluxo novo (atividade) substitui; senão só fecha o que venceu e deixa o resto como está.
     const fluxo = toque.fluxo ?? (vencido ? atual : undefined);
+    // Envio a partir do aviso (Newton): os anexos e o texto REAL (com o link assinado) seguem o mesmo caminho do
+    // `document.send` do despachante. O update atravessa `cronometrar` -> `blindarEnvioDeDocumento`: o real fica em
+    // `TURNO_CRU` e o state guarda só `[link enviado]`. A resposta do turno é o texto do sistema (uma vez só), e o
+    // histórico guarda `toque.reply`, que já vem sem o link.
+    const textosDeEnvio = toque.textosDeEnvio ?? [];
+    const anexos = toque.anexos ?? [];
+    const replyDoTurno = textosDeEnvio.length > 0 ? textosDeEnvio.join("\n\n") : toque.reply;
     return {
       ...(fluxo !== undefined ? { fluxo } : {}),
-      reply: toque.reply,
+      reply: replyDoTurno,
       messages: [{ role: "user", content: userText }, { role: "assistant", content: toque.reply }],
       toolLog: [{ name: "fluxo", args: { kind: "aviso", ...(state.inbound.buttonPayload ? { botao: true } : { numero: true }) }, outcome: toque.evento }],
+      ...(anexos.length > 0 ? { anexos } : {}),
+      ...(textosDeEnvio.length > 0 ? { textosDeEnvio } : {}),
+      ...(toque.referencias ? { referencias: toque.referencias } : {}),
+      // A pasta ("2") deixa a pergunta "qual arquivo?" em aberto, como o despachante: a resposta seguinte é casada com os listados.
+      ...(toque.envioEmAberto ? { envioEmAberto: toque.envioEmAberto } : {}),
     };
   }
 
@@ -1990,6 +2015,24 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
       ? oferta.entradas.some((e) => e.nome === "enviar_documento")
       : state.toolsOferecidas.includes("enviar_documento");
 
+  // Newton: texto livre depois do aviso "contrato pronto" ("manda as certidões") sem negócio citado = o do aviso.
+  // Só neste nó (turno de modelo, nunca fluxo determinístico), só com `document.send` na política efetiva, e UMA
+  // consulta por turno: as voltas seguintes leem o que a volta 0 gravou.
+  const focoDoTurno: FocoDoAviso | null =
+    state.toolRounds > 0
+      ? state.focoDoAviso
+      : deployProfile().agentKey === "newton" && envioNoPrompt
+        ? await focoDoContratoPronto(state.inbound.fromPhone, state.identity.orgId, Date.now())
+        : null;
+  // O texto cita OUTRO negócio (código ou nome): o foco sai do turno (prompt e item sintético) e o modelo o procura.
+  const foco = focoDoTurno && !textoCitaOutroNegocio(userText, focoDoTurno, state.referencias, Date.now()) ? focoDoTurno : null;
+  // M1 (PII): o rótulo do aviso é título de negócio (nome de cliente, às vezes CPF). Tokeniza como o texto da pessoa e
+  // compartilha o mapa do turno, para o eco do modelo ser destokenizado igual.
+  let mapaTurno = state.piiMap;
+  const focoRotuloTok = foco ? tokenizar(foco.rotulo, mapaTurno) : null;
+  if (focoRotuloTok) mapaTurno = focoRotuloTok.mapa;
+  const focoNoMapa = foco ? comFocoDoAviso(state.referencias, foco, Date.now(), turnoDoFoco(state)) : null;
+
   const system = buildSystemPrompt({
     orgName: state.identity.orgName,
     userName: displayName(state.identity),
@@ -2019,6 +2062,7 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     // Capability sem a tool NESTE turno: o prompt manda não prometer envio (aceite em produção, 05/12/2026: o modelo
     // escreveu a chamada como texto e inventou condição). Sem `document.send`, nada disto existe.
     envioSemFerramenta: envioNoPrompt && !envioOfertado,
+    focoDoAviso: foco && focoNoMapa && focoRotuloTok ? { rotulo: focoRotuloTok.texto, n: focoNoMapa.n } : null,
   });
 
 
@@ -2031,7 +2075,7 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
   // Só a volta 0 grava: as seguintes herdam a oferta do turn.
   // O pedido que abriu o envio: o desta mensagem, se ela pede o arquivo; na confirmação ("Si"), o que o turno anterior guardou.
   const pedidoDoEnvio = continuaEnvio !== "" ? pedidoAnterior : pedidoQueAbreOEnvio(userText) ? userText : null;
-  const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null, envioOfertado: oferecidas.includes("enviar_documento") ? { em: Date.now(), pedido: pedidoDoEnvio } : null, ...(envioAberto?.resposta === "fora" ? { envioEmAberto: null } : {}) }
+  const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null, focoDoAviso: foco, envioOfertado: oferecidas.includes("enviar_documento") ? { em: Date.now(), pedido: pedidoDoEnvio } : null, ...(envioAberto?.resposta === "fora" ? { envioEmAberto: null } : {}) }
     : clarification?.options.length ? { queryOptions: { subjectKey: stageSubject, createdAt: Date.now(),
         options: clarification.options, offset: 0, numbered: false } } : {};
   // Turno que responde à pergunta de envio em aberto: a tool de envio diz que só o anexo listado vale (fix round 3).
@@ -2048,7 +2092,6 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
    * passa pelo token. Reaproveita `state.piiMap`: se um valor já apareceu
    * numa volta anterior do laço de tools, ganha o MESMO token de novo.
    */
-  let mapaTurno = state.piiMap;
   const historiaTokenizada = history.map((m) => {
     const r = tokenizar(m.content, mapaTurno);
     mapaTurno = r.mapa;
@@ -2442,6 +2485,15 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
  * Este nó **não chama modelo**, então não produz `usage` — e é justamente por
  * isso que ele não pode tocar no campo.
  */
+/**
+ * O `turno` do mapa que o foco do aviso cria quando não há lista vigente. Distinto do `messageId` de propósito: com o
+ * mesmo turno, uma lista lida neste turno (`numerarLista`) CONTINUARIA a numeração depois do item sintético (a pessoa
+ * veria a lista começar em 2). Com este, a lista nova recomeça do 1 e substitui o mapa, como sempre.
+ */
+function turnoDoFoco(state: Pick<MaxStateType, "inbound">): string {
+  return `foco:${state.inbound.messageId}`;
+}
+
 async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
   const chamadas = state.pendingToolCalls;
   if (chamadas.length === 0) return { pendingToolCalls: [] };
@@ -2470,13 +2522,15 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
   const textoDoEnvio = escolhaDoNegocio && state.negociosDaPergunta
     ? state.negociosDaPergunta.pedido
     : textoDoPedidoDeEnvio({ texto: textoDoTurno(state), anterior: state.envioAnterior, agora: Date.now(), ttlMs: REFERENCIA_TTL_MS });
+  // O foco do aviso entra no mapa só para ESTE despacho; o state só o recebe se o turno o usar (ver o fim do nó).
+  const sintetico = state.focoDoAviso ? comFocoDoAviso(state.referencias, state.focoDoAviso, Date.now(), turnoDoFoco(state)) : null;
   const dispatch = (calls: typeof chamadas) => despacharLeituras({
     chamadas: calls,
     oferecidas: oferecidasDaVolta(state),
     policy: state.policy,
     identity: state.identity,
     fromPhone: state.inbound.fromPhone,
-    referencias: state.referencias,
+    referencias: sintetico?.mapa ?? state.referencias,
     turno: state.inbound.messageId,
     // "Si" depois de um pedido de arquivo: o pedido que abriu o envio vale junto com a confirmação (só para envio).
     texto: chamadas.some((c) => c.name === "enviar_documento") ? textoDoEnvio : textoDoTurno(state),
@@ -2537,6 +2591,12 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
 
   const envioEmAberto = envioEmAbertoDaVolta(state, trilha, resultados);
   const negociosDaPergunta = negociosDaPerguntaDaVolta(trilha, resultados, textoDoEnvio);
+  // O mapa com o foco só substitui a última lista da pessoa se o turno USOU a referência sintética. O despachante
+  // devolve o mesmo objeto quando não mexeu no mapa; nesse caso o foco só conta se o modelo apontou o número dele.
+  if (sintetico && referencias === sintetico.mapa) {
+    const usouOFoco = trilha.some((t) => String(t.args?.numero ?? "").trim() === String(sintetico.n));
+    referencias = usouOFoco ? sintetico.mapa : state.referencias;
+  }
   return {
     pendingToolCalls: [],
     googleRefs: referencias !== state.referencias ? null : state.googleRefs,
@@ -3129,6 +3189,8 @@ export const RESET_DO_TURN = {
     toolsOferecidas: [],
     // Lido do turno anterior pelo `gate`, no começo de cada turno.
     envioAnterior: null,
+    // O foco do aviso é do turn (12 h de janela, mas a consulta roda de novo a cada turno).
+    focoDoAviso: null,
     timings: [],
     politicaIndisponivel: false,
     // M1 (PII) — mapa de tokenização é DO TURN. Ver o comentário no Annotation.

@@ -10,6 +10,9 @@ import {
   type OperacaoDeAtividade,
 } from "@/graph/atividades";
 import { podeEscrever } from "@/graph/tools";
+import type { AnexoDeSaida } from "@/graph/documentos";
+import type { MapaDeReferencias } from "@/graph/referencias";
+import type { EnvioEmAberto } from "@/graph/graph";
 
 /**
  * Roteamento do toque num botão de atividade: payload `atv:<id>:concluir|comentar|recusar`
@@ -62,6 +65,16 @@ export interface RespostaDoBotao {
   /** `null` = nenhum fluxo aberto por este toque. */
   fluxo: Fluxo | null;
   evento: string;
+  /**
+   * Só o envio a partir do aviso (`aviso/envio.ts`): os arquivos a ANEXAR e o texto REAL do sistema (com o link
+   * assinado), no mesmo formato que o despachante devolve. O `reply` já vem sem o link.
+   */
+  anexos?: AnexoDeSaida[];
+  textosDeEnvio?: string[];
+  /** Só a pasta ("2"): o mapa de arquivos numerados, para a resposta seguinte ("manda a matrícula") resolver. */
+  referencias?: MapaDeReferencias | null;
+  /** Só a pasta ("2"): a pergunta "qual arquivo?" em aberto, como o `listar_documentos`/`enviar_documento` deixa no grafo. */
+  envioEmAberto?: EnvioEmAberto | null;
 }
 
 export const TEXTO_BOTAO_SEM_LEITURA =

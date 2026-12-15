@@ -9,9 +9,11 @@ import type { RespostaDoBotao, LeitorDeAtividade, rotearBotaoDeAtividade } from 
 import { query } from "@/lib/db";
 import { conversationKey } from "@/lib/phone";
 import { subjectDe } from "@/lib/scope";
+import { featureEnabled } from "@/lib/runtime/rollout";
 import { amanhaAs } from "@/lib/window";
 import { PREFIXO_AVISO } from "@/lib/aviso/interativo";
 import { ACOES_AVISO, type AcaoAviso, type Aviso } from "@/lib/aviso/schema";
+import { executarEnvioDoAviso, type ConsultaDoAviso } from "@/lib/aviso/envio";
 
 /**
  * Toque num botão (ou linha de lista) de AVISO: payload `av:<rowId>:<acao>` ou
@@ -155,10 +157,13 @@ export interface DepsDoAviso {
   enfileirar: typeof enqueue;
   reagir: typeof sendReaction;
   rotearAtividade: typeof rotearBotaoDeAtividade;
+  /** `scope-query` deste usuário (o `consultarEscopo` do grafo): o envio de documentos (`enviar_*`) pede ao CM por aqui. */
+  consultar: ConsultaDoAviso;
   /** Padrão: o banco. */
   dados?: DadosDoAviso;
 }
 
+const DE_ENVIO: ReadonlySet<AcaoAviso> = new Set(["enviar_contrato", "enviar_pasta", "enviar_certidoes"]);
 const COM_LINK: ReadonlySet<AcaoAviso> = new Set(["abrir", "ver_formulario", "ver_proposta"]);
 const COM_TRAVA: ReadonlySet<AcaoAviso> = new Set(["reenviar_link", "adiar_1d", "lembrar_amanha"]);
 
@@ -210,12 +215,40 @@ export async function rotearBotaoDeAviso(params: {
   if (ctx.agora - enviadoEm > AVISO_VALIDADE_MS) return resposta(TEXTO_AVISO_EXPIRADO, "expirado");
 
   // Botão: a ação tem de estar no aviso. Lista: a linha tocada é a ação com aquele `alvoId`.
-  const item = parsed.acao
-    ? aviso.acoes.find((a) => a.id === parsed.acao)
-    : aviso.acoes.find((a) => a.alvoId === parsed.alvoId);
+  const doAlvo = parsed.acao ? [] : aviso.acoes.filter((a) => a.alvoId === parsed.alvoId);
+  // `item:<alvoId>` com o mesmo alvo em mais de uma ação (contrato pronto: 3 envios do mesmo negócio) é ambíguo: nunca
+  // adivinha a primeira (mandaria o contrato por um "2"). Os ids nunca geram isso (`idDaAcaoDoAviso`); payload antigo
+  // ou forjado cai aqui.
+  if (doAlvo.length > 1) return resposta(TEXTO_AVISO_INDISPONIVEL, "acao_ambigua");
+  const item = parsed.acao ? aviso.acoes.find((a) => a.id === parsed.acao) : doAlvo[0];
   if (!item) return resposta(TEXTO_AVISO_INDISPONIVEL, "acao_fora_do_aviso");
   const acao = item.id;
   const alvoId = item.alvoId ?? null;
+
+  // Envio de documento ("contrato pronto"): o negócio é o `alvoId` GRAVADO na ação da linha, nunca algo do payload.
+  // Só usuário da plataforma recebe documento (o corretor comissionado nunca). Sem trava `aviso_toque`: pedir o PDF
+  // de novo é legítimo, e o freio de envios por hora é o do CM. Sem reação ✅ (a resposta já é o arquivo).
+  if (DE_ENVIO.has(acao)) {
+    if (!alvoId) return resposta(TEXTO_AVISO_INDISPONIVEL, "sem_alvo");
+    if (identity.kind !== "user") return resposta(TEXTO_AVISO_INDISPONIVEL, "sem_login");
+    if (ctx.politicaIndisponivel) return resposta(TEXTO_AVISO_ERRO, "politica_indisponivel");
+    // Mesma feature do caminho do modelo (`envioNoPrompt`): sem `queries` na org, o envio não existe.
+    if (!featureEnabled("queries", identity.orgId)) return resposta(TEXTO_AVISO_INDISPONIVEL, "queries_desligado");
+    // Como o `concluir`: com escrita em aberto, o toque não corre por cima do pedido.
+    if (params.ocupado) return resposta(params.ocupado, "ocupado");
+    return executarEnvioDoAviso({
+      acao: acao as "enviar_contrato" | "enviar_pasta" | "enviar_certidoes",
+      kind: identity.kind,
+      negocioId: alvoId,
+      policy: ctx.policy,
+      consultar: deps.consultar,
+      fromPhone: inbound.fromPhone,
+      inboundEmMs: inbound.timestampMs,
+      agora: ctx.agora,
+      turno: inbound.messageId,
+      ...(aviso.negocio ? { rotuloDoNegocio: aviso.negocio } : {}),
+    });
+  }
 
   // Links: só devolve o que o próprio aviso já mostrou. Sem escrita, sem trava, sem reação.
   if (COM_LINK.has(acao)) {
