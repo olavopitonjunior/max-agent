@@ -21,6 +21,9 @@ export const ACOES_AVISO = [
   "concluir",
   "adiar_1d",
   "criar_atividade",
+  "enviar_contrato",
+  "enviar_pasta",
+  "enviar_certidoes",
 ] as const;
 
 export type NivelAviso = (typeof NIVEIS_AVISO)[number];

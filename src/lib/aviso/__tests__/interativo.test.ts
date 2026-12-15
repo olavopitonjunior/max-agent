@@ -43,6 +43,9 @@ describe("interativoDoAviso", () => {
       concluir: "✅ Concluir",
       adiar_1d: "📅 Adiar 1 dia",
       criar_atividade: "➕ Próximo passo",
+      enviar_contrato: "📄 Contrato em PDF",
+      enviar_pasta: "📁 Docs da pasta",
+      enviar_certidoes: "🧾 Certidões (ZIP)",
     });
     for (const r of Object.values(ROTULOS_BOTAO)) expect(Array.from(r).length).toBeLessThanOrEqual(20);
   });

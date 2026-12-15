@@ -26,6 +26,9 @@ export const ROTULOS_BOTAO: Readonly<Record<AcaoAviso, string>> = {
   concluir: "✅ Concluir",
   adiar_1d: "📅 Adiar 1 dia",
   criar_atividade: "➕ Próximo passo",
+  enviar_contrato: "📄 Contrato em PDF",
+  enviar_pasta: "📁 Docs da pasta",
+  enviar_certidoes: "🧾 Certidões (ZIP)",
 };
 
 /** Limites da Cloud API (ver também `lib/interativo.ts`). */
