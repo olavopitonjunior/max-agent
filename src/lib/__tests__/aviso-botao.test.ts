@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { executarEnvioDoAviso } from "../aviso/envio";
 import type { Capability } from "@/graph/policy";
 import type { ContextoDoTurno } from "@/graph/fluxos";
 import type { InboundMessage } from "@/lib/transport";
@@ -17,6 +18,8 @@ import {
   type DadosDoAviso,
   type LinhaDoAviso,
 } from "../aviso-botao";
+
+vi.mock("../aviso/envio", () => ({ executarEnvioDoAviso: vi.fn(), TEXTO_ENVIO_FALHOU: "x" }));
 
 /**
  * Roteador do toque `av:` (M6), com banco e transporte de mentira. A trava real
@@ -119,6 +122,7 @@ const executar = vi.fn();
 const enfileirar = vi.fn();
 const reagir = vi.fn();
 const rotearAtividade = vi.fn();
+const consultar = vi.fn();
 
 function rodar(over: {
   payload?: string;
@@ -138,7 +142,7 @@ function rodar(over: {
     ctx: ctx(over.c),
     ler: vi.fn(),
     ocupado: over.ocupado,
-    deps: { executar, enfileirar, reagir, rotearAtividade, dados: banco } as never,
+    deps: { executar, enfileirar, reagir, rotearAtividade, consultar, dados: banco } as never,
   });
 }
 
@@ -465,5 +469,96 @@ describe("lista (item:<alvoId>)", () => {
   it("alvoId que não está no aviso: indisponível", async () => {
     const r = await rodar({ payload: "av:row1:item:outro", row: linha({ aviso: LISTA }) });
     expect(r.reply).toBe(TEXTO_AVISO_INDISPONIVEL);
+  });
+});
+
+describe("envio a partir do aviso (contrato pronto)", () => {
+  const AVISO_ENVIO: Aviso = {
+    ...AVISO,
+    evento: "contrato_pronto",
+    acoes: [
+      { id: "enviar_contrato", alvoId: "d1" },
+      { id: "enviar_pasta", alvoId: "d1" },
+      { id: "enviar_certidoes", alvoId: "d1" },
+    ],
+  };
+  const envio = vi.mocked(executarEnvioDoAviso);
+  const RESPOSTA = { reply: "ok", fluxo: null, evento: "aviso_botao_envio_ok", anexos: [], textosDeEnvio: ["t"] };
+
+  beforeEach(() => envio.mockResolvedValue(RESPOSTA));
+
+  it("o negocioId vem da AÇÃO GRAVADA na linha, nunca do payload; policy, fone e instante vão junto", async () => {
+    const r = await rodar({
+      payload: "av:row1:enviar_contrato",
+      row: linha({ aviso: AVISO_ENVIO, deal_id: "outro" }),
+      c: { policy: ["document.send", "document.list"] },
+    });
+    expect(r).toBe(RESPOSTA);
+    expect(envio).toHaveBeenCalledTimes(1);
+    expect(envio).toHaveBeenCalledWith(
+      expect.objectContaining({
+        acao: "enviar_contrato",
+        negocioId: "d1",
+        policy: ["document.send", "document.list"],
+        consultar,
+        fromPhone: FONE,
+        inboundEmMs: AGORA,
+        agora: AGORA,
+        turno: "wamid.T1",
+      })
+    );
+    expect(executar).not.toHaveBeenCalled();
+    expect(reagir).not.toHaveBeenCalled();
+  });
+
+  it("as 3 ações chamam o envio; sem trava aviso_toque (pedir de novo é legítimo)", async () => {
+    const banco = dados(linha({ aviso: AVISO_ENVIO }));
+    for (const acao of ["enviar_contrato", "enviar_pasta", "enviar_certidoes"]) {
+      await rodar({ payload: `av:row1:${acao}`, banco });
+      await rodar({ payload: `av:row1:${acao}`, banco, inb: { messageId: "wamid.T2" } });
+    }
+    expect(envio).toHaveBeenCalledTimes(6);
+    expect(banco.reivindicar).not.toHaveBeenCalled();
+  });
+
+  it("toque numa linha de lista (alvoId) também resolve a ação gravada", async () => {
+    await rodar({ payload: "av:row1:item:d1", row: linha({ aviso: AVISO_ENVIO }) });
+    expect(envio).toHaveBeenCalledWith(expect.objectContaining({ acao: "enviar_contrato", negocioId: "d1" }));
+  });
+
+  it("ação sem alvoId gravado: aviso indisponível, nada é chamado", async () => {
+    const semAlvo: Aviso = { ...AVISO_ENVIO, acoes: [{ id: "enviar_contrato" }] };
+    const r = await rodar({ payload: "av:row1:enviar_contrato", row: linha({ aviso: semAlvo }) });
+    expect(r.reply).toBe(TEXTO_AVISO_INDISPONIVEL);
+    expect(envio).not.toHaveBeenCalled();
+  });
+
+  it("a autoridade da linha vale: outro telefone, outra org, não enviado e expirado nunca chegam ao envio", async () => {
+    const p = "av:row1:enviar_contrato";
+    const av = { aviso: AVISO_ENVIO };
+    expect((await rodar({ payload: p, row: linha({ ...av, phone: "5511900000000" }) })).reply).toBe(TEXTO_AVISO_INDISPONIVEL);
+    expect((await rodar({ payload: p, row: linha({ ...av, org_id: "org2" }) })).reply).toBe(TEXTO_AVISO_INDISPONIVEL);
+    expect((await rodar({ payload: p, row: linha({ ...av, status: "queued" }) })).reply).toBe(TEXTO_AVISO_INDISPONIVEL);
+    expect((await rodar({ payload: p, row: linha({ ...av, audience: "deal_party" }) })).reply).toBe(TEXTO_AVISO_INDISPONIVEL);
+    expect((await rodar({ payload: p, row: linha({ ...av, sent_at: new Date(AGORA - AVISO_VALIDADE_MS - 1) }) })).reply).toBe(TEXTO_AVISO_EXPIRADO);
+    expect(envio).not.toHaveBeenCalled();
+  });
+
+  it("ação de envio que o aviso não tem: fora do aviso (um aviso de formulário não manda contrato)", async () => {
+    const r = await rodar({ payload: "av:row1:enviar_contrato", row: linha() });
+    expect(r.reply).toBe(TEXTO_AVISO_INDISPONIVEL);
+    expect(envio).not.toHaveBeenCalled();
+  });
+
+  it("corretor (não é usuário da plataforma) nunca recebe: indisponível, sem consulta", async () => {
+    const r = await rodar({ payload: "av:row1:enviar_contrato", row: linha({ aviso: AVISO_ENVIO }), identity: corretor });
+    expect(r.reply).toBe(TEXTO_AVISO_INDISPONIVEL);
+    expect(envio).not.toHaveBeenCalled();
+  });
+
+  it("política indisponível: erro fixo, sem consulta", async () => {
+    const r = await rodar({ payload: "av:row1:enviar_contrato", row: linha({ aviso: AVISO_ENVIO }), c: { politicaIndisponivel: true } });
+    expect(r.reply).toBe(TEXTO_AVISO_ERRO);
+    expect(envio).not.toHaveBeenCalled();
   });
 });

@@ -98,6 +98,23 @@ describe("payloadDoNumero", () => {
     expect(await payloadDoNumero(FONE, "3", AGORA, dados(ultimo({ aviso })))).toBeNull();
   });
 
+  it("contrato pronto: 1/2/3 viram as ações de envio, e a resposta posterior do Max vence o número", async () => {
+    const aviso: Aviso = {
+      ...BASE,
+      evento: "contrato_pronto",
+      acoes: [
+        { id: "enviar_contrato", alvoId: "d1" },
+        { id: "enviar_pasta", alvoId: "d1" },
+        { id: "enviar_certidoes", alvoId: "d1" },
+      ],
+    } as Aviso;
+    expect(await payloadDoNumero(FONE, "1", AGORA, dados(ultimo({ aviso })))).toBe("av:row1:enviar_contrato");
+    expect(await payloadDoNumero(FONE, "2", AGORA, dados(ultimo({ aviso })))).toBe("av:row1:enviar_pasta");
+    expect(await payloadDoNumero(FONE, "3", AGORA, dados(ultimo({ aviso })))).toBe("av:row1:enviar_certidoes");
+    // Houve conversa depois do aviso: o "2" é outra coisa, não "pasta".
+    expect(await payloadDoNumero(FONE, "2", AGORA, dados(ultimo({ aviso }), true))).toBeNull();
+  });
+
   it("lista: a linha escolhida vai pelo alvoId (item), não pelo id da ação repetido", async () => {
     const aviso: Aviso = {
       ...BASE,

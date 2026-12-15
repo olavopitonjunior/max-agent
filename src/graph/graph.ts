@@ -1386,6 +1386,8 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
         enfileirar: async (p) => (await import("@/lib/outbox")).enqueue(p),
         reagir: sendReaction,
         rotearAtividade: rotearBotaoDeAtividade,
+        consultar: (verb, args) => consultarEscopo({ orgId: state.identity.orgId, rawPhone: state.inbound.fromPhone,
+          subject: subjectDe(state.identity), verb: verb as never, args }),
       },
     });
     // Fluxo novo (atividade) substitui; senão só fecha o que venceu e deixa o resto como está.

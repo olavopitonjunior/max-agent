@@ -12,6 +12,7 @@ import { subjectDe } from "@/lib/scope";
 import { amanhaAs } from "@/lib/window";
 import { PREFIXO_AVISO } from "@/lib/aviso/interativo";
 import { ACOES_AVISO, type AcaoAviso, type Aviso } from "@/lib/aviso/schema";
+import { executarEnvioDoAviso, type ConsultaDoAviso } from "@/lib/aviso/envio";
 
 /**
  * Toque num botão (ou linha de lista) de AVISO: payload `av:<rowId>:<acao>` ou
@@ -155,10 +156,13 @@ export interface DepsDoAviso {
   enfileirar: typeof enqueue;
   reagir: typeof sendReaction;
   rotearAtividade: typeof rotearBotaoDeAtividade;
+  /** `scope-query` deste usuário (o `consultarEscopo` do grafo): o envio de documentos (`enviar_*`) pede ao CM por aqui. */
+  consultar: ConsultaDoAviso;
   /** Padrão: o banco. */
   dados?: DadosDoAviso;
 }
 
+const DE_ENVIO: ReadonlySet<AcaoAviso> = new Set(["enviar_contrato", "enviar_pasta", "enviar_certidoes"]);
 const COM_LINK: ReadonlySet<AcaoAviso> = new Set(["abrir", "ver_formulario", "ver_proposta"]);
 const COM_TRAVA: ReadonlySet<AcaoAviso> = new Set(["reenviar_link", "adiar_1d", "lembrar_amanha"]);
 
@@ -216,6 +220,26 @@ export async function rotearBotaoDeAviso(params: {
   if (!item) return resposta(TEXTO_AVISO_INDISPONIVEL, "acao_fora_do_aviso");
   const acao = item.id;
   const alvoId = item.alvoId ?? null;
+
+  // Envio de documento ("contrato pronto"): o negócio é o `alvoId` GRAVADO na ação da linha, nunca algo do payload.
+  // Só usuário da plataforma recebe documento (o corretor comissionado nunca). Sem trava `aviso_toque`: pedir o PDF
+  // de novo é legítimo, e o freio de envios por hora é o do CM. Sem reação ✅ (a resposta já é o arquivo).
+  if (DE_ENVIO.has(acao)) {
+    if (!alvoId) return resposta(TEXTO_AVISO_INDISPONIVEL, "sem_alvo");
+    if (identity.kind !== "user") return resposta(TEXTO_AVISO_INDISPONIVEL, "sem_login");
+    if (ctx.politicaIndisponivel) return resposta(TEXTO_AVISO_ERRO, "politica_indisponivel");
+    return executarEnvioDoAviso({
+      acao: acao as "enviar_contrato" | "enviar_pasta" | "enviar_certidoes",
+      negocioId: alvoId,
+      policy: ctx.policy,
+      consultar: deps.consultar,
+      fromPhone: inbound.fromPhone,
+      inboundEmMs: inbound.timestampMs,
+      agora: ctx.agora,
+      turno: inbound.messageId,
+      ...(aviso.negocio ? { rotuloDoNegocio: aviso.negocio } : {}),
+    });
+  }
 
   // Links: só devolve o que o próprio aviso já mostrou. Sem escrita, sem trava, sem reação.
   if (COM_LINK.has(acao)) {
