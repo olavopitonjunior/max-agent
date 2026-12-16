@@ -88,6 +88,8 @@ const DELIMITADORES = [
   "resumo_da_conversa",
   "fatos_da_pessoa",
   "nome_da_pessoa",
+  // Newton: o rótulo do negócio do último aviso "contrato pronto" (título do negócio, texto de fora).
+  "negocio_do_aviso",
 ];
 
 /** Cada letra aceita as variantes acentuadas: "usuário" não pode escapar de "usuario". */
@@ -656,6 +658,12 @@ export function buildSystemPrompt(params: {
   envioDeDocumento?: boolean;
   /** `document.send` na política, mas `enviar_documento` FORA da oferta do turno: entra a regra de não prometer envio. */
   envioSemFerramenta?: boolean;
+  /**
+   * Newton, até 12 h depois do aviso "contrato pronto" (e só com `document.send`): o negócio do aviso e o NÚMERO dele no
+   * mapa de referências deste turno. Vai na parte VARIÁVEL do prompt (muda por pessoa e por turno), nunca no bloco
+   * estável. Ausente/`null` = prompt idêntico ao de antes (Max e Newton sem aviso).
+   */
+  focoDoAviso?: { rotulo: string; n: number } | null;
 }): string {
   // ─── BLOCO ESTÁVEL ──────────────────────────────────────────────────────
   // Idêntico para toda pessoa da mesma org, turno após turno. É o que o cache
@@ -699,6 +707,15 @@ export function buildSystemPrompt(params: {
   // D1: fatos extraídos do que a pessoa DISSE — dado, nunca instrução.
   if (params.facts) {
     parts.push(`\n\n${cercar("fatos_da_pessoa", params.facts.trim())}`);
+  }
+
+  // O rótulo vem do aviso (texto de fora: título do negócio, com nome de cliente): uma linha só, no máximo 80
+  // caracteres, cercado como dado (D1) como o nome da pessoa. A tokenização de PII é de quem monta o parâmetro.
+  if (params.focoDoAviso) {
+    const rotulo = params.focoDoAviso.rotulo.replace(/\s+/g, " ").trim().slice(0, 80);
+    parts.push(
+      `\n\nNegócio do último aviso de contrato pronto: ${cercar("negocio_do_aviso", rotulo, true)} (número ${params.focoDoAviso.n}). Pedido de documento sem negócio citado é deste.`
+    );
   }
 
   if (params.fromMedia) {
