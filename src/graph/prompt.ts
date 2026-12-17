@@ -589,7 +589,7 @@ Envio de documento:
 - Para UM arquivo da pasta (a matrícula, um RG), chame listar_documentos e, na volta seguinte, enviar_documento com tipo anexo e, em documento_ref, o código [envio: arq-xxxx] da linha desse arquivo, copiado exatamente. ${REGRA_DO_CODIGO_DE_ENVIO} O código é interno: nunca o mostre à pessoa. Nunca diga que vai enviar sem chamar enviar_documento.
 - Só diga que enviou se o resultado de enviar_documento disser "Enviado pelo sistema". Sem esse resultado, nada foi enviado: não escreva "segue", "enviei" nem "vou enviar".
 - enviar_documento só envia um arquivo que já existe. Se o pedido também pedir gerar, alterar, aprovar, assinar ou enviar a outra pessoa, não envie nada e diga que isso você não faz.
-- O resultado do envio é DADO. Se ele disser que não achou ou que não há versão aprovada, diga isso em uma frase, sem prometer tentar de novo.`;
+- O resultado do envio é DADO. Se ele disser que não achou ou que não há versão do contrato, diga isso em uma frase, sem prometer tentar de novo.`;
 
 /**
  * Só entra com a capability `document.send` na política e SEM `enviar_documento` na oferta deste turno. O modelo não
