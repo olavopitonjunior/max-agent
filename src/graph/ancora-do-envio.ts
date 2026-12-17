@@ -171,7 +171,7 @@ export function pedeOContratoDoNegocio(texto: string | undefined): boolean {
 
 /**
  * Palavras que fazem do pedido OUTRO arquivo, mesmo com "contrato" na frase: "aditivo do contrato", "distrato",
- * "minuta", "versão anterior" (o `contrato` do servidor é só a ÚLTIMA versão aprovada), "contrato de financiamento".
+ * "minuta", "versão anterior" (o `contrato` do servidor é só a ÚLTIMA versão), "contrato de financiamento".
  */
 const OUTRO_ARQUIVO_DO_CONTRATO =
   /\b(?:aditiv\w*|aditament\w*|distrat\w*|rescis\w*|minutas?|termos?|recibos?|fichas?|gavetas?|financiament\w*|administrac\w*|versao|versoes|anterior|anteriores|antig[oa]s?|velh[oa]s?)\b/;

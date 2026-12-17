@@ -128,13 +128,13 @@ describe("enviar_documento no grafo", () => {
     expect(historico).toContain("[link enviado]");
   });
 
-  it("sem versão aprovada: a frase em português, sem link e sem pedir para tentar de novo", async () => {
+  it("sem versão: a frase em português, sem link e sem pedir para tentar de novo", async () => {
     escopo.mockResolvedValue({ items: [], truncated: false, motivo: "sem_versao" } as never);
     modeloPedeEnvio();
 
     const r = await run("me manda o contrato do negócio 1");
 
-    expect(r.reply).toBe("Esse negócio ainda não tem uma versão aprovada do contrato para enviar.");
+    expect(r.reply).toBe("Esse negócio ainda não tem uma versão do contrato para enviar.");
     expect(llm).toHaveBeenCalledTimes(1);
   });
 

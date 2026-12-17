@@ -292,7 +292,7 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
     escopo.mockResolvedValue({ items: [], truncated: false, motivo: "sem_versao" } as never);
     const r = await despacharLeituras({ ...env, ...comTexto({ numero: 1, tipo: "contrato" }) });
     expect(r.trilha[0].outcome).toBe("ok");
-    expect(textoDoEnvio(r)).toMatch(/vers[aã]o aprovada/i);
+    expect(textoDoEnvio(r)).toMatch(/vers[aã]o do contrato/i);
     expect(textoDoEnvio(r)).not.toMatch(/sem_versao/);
     // O modelo lê só "nada foi enviado", sem o motivo nem pedido de nova tentativa.
     expect(resumoDe(r)).toMatch(/Nada foi enviado/);
@@ -502,7 +502,7 @@ describe("renderEnvioDeDocumento", () => {
   });
 
   it.each([
-    ["sem_versao", /vers[aã]o aprovada/i],
+    ["sem_versao", /vers[aã]o do contrato/i],
     ["sem_certidoes", /certid[oõ]es/i],
     ["sem_link_ativo", /link/i],
     ["limite_excedido", /limite/i],
@@ -520,7 +520,7 @@ describe("renderEnvioDeDocumento", () => {
   it("motivo sem_versao vira frase em português e nenhum anexo (com a frase exata)", () => {
     const { texto, anexos } = renderEnvioDeDocumento({ items: [], motivo: "sem_versao" }, true);
     expect(anexos).toEqual([]);
-    expect(texto).toBe("Esse negócio ainda não tem uma versão aprovada do contrato para enviar.");
+    expect(texto).toBe("Esse negócio ainda não tem uma versão do contrato para enviar.");
   });
 
   it("items vazio SEM motivo = negado/não encontrado: frase neutra, sem pedir para tentar de novo", () => {

@@ -1020,7 +1020,7 @@ export function textoDoPedidoDeEnvio(params: {
 
 const ENVIO_DESCRICAO =
   "Manda UM documento de um negócio que já apareceu numa lista para o WhatsApp DESTA conversa (de quem pediu), escolhido pelo número " +
-  "(o \"n\" da lista anterior). tipo: contrato (SÓ o contrato do próprio negócio, a última versão aprovada; qualquer documento citado pelo nome, como contrato social, matrícula, RG ou escritura, é anexo), certidoes_zip (a pasta de certidões em ZIP), " +
+  "(o \"n\" da lista anterior). tipo: contrato (SÓ o contrato do próprio negócio, a última versão, em qualquer status; qualquer documento citado pelo nome, como contrato social, matrícula, RG ou escritura, é anexo), certidoes_zip (a pasta de certidões em ZIP), " +
   "certidoes_relatorio (só o relatório de certidões), certidoes_link (o link de compartilhamento das certidões) ou anexo (um arquivo da pasta). " +
   "Para tipo anexo, chame listar_documentos antes: cada arquivo que pode ser enviado traz na linha dele um código [envio: arq-xxxx]. " +
   `${REGRA_DO_CODIGO_DE_ENVIO} ` +

@@ -17,7 +17,10 @@ import type { Aviso } from "./schema";
  * Um "2" solto é a resposta mais ambígua que existe. Só vale quando a ÚLTIMA
  * coisa que o Max mandou para esse telefone foi um aviso com ações, há menos
  * de 12h, e o Max não respondeu nada depois (nem outro aviso, nem um turno de
- * conversa). Qualquer dúvida, `null`: o "2" segue como mensagem normal.
+ * conversa). A exceção são as respostas do PRÓPRIO aviso (`route` =
+ * `fluxo:aviso`): depois do "1" (o contrato) o "2" (a pasta) e o "3" (as
+ * certidões) continuam valendo (prod 17/12, Cód 21673: o "2" caiu no modelo).
+ * Qualquer dúvida, `null`: o "2" segue como mensagem normal.
  *
  * O número N é a N-ésima ação que o TEXTO ofereceu (`acoesNumeradas`, a mesma
  * lista que o `render` imprime), não a N-ésima de `aviso.acoes`: ações de link
@@ -46,7 +49,7 @@ export interface UltimoAviso {
 export interface DadosDoNumero {
   /** A última linha ENVIADA da outbox para o telefone (qualquer tipo), ou `null`. */
   ultimoEnviado(phone: string): Promise<UltimoAviso | null>;
-  /** O Max respondeu algo (turno de conversa) a este telefone depois de `desde`? */
+  /** O Max respondeu algo (turno de conversa) a este telefone depois de `desde`? Respostas do próprio aviso não contam. */
   houveRespostaDepois(phone: string, desde: Date): Promise<boolean>;
 }
 
@@ -69,7 +72,8 @@ export const dadosDoNumero: DadosDoNumero = {
   async houveRespostaDepois(phone, desde) {
     const rows = await query<{ um: number }>(
       `SELECT 1 AS um FROM conversation_turn
-        WHERE phone = $1 AND created_at > $2 AND reply_text IS NOT NULL LIMIT 1`,
+        WHERE phone = $1 AND created_at > $2 AND reply_text IS NOT NULL
+          AND route IS DISTINCT FROM 'fluxo:aviso' LIMIT 1`,
       [phone, desde]
     );
     return rows.length > 0;
