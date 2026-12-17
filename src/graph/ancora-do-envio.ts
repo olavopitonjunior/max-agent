@@ -93,6 +93,8 @@ const VAZIAS = new Set(
     "o a os as um uma uns umas de do da dos das no na nos nas em ao aos a pra pro para por pelo pela com sem e ou que se " +
     "me mim eu voce vc voces meu minha seu sua esse essa isso este esta isto aquele aquela ele ela eles elas la aqui ai ali " +
     "ja agora tambem so favor pf pfv pfvr porfavor porfa obrigado obrigada valeu ok sim por oi ola bom boa dia tarde " +
+    // Prod 17/12 (Cód 21673): "Manda as certidões tbm" virou pergunta de arquivo. Abreviações de chat não identificam arquivo.
+    "tbm tb tmb tbem agr obg obgd vlw blz pls plz msm " +
     "noite max cliente resto outro outra " +
     // Fix round 2 (MINOR 2): pressa e cortesia não identificam arquivo.
     "hoje rapido rapidinho urgente logo gentileza asap " +

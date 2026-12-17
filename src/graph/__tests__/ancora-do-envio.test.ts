@@ -160,6 +160,9 @@ describe("tipos de certidões: só quando o texto fala de certidão, relatório,
   it.each([
     ["manda as certidões em zip", "certidoes_zip", "enviar"],
     ["manda o zip", "certidoes_zip", "enviar"],
+    // Prod 17/12 (Cód 21673): abreviação de chat não identifica arquivo.
+    ["Manda as certidões tbm", "certidoes_zip", "enviar"],
+    ["manda as certidoes tb pfv", "certidoes_zip", "enviar"],
     ["manda o relatório das certidões", "certidoes_relatorio", "enviar"],
     ["manda o link das certidões", "certidoes_link", "enviar"],
     ["manda a matrícula", "certidoes_zip", "perguntar"],
