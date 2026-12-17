@@ -340,7 +340,7 @@ export const ENVIO_NAO_ENCONTRADO = "Não encontrei esse documento, ou você nã
 
 const FRASE_DO_MOTIVO: Record<MotivoSemEnvio, string> = {
   nao_encontrado: ENVIO_NAO_ENCONTRADO,
-  sem_versao: "Esse negócio ainda não tem uma versão aprovada do contrato para enviar.",
+  sem_versao: "Esse negócio ainda não tem uma versão do contrato para enviar.",
   sem_certidoes: "Esse negócio ainda não tem certidões para enviar.",
   sem_link_ativo: "Esse negócio não tem um link de certidões ativo no momento.",
   limite_excedido: "Você chegou ao limite de envios de documentos por hora. Tente de novo mais tarde.",

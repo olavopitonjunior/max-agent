@@ -141,7 +141,7 @@ describe("recusas e falhas", () => {
     consultar.mockResolvedValue({ items: [], truncated: false, motivo: "sem_versao" });
     const r = await rodar();
     expect(r.anexos ?? []).toEqual([]);
-    expect(r.reply).toBe("Esse negócio ainda não tem uma versão aprovada do contrato para enviar.");
+    expect(r.reply).toBe("Esse negócio ainda não tem uma versão do contrato para enviar.");
     expect(r.evento).toBe("aviso_botao_envio_recusado");
   });
 
