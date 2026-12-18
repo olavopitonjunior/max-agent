@@ -19,6 +19,7 @@ import { comFocoDoAviso, focoDoContratoPronto, textoCitaOutroNegocio, type FocoD
 import { iniciarAtividade, textoDeOcupado, textoAtividadeNaoLiberada, type OperacaoDeAtividade } from "./atividades";
 import { iniciarPreferencias, preferenciasPermitidas, TEXTO_PREFS_NAO_LIBERADO } from "./preferencias";
 import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
+import { codigoDeNegocioNoTexto, indicioDeEtapa, negocioDoMapaParaOPedido, pedeDocumentoDoNegocio } from "./negocio-do-turno";
 import { escolhaDoNegocioDaPergunta, pedeSoOContrato, respostaAoEnvioEmAberto, type NegociosDaPergunta } from "./ancora-do-envio";
 import { ENVIO_FALHOU, linhasDeOpcoes, reservaSemTextoDoModelo, respostaDoEnvioDoTurno } from "./resposta-do-envio";
 
@@ -244,7 +245,20 @@ export interface ChatMessage {
  * pretendido. E `updateState` por fora não ajuda, porque também passa pelo
  * reducer.
  */
-type MessagesUpdate = ChatMessage[] | { replace: ChatMessage[] };
+/**
+ * `removerPrefixo` (compactação depois da resposta): tira as `n` primeiras mensagens SÓ se a n-ésima ainda for a
+ * `ancora` (o que foi resumido). O que outro turno do mesmo telefone acrescentou depois fica intacto; se o começo do
+ * histórico já mudou, não tira nada. Diferente do `replace`, nunca apaga mensagem que o resumo não viu.
+ */
+type MessagesUpdate = ChatMessage[] | { replace: ChatMessage[] } | { removerPrefixo: number; ancora: ChatMessage };
+
+export function reduzirMensagens(prev: ChatMessage[], next: MessagesUpdate): ChatMessage[] {
+  if (Array.isArray(next)) return [...prev, ...next];
+  if ("replace" in next) return next.replace;
+  const n = next.removerPrefixo;
+  const alvo = prev[n - 1];
+  return n > 0 && alvo && alvo.role === next.ancora.role && alvo.content === next.ancora.content ? prev.slice(n) : prev;
+}
 
 // Mora no despachante, que é quem o produz. Reexportado: era daqui.
 export type { ResultadoDeTool };
@@ -324,7 +338,7 @@ function blindarCredito(state: MaxStateType, update: MaxUpdate): MaxUpdate {
   const msgs = update.messages as MessagesUpdate | undefined;
   if (msgs) {
     const limpar = (l: ChatMessage[]) => l.map((m) => ({ ...m, content: redigirCredito(m.content) }));
-    out.messages = Array.isArray(msgs) ? limpar(msgs) : { replace: limpar(msgs.replace) };
+    out.messages = Array.isArray(msgs) ? limpar(msgs) : "replace" in msgs ? { replace: limpar(msgs.replace) } : msgs;
   }
   const resto = update.restoDaResposta as { texto: string; criadoEm: number } | null | undefined;
   if (resto) out.restoDaResposta = { ...resto, texto: redigirCredito(resto.texto) };
@@ -471,8 +485,7 @@ export const MaxState = Annotation.Root({
   identity: Annotation<Candidate>,
 
   messages: Annotation<ChatMessage[], MessagesUpdate>({
-    reducer: (prev, next) =>
-      Array.isArray(next) ? [...prev, ...next] : next.replace,
+    reducer: reduzirMensagens,
     default: () => [],
   }),
 
@@ -541,6 +554,15 @@ export const MaxState = Annotation.Root({
   halt: Annotation<string | null>({
     reducer: (_prev, next) => next,
     default: () => null,
+  }),
+  /**
+   * O turno pede para NÃO compactar dentro do grafo: o `runTurnCore` compacta no `afterReply`, depois de a resposta
+   * sair (a chamada de modelo do resumo não entra na latência que a pessoa sente). Do turno: zerado no
+   * `RESET_DO_TURN`, e só o `runTurnCore` o liga — os demais invocadores seguem compactando no `compact`.
+   */
+  adiarCompactacao: Annotation<boolean>({
+    reducer: (_prev, next) => next,
+    default: () => false,
   }),
   model: Annotation<string>({
     reducer: (_prev, next) => next,
@@ -2063,15 +2085,109 @@ async function executarCriacaoDireta(
 
 async function retrieve(state: MaxStateType): Promise<MaxUpdate> {
   const text = textoDoTurno(state);
-  if (!shouldSearch(text)) return { hits: [] };
+  // O código do negócio no pedido de documento: a busca roda JUNTO da base de conhecimento, sem esperar o modelo.
+  const busca = buscaDoCodigoDoTurno(state, text);
+  if (!shouldSearch(text)) return { hits: [], ...(await busca) };
 
-  const hits = await searchKnowledge(state.identity.orgId, text).catch((err) => {
-    // Base fora do ar não pode virar silêncio: sem material o prompt já manda
-    // dizer "não sei", que é a resposta correta nesse estado.
-    console.warn("[graph] RAG falhou:", err?.message ?? err);
-    return [] as KnowledgeHit[];
+  const [hits, doCodigo] = await Promise.all([
+    searchKnowledge(state.identity.orgId, text).catch((err) => {
+      // Base fora do ar não pode virar silêncio: sem material o prompt já manda
+      // dizer "não sei", que é a resposta correta nesse estado.
+      console.warn("[graph] RAG falhou:", err?.message ?? err);
+      return [] as KnowledgeHit[];
+    }),
+    busca,
+  ]);
+  return { hits, ...doCodigo };
+}
+
+/**
+ * O turno é um pedido de documento de um negócio, e o que ele precisa para enviar (`listar_negocios` e
+ * `enviar_documento`) está na oferta? Devolve os nomes oferecidos (a trava que o despachante usa), ou `null`.
+ *
+ * Os dois atalhos abaixo (busca pelo código, reaproveitamento do mapa) valem SÓ para o turno limpo do usuário da
+ * plataforma: sem fluxo, pendência, pergunta em aberto nem resultado de tool. Qualquer dúvida devolve `null` e o modelo
+ * segue o caminho de sempre.
+ */
+function ofertaDoPedidoDeDocumento(state: MaxStateType, texto: string): string[] | null {
+  if (
+    state.toolRounds !== 0 || state.toolResults.length > 0 || state.reply || state.halt ||
+    state.fluxo || state.pendingAction || state.queryOptions || state.envioEmAberto || state.negociosDaPergunta ||
+    state.politicaIndisponivel || state.identity.kind !== "user" ||
+    !state.policy.includes("document.send") || !state.policy.includes("deal.list") ||
+    !featureEnabled("queries", state.identity.orgId) ||
+    !pedeDocumentoDoNegocio(texto)
+  ) return null;
+  const { entradas } = ferramentasDoTurno({
+    policy: state.policy,
+    texto,
+    identity: state.identity,
+    textoAnterior: pedidoEmAberto(state.messages.slice(-MAX_HISTORY)),
+    soOContrato: pedeSoOContrato(texto),
   });
-  return { hits };
+  const nomes = entradas.map((e) => e.nome);
+  return nomes.includes("listar_negocios") && nomes.includes("enviar_documento") ? nomes : null;
+}
+
+/**
+ * Item 2 da latência do turno de documento: "Manda o contrato 21673" traz o código do negócio, e o modelo gastava uma
+ * volta só para chamar `listar_negocios busca=21673`. Aqui a mesma chamada roda sem ele, em paralelo com o `retrieve`,
+ * pelo MESMO despachante do nó `tools` (mesma numeração no mapa de referências, mesmo resultado, mesma trilha): o
+ * primeiro `answer` já vê o negócio como `n=1` e chama direto a tool do documento.
+ *
+ * Só vale com UM negócio de volta, sem truncar nem pedir etapa. Zero, vários ou falha: descarta tudo (nem o mapa
+ * muda) e o modelo segue o fluxo de sempre, buscando ele mesmo. Nunca lança.
+ */
+async function buscaDoCodigoDoTurno(state: MaxStateType, texto: string): Promise<MaxUpdate> {
+  try {
+    const codigo = codigoDeNegocioNoTexto(texto);
+    if (!codigo) return {};
+    const oferecidas = ofertaDoPedidoDeDocumento(state, texto);
+    // Com indício de etapa o `tools` consulta as etapas antes de buscar; a busca antecipada não imita isso.
+    if (!oferecidas || indicioDeEtapa(texto).stageHint) return {};
+    const r = await despacharLeituras({
+      chamadas: [{ name: "listar_negocios", args: { busca: codigo } }],
+      oferecidas,
+      policy: state.policy,
+      identity: state.identity,
+      fromPhone: state.inbound.fromPhone,
+      referencias: state.referencias,
+      turno: state.inbound.messageId,
+      texto,
+      inboundEmMs: state.inbound.timestampMs,
+    });
+    const resultado = r.resultados[0];
+    const unico =
+      r.resultados.length === 1 && r.trilha.length === 1 && r.trilha[0]!.outcome === "ok" &&
+      !resultado!.clarification && !resultado!.buscaIndisponivel && !resultado!.truncated &&
+      Array.isArray(resultado!.items) && resultado!.items.length === 1 && r.referencias !== null;
+    if (!unico) return {};
+    return {
+      referencias: r.referencias,
+      googleRefs: null,
+      toolResults: r.resultados.map((x) => ({ ...x, antecipado: true as const })),
+      toolLog: r.trilha,
+    };
+  } catch (err) {
+    console.warn("[graph] busca antecipada do negócio falhou:", err instanceof Error ? err.message : err);
+    return {};
+  }
+}
+
+/**
+ * Item 3: "Manda as certidões tbm" depois de "Manda o contrato 21673" não cita negócio, e o mapa da conversa (TTL das
+ * referências) tem exatamente UM. O resultado que o modelo veria de um `listar_negocios` é o mesmo item do mapa, então
+ * ele é injetado sem chamar o CM: o modelo o lê como a lista do turno e chama direto a tool do documento. Mapa com
+ * vários negócios (ou nenhum), código ou nome de outro negócio no texto: `null`, nada muda.
+ */
+function negocioDoMapaDoTurno(state: MaxStateType, texto: string): { resultado: ResultadoDeTool; trilha: ToolLogEntry } | null {
+  const unico = negocioDoMapaParaOPedido({ texto, mapa: state.referencias, agora: Date.now() });
+  if (!unico || !ofertaDoPedidoDeDocumento(state, texto)) return null;
+  return {
+    // O mesmo formato que `numerarLista` entrega ao modelo: `n` no lugar do `id`, mais os campos do item.
+    resultado: { tool: "listar_negocios", items: [{ n: unico.n, titulo: unico.rotulo }], truncated: false, antecipado: true },
+    trilha: { name: "listar_negocios", args: { reaproveitado: true }, outcome: "ok" },
+  };
 }
 
 async function answer(state: MaxStateType): Promise<MaxUpdate> {
@@ -2171,8 +2287,10 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
   // é só esse texto, sem chamar o modelo. Com qualquer outra leitura no turno (ex.: `listar_negocios` e depois
   // `enviar_documento` na segunda volta), ou um envio que falhou, o modelo compõe com o marcador SEM link e o
   // `compose` acrescenta o texto do sistema depois do dele (`anexarTextosDeEnvio`). O link nunca vai ao prompt.
-  const soEnvios = state.toolResults.length > 0 && state.toolResults.every((r) => r.tool === "enviar_documento" && r.items !== null);
-  if (state.toolRounds > 0 && soEnvios && state.textosDeEnvio.length === state.toolResults.length) {
+  // Os resultados `antecipado` (busca do código / negócio do mapa, feitos pelo grafo) não contam como leitura do modelo.
+  const resultadosDoModelo = state.toolResults.filter((r) => !r.antecipado);
+  const soEnvios = resultadosDoModelo.length > 0 && resultadosDoModelo.every((r) => r.tool === "enviar_documento" && r.items !== null);
+  if (state.toolRounds > 0 && soEnvios && state.textosDeEnvio.length === resultadosDoModelo.length) {
     const reply = textosDeEnvioDoTurno(state).join("\n\n");
     return {
       reply,
@@ -2336,6 +2454,9 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
         : null;
   // O texto cita OUTRO negócio (código ou nome): o foco sai do turno (prompt e item sintético) e o modelo o procura.
   const foco = focoDoTurno && !textoCitaOutroNegocio(userText, focoDoTurno, state.referencias, Date.now()) ? focoDoTurno : null;
+  // Pedido de documento sem código nem nome, com UM negócio no mapa da conversa: o modelo recebe esse negócio como a lista
+  // do turno e não busca de novo. Só na volta 0 e sem o foco do aviso (que já dá o negócio ao modelo).
+  const reuso = state.toolRounds === 0 && foco === null ? negocioDoMapaDoTurno(state, userText) : null;
   // M1 (PII): o rótulo do aviso é título de negócio (nome de cliente, às vezes CPF). Tokeniza como o texto da pessoa e
   // compartilha o mapa do turno, para o eco do modelo ser destokenizado igual.
   let mapaTurno = state.piiMap;
@@ -2363,8 +2484,9 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
       state.identity.kind === "user" &&
       state.policy.includes("pending.summary") &&
       state.policy.includes("pending.avisos"),
-    // Vazio na primeira volta; preenchido quando o `tools` já rodou.
-    toolResults: state.toolResults,
+    // Vazio na primeira volta (salvo a busca antecipada do código e o negócio reaproveitado do mapa); preenchido quando o
+    // `tools` já rodou.
+    toolResults: reuso ? [reuso.resultado] : state.toolResults,
     credito: creditoLigado(),
     // A regra de envio só existe com a capability (mesmos predicados de `ferramentasDoTurno`) E a oferta do verbo
     // neste turno; desligada a capability, o prompt é byte a byte o de antes.
@@ -2385,7 +2507,9 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
   // Só a volta 0 grava: as seguintes herdam a oferta do turn.
   // O pedido que abriu o envio: o desta mensagem, se ela pede o arquivo; na confirmação ("Si"), o que o turno anterior guardou.
   const pedidoDoEnvio = continuaEnvio !== "" ? pedidoAnterior : pedidoQueAbreOEnvio(userText) ? userText : null;
-  const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null, focoDoAviso: foco, envioOfertado: oferecidas.includes("enviar_documento") ? { em: Date.now(), pedido: pedidoDoEnvio } : null, ...(envioAberto?.resposta === "fora" ? { envioEmAberto: null } : {}) }
+  const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null, focoDoAviso: foco, envioOfertado: oferecidas.includes("enviar_documento") ? { em: Date.now(), pedido: pedidoDoEnvio } : null, ...(envioAberto?.resposta === "fora" ? { envioEmAberto: null } : {}),
+      // Nunca lista vazia (o reducer a lê como reset): só entra quando há o que gravar.
+      ...(reuso ? { toolResults: [reuso.resultado], toolLog: [reuso.trilha] } : {}) }
     : clarification?.options.length ? { queryOptions: { subjectKey: stageSubject, createdAt: Date.now(),
         options: clarification.options, offset: 0, numbered: false } } : {};
   // Turno que responde à pergunta de envio em aberto: a tool de envio diz que só o anexo listado vale (fix round 3).
@@ -2816,10 +2940,8 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
   const chamadas = state.pendingToolCalls;
   if (chamadas.length === 0) return { pendingToolCalls: [] };
   const text = textoDoTurno(state);
-  const filterText = text.replace(/\bem\s+(?:(?:um|uma)\s+)?(?:tabela|lista|listagem|formato|detalhes|ordem|texto|resumo|t[oó]picos|json)\b/gi, "");
   // Affirmative filter phrases exclude projections such as "a etapa atual".
-  const strongStageHint = /\b(?:na|pela)\s+(?:etapa|fase)\b|\b(?:etapa|fase)\s*:/i.test(text);
-  const stageHint = strongStageHint || /\bem\s+\S/i.test(filterText);
+  const { strongStageHint, stageHint } = indicioDeEtapa(text);
   const missing = chamadas.filter(call => stageHint && call.name === "listar_negocios" &&
     (typeof call.args.estado !== "string" || !call.args.estado.trim()));
 
@@ -3165,23 +3287,29 @@ function turnoDeCredito(toolLog: readonly ToolLogEntry[] | undefined): boolean {
 }
 
 /**
- * Condensa os turnos antigos e devolve o histórico ao tamanho de trabalho.
- *
- * Roda DEPOIS de responder, então não entra na latência que o usuário sente. É
- * a alternativa deliberada ao LangMem, cuja extração síncrona no turn tem p95
- * alto: aqui o custo fica fora do caminho crítico.
+ * O que a compactação precisa do estado — o suficiente para rodar tanto dentro do grafo (nó `compact`) quanto
+ * DEPOIS da resposta (`compactarDepoisDaResposta`), sobre o estado final do turno.
  */
-async function compact(state: MaxStateType): Promise<MaxUpdate> {
-  if (state.messages.length < COMPACT_AT) return {};
+type EntradaDaCompactacao = Pick<MaxStateType, "messages" | "summary" | "fluxo" | "toolLog"> & { orgId: string };
+
+/**
+ * A compactação em si, sem tocar no grafo: devolve o resumo e as mensagens que ficam, ou `null` quando não há o que
+ * fazer (histórico curto, turno de crédito, resumo que falhou).
+ *
+ * Fica fora do nó para os dois chamadores (o nó `compact` e o `afterReply`) aplicarem EXATAMENTE as mesmas regras:
+ * crédito não vai ao resumo, o texto é redigido, o consumo é reportado.
+ */
+async function compactar(estado: EntradaDaCompactacao): Promise<{ summary: string; messages: ChatMessage[]; usage: LlmUsage } | null> {
+  if (estado.messages.length < COMPACT_AT) return null;
   // Turno da ficha de crédito não vai para o resumo (M1, `pulaMemoria`).
   // Captação (achado 19): NÃO usa `state.fluxo?.kind === "captacao"` — isso
   // suspendia o resumo por até 24h (TTL do rascunho) mesmo nos turnos em que a
   // pessoa só falava de outro negócio ou de crédito. `turnoDeCredito` já olha
   // só o toolLog DESTE turno (e ignora o turno "liberado").
-  if (state.fluxo?.kind === "credito" || turnoDeCredito(state.toolLog) || turnoV2Sensivel(state.toolLog)) return {};
+  if (estado.fluxo?.kind === "credito" || turnoDeCredito(estado.toolLog) || turnoV2Sensivel(estado.toolLog)) return null;
 
-  const keep = state.messages.slice(-KEEP_AFTER_COMPACT);
-  const older = state.messages.slice(0, -KEEP_AFTER_COMPACT);
+  const keep = estado.messages.slice(-KEEP_AFTER_COMPACT);
+  const older = estado.messages.slice(0, -KEEP_AFTER_COMPACT);
   const transcript = older
     .map((m) => `${m.role === "user" ? "Cliente" : nomeDoAgente()}: ${m.content}`)
     .join("\n")
@@ -3213,7 +3341,7 @@ async function compact(state: MaxStateType): Promise<MaxUpdate> {
       messages: [
         {
           role: "user",
-          content: `${state.summary ? `Resumo anterior:\n${state.summary}\n\n` : ""}${transcriptRed}`,
+          content: `${estado.summary ? `Resumo anterior:\n${estado.summary}\n\n` : ""}${transcriptRed}`,
         },
       ],
       // Mesmo modelo do turn: o nano já é o barato da casa, e trocar de
@@ -3223,13 +3351,9 @@ async function compact(state: MaxStateType): Promise<MaxUpdate> {
       timeoutMs: LLM_SHORT_TIMEOUT_MS,
     });
 
-    void reportUsage(state.identity.orgId, result.usage);
-    return {
-      // Redigido de propósito — nunca destokenizado. Ver o comentário acima.
-      summary: result.text,
-      messages: { replace: keep },
-      usage: [result.usage],
-    };
+    void reportUsage(estado.orgId, result.usage);
+    // Redigido de propósito — nunca destokenizado. Ver o comentário acima.
+    return { summary: result.text, messages: keep, usage: result.usage };
   } catch (err) {
     // Falhar aqui só significa contexto mais longo no próximo turn — nunca
     // vale descartar histórico sem ter conseguido resumi-lo.
@@ -3237,8 +3361,24 @@ async function compact(state: MaxStateType): Promise<MaxUpdate> {
       "[graph] compactação falhou, histórico mantido:",
       err instanceof Error ? err.message : err
     );
-    return {};
+    return null;
   }
+}
+
+/**
+ * Condensa os turnos antigos e devolve o histórico ao tamanho de trabalho.
+ *
+ * Roda DEPOIS de responder, então não entra na latência que o usuário sente. É
+ * a alternativa deliberada ao LangMem, cuja extração síncrona no turn tem p95
+ * alto: aqui o custo fica fora do caminho crítico.
+ *
+ * (Dentro do grafo ele ainda roda ANTES de a resposta sair — o `END` só chega depois. O turno de produção
+ * (`runTurnCore`) por isso pede `adiarCompactacao` e compacta no `afterReply`, de fato depois do envio; os demais
+ * invocadores continuam compactando aqui.)
+ */
+async function compact(state: MaxStateType): Promise<MaxUpdate> {
+  const r = await compactar({ messages: state.messages, summary: state.summary, fluxo: state.fluxo, toolLog: state.toolLog, orgId: state.identity.orgId });
+  return r ? { summary: r.summary, messages: { replace: r.messages }, usage: [r.usage] } : {};
 }
 
 /**
@@ -3278,6 +3418,48 @@ function afterConfirm(state: MaxStateType): "retrieve" | "compose" {
 }
 
 /**
+ * Compacta o histórico DEPOIS de a resposta sair — a metade do `adiarCompactacao`. Roda a mesma `compactar` do nó
+ * sobre o estado final do turno e grava o resultado como se o nó `compact` tivesse rodado.
+ *
+ * Só grava se o checkpoint NÃO andou: a fila serializa os turnos do telefone só até a linha ficar `done`, e este
+ * código roda depois disso — outro turno da mesma conversa pode já ter começado (e seu estado, escrito por cima). O
+ * teste é o histórico do checkpoint ser exatamente o do estado final (mesmo tamanho e mesma última mensagem). Se
+ * andou, não grava: o próximo turno vê o histórico comprido e compacta. Resta a janela entre o `getState` e o
+ * `updateState` (uma leitura e uma escrita): um turno que gravasse nela teria suas mensagens trocadas pelas deste
+ * `keep`. O risco é residual (o turno seguinte do mesmo telefone teria de chegar nesses milissegundos) e custa
+ * contexto, não dado de negócio; o `compact` em linha do grafo nunca teve essa janela.
+ *
+ * Nunca lança: falhar aqui só deixa o histórico comprido para o próximo turno.
+ */
+export async function compactarDepoisDaResposta(
+  app: { getState: (c: never) => Promise<{ values: { messages?: ChatMessage[] } }>; updateState: (c: never, v: never, n?: string) => Promise<unknown> },
+  threadId: string,
+  final: Pick<MaxStateType, "messages" | "summary" | "fluxo" | "toolLog" | "identity">
+): Promise<void> {
+  try {
+    const mensagens = final.messages ?? [];
+    if (mensagens.length < COMPACT_AT) return;
+    const r = await compactar({ messages: mensagens, summary: final.summary ?? null, fluxo: final.fluxo ?? null, toolLog: final.toolLog ?? [], orgId: final.identity.orgId });
+    if (!r) return;
+    const config = { configurable: { thread_id: threadId } } as never;
+    const atual = (await app.getState(config)).values.messages ?? [];
+    const ultima = (l: ChatMessage[]) => l[l.length - 1];
+    const mesmo =
+      atual.length === mensagens.length &&
+      ultima(atual)?.role === ultima(mensagens)?.role &&
+      ultima(atual)?.content === ultima(mensagens)?.content;
+    if (!mesmo) return;
+    // Nunca `replace` aqui: entre o `getState` e o `updateState` outro turno pode ter gravado. O reducer só tira o
+    // prefixo resumido se ele ainda estiver no começo (`reduzirMensagens`), e o resto fica.
+    const removidas = mensagens.length - r.messages.length;
+    if (removidas <= 0) return;
+    await app.updateState(config, { summary: r.summary, messages: { removerPrefixo: removidas, ancora: mensagens[removidas - 1] } } as never, "compact");
+  } catch (err) {
+    console.warn("[graph] compactação pós-resposta falhou, histórico mantido:", err instanceof Error ? err.message : err);
+  }
+}
+
+/**
  * Turn interrompido não compacta.
  *
  * `halt` é kill switch ou deny-list: dois caminhos cujo valor é custar ZERO
@@ -3286,7 +3468,8 @@ function afterConfirm(state: MaxStateType): "retrieve" | "compose" {
  * nenhuma.
  */
 function afterCompose(state: MaxStateType): "compact" | typeof END {
-  return state.halt ? END : "compact";
+  // `adiarCompactacao`: o `runTurnCore` compacta depois do envio (`compactarDepoisDaResposta`).
+  return state.halt || state.adiarCompactacao ? END : "compact";
 }
 
 /** Um nó do grafo, com o tempo que levou anexado ao estado (`timings`). */
@@ -3517,6 +3700,7 @@ export interface TurnResult {
  * Qualquer outro campo de `MaxState` pertence aqui.
  */
 export const RESET_DO_TURN = {
+    adiarCompactacao: false,
     selectedDealQuery: null,
     reply: null,
     halt: null,
@@ -3865,6 +4049,7 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
   });
   let replyCru: string | undefined;
   let anexosCru: AnexoDeSaida[] | undefined;
+  const threadId = currentExecution()?.context.conversationId ?? liveNamespaceFor(orgId, phone, subjectDe(identity.candidate));
   const result = await comRastro(() => app.invoke(
     {
       // Sem texto: o checkpoint guarda o `inbound`; os nós leem o cru de `TURNO_CRU`.
@@ -3885,12 +4070,10 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
        * O que atravessa turns de propósito está listado no `RESET_DO_TURN`.
        */
       ...RESET_DO_TURN,
+      // Depois do `RESET_DO_TURN`, que o zera: este turno compacta no `afterReply`, fora do caminho crítico.
+      adiarCompactacao: true,
     },
-    {
-      configurable: {
-        thread_id: currentExecution()?.context.conversationId ?? liveNamespaceFor(orgId, phone, subjectDe(identity.candidate)),
-      },
-    }
+    { configurable: { thread_id: threadId } }
   ).then((r) => {
     replyCru = TURNO_CRU.get(inbound.messageId)?.reply;
     anexosCru = anexosDoTurno(inbound.messageId);
@@ -3969,6 +4152,9 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
         latencyMs,
         error: desfecho,
       });
+
+      // Compactação adiada (ver `adiarCompactacao`): com a resposta já enviada e a auditoria gravada.
+      if (!result.halt) await compactarDepoisDaResposta(app, threadId, result);
 
       /**
        * Turn interrompido não alimenta a memória — e `halt` aqui vale por
