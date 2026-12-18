@@ -225,7 +225,7 @@ export function numeroDoNegocioNoTexto(texto: string | undefined): number | null
 }
 
 /** Certidões só com palavra inteira de certidão: "link do RG" e "relatório de vistoria" não liberam o envio. */
-const PEDE_CERTIDOES = /\b(?:certidao|certidoes|cnd|cnds|zip|pasta|downloads?)\b/;
+export const PEDE_CERTIDOES = /\b(?:certidao|certidoes|cnd|cnds|zip|pasta|downloads?)\b/;
 
 /** Negação ou exclusão: "manda tudo menos o laudo" nunca vira um envio. */
 const NEGACAO = /\b(?:menos|exceto|sem|nao|tirando|fora)\b/;

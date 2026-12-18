@@ -162,6 +162,12 @@ export interface ResultadoDeTool {
   /** `enviar_documento` recusado por não ter sido oferecido (`nao_oferecida`): não conta como resultado de documento. */
   naoOferecida?: true;
   /**
+   * Resultado que o GRAFO produziu sem esperar o modelo (a busca do código no texto, o negócio único do mapa): ele já está
+   * no prompt da 1ª volta, mas não conta como leitura do modelo — o turno que só envia segue respondendo com o texto do
+   * sistema, sem nova chamada de modelo (`soEnvios`).
+   */
+  antecipado?: true;
+  /**
    * `enviar_documento` tipo anexo com `documento_ref` que não resolve (`documento_invalido`): os anexos que o mapa
    * vigente sabe enviar (nome + código), para o modelo acertar pelo NOME ou perguntar. Nunca id.
    * Em `documento_pergunta`, os arquivos a citar na pergunta (o bloco do prompt mostra só nome e negócio).
