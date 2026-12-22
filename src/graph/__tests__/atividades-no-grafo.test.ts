@@ -206,3 +206,79 @@ describe("escrita incerta no grafo", () => {
     expect(novo.fluxo).toMatchObject({ alvo: { id: "atv_2" } });
   });
 });
+
+describe("criar atividade com contrato, escritório e arquivo no grafo", () => {
+  const referencias = { criadoEm: Date.now(), itens: [{ n: 2, tipo: "negocio", id: "deal_9", rotulo: "Casa da Praia" }] };
+  const texto = "cria uma atividade de ajustes no contrato do negócio 2 para o Costa, até sexta, com a matrícula";
+  const args = { numero: 2, tipo: "ajustes_contratuais", titulo: "Ajustar contrato", vencimento: "2026-12-25", para_parceiro: true, parceiro: "Costa", arquivos: ["a matrícula"] };
+  const opcoes = {
+    contratos: [{ id: "c-1", titulo: "Contrato de Compra e Venda", versao: 2 }],
+    parceiros: [{ id: "au-1", nome: "Costa Advogados" }],
+    arquivos: [{ id: "f-1", nome: "matricula.pdf" }],
+  };
+  const SEGREDOS = /deal_9|c-1|au-1|f-1/;
+  const modelo = (a: Record<string, unknown> = args) =>
+    llm.mockResolvedValue({ text: "", toolCalls: [{ name: "criar_atividade", args: a }], usage: uso });
+
+  it("NEGADO: sem activity.write não chama activity.options nem escreve", async () => {
+    vi.mocked(fetchProfile).mockResolvedValue({ enabled: true, model: "x", instructions: null, maxPolicy: SEM } as never);
+    modelo();
+    const s = await run(texto, { referencias });
+    expect(s.fluxo ?? null).toBeNull();
+    expect(leitura).not.toHaveBeenCalledWith(expect.objectContaining({ verb: "activity.options" }));
+    expect(acao).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["ambíguo", { items: [{ ...opcoes, parceiros: [{ id: "au-1", nome: "Costa Advogados" }, { id: "au-2", nome: "Costa e Lima" }] }] }, args],
+    ["inexistente", { items: [opcoes] }, { ...args, parceiro: "Souza" }],
+    ["dois parceiros sem nome", { items: [{ ...opcoes, parceiros: [{ id: "au-1", nome: "A" }, { id: "au-2", nome: "B" }] }] }, { ...args, parceiro: "" }],
+    ["leitura falha", null, args],
+  ])("NEGADO %s: nenhum fluxo, nada escrito", async (_n, resposta, a) => {
+    leitura.mockResolvedValue(resposta);
+    modelo(a);
+    const s = await run(texto, { referencias });
+    expect(s.fluxo ?? null).toBeNull();
+    expect(s.reply?.toLowerCase()).toContain("nada foi criado");
+    expect(s.reply).not.toMatch(SEGREDOS);
+    expect(acao).not.toHaveBeenCalled();
+  });
+
+  it("NÃO e cancelar não gravam", async () => {
+    leitura.mockResolvedValue({ items: [opcoes] });
+    modelo();
+    const s = await run(texto, { referencias });
+    for (const nao of ["não", "cancelar"]) {
+      const fim = await run(nao, { fluxo: s.fluxo }, "m-nao");
+      expect(fim.fluxo ?? null).toBeNull();
+    }
+    expect(acao).not.toHaveBeenCalled();
+  });
+
+  it("caminho completo até o SIM, uma leitura, ids fora da resposta e do log, mesma chave no SIM repetido", async () => {
+    leitura.mockResolvedValue({ items: [opcoes] });
+    modelo();
+    const s = await run(texto, { referencias });
+    expect(leitura).toHaveBeenCalledTimes(1);
+    expect(leitura).toHaveBeenCalledWith(expect.objectContaining({ verb: "activity.options", args: { negocio_id: "deal_9" } }));
+    expect(s.reply).toContain('O escritório "Costa Advogados" fica como responsável');
+    expect(s.reply).toContain("matricula.pdf");
+    expect(s.reply).not.toMatch(SEGREDOS);
+    expect(JSON.stringify(s.toolLog)).not.toMatch(SEGREDOS);
+    expect(acao).not.toHaveBeenCalled();
+
+    acao.mockResolvedValueOnce(null);
+    const incerto = await run("sim", { fluxo: s.fluxo }, "m-sim");
+    acao.mockResolvedValueOnce({ status: 201, body: { ok: true } });
+    const fim = await run("sim", { fluxo: incerto.fluxo }, "m-sim-2");
+    const esperado = expect.objectContaining({
+      verb: "activity.create", idempotencyKey: "m-sim",
+      args: { negocio_id: "deal_9", tipo: "ajustes_contratuais", titulo: "Ajustar contrato", vencimento: "2026-12-25",
+        contrato_id: "c-1", arquivos_ids: ["f-1"], responsaveis: [{ type: "partner", externalAuthorizationId: "au-1" }] },
+    });
+    expect(acao).toHaveBeenNthCalledWith(1, esperado);
+    expect(acao).toHaveBeenNthCalledWith(2, esperado);
+    expect(fim.reply).toContain("criada");
+    expect(fim.reply).not.toMatch(SEGREDOS);
+  });
+});

@@ -138,8 +138,8 @@ describe("enviar_documento — a oferta (negado primeiro)", () => {
     expect(oferta(gerente, ["document.send"], "manda o 3")).toContain("enviar_documento");
   });
 
-  it("a tool vem do verbo document.send, o ÚLTIMO da lista de verbos, soUsuario, sem produzir lista", () => {
-    expect(VERBOS_DE_LEITURA[VERBOS_DE_LEITURA.length - 1]).toBe("document.send");
+  it("a tool vem do verbo document.send, o penúltimo da lista de verbos, soUsuario, sem produzir lista", () => {
+    expect(VERBOS_DE_LEITURA[VERBOS_DE_LEITURA.length - 2]).toBe("document.send");
     const e = REGISTRO_DE_TOOLS.find((x) => x.nome === "enviar_documento");
     expect(e).toMatchObject({ tipo: "leitura", capability: "document.send", verb: "document.send", risco: "nenhum", confirmacao: false, soUsuario: true });
     // Não numera nada: o "n" da lista de negócios continua valendo no turno seguinte.

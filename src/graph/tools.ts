@@ -1073,8 +1073,8 @@ export const TOOLS_EXTENDIDAS: ToolDef[] = EXTENDED_READS.map((e,index)=>({nome:
  * identidade de USUÁRIO (`podeEscrever`) e confirmação humana. A tool só REGISTRA o pedido: o
  * fluxo determinístico (`atividades.ts`) mostra o resumo, espera o "sim" e só então chama o verbo,
  * com a `messageId` do "sim" como `x-idempotency-key`. O modelo NUNCA vê ids: aponta pelo `numero`
- * da lista anterior (atividades; negócios, no `criar_atividade`). Ninguém é cobrado nem contatado:
- * é atividade INTERNA da imobiliária.
+ * da lista anterior (atividades; negócios, no `criar_atividade`). Cliente e parte nunca são cobrados
+ * nem contatados; o escritório parceiro com acesso ao negócio pode ser o responsável.
  */
 const PALAVRA_DE_ATIVIDADE = /\b(atividades?|tarefas?|pendencias?|lembretes?|agenda|compromissos?)\b/;
 // Verbo solto ("conclui a 2", depois de uma lista) só vale sem OUTRO objeto na frase: "a proposta foi recusada" não é atividade.
@@ -1083,6 +1083,14 @@ const VERBO_DE_ATIVIDADE_SOLTO = /\b(conclu\w*|finaliz\w*|recus\w*|coment\w*)\b/
 export function pedeAtividade(texto: string): boolean {
   const t = normalizar(texto);
   return PALAVRA_DE_ATIVIDADE.test(t) || (VERBO_DE_ATIVIDADE_SOLTO.test(t) && !OUTRO_OBJETO.test(t));
+}
+// Pedir ajuste no contrato ("pede ajuste no contrato para o Costa") é atividade, mesmo sem a palavra. Exige o PEDIDO
+// antes do ajuste: "me manda o contrato ajustado" e "o contrato precisa de ajuste?" não entram.
+const PEDE_AJUSTE_DE_CONTRATO =
+  /\b(pede|pedir|peca|peco|solicita\w*|solicite|encaminha\w*|encaminhe)\b[^.?!]{0,60}\b(ajust\w*|revis(ao|oes|ar|e)|correc(ao|oes)|corrig\w*|alteracao|alteracoes|alterar|altere)\b[^.?!]{0,40}\b(contrato|minuta)\b/;
+export function pedeAjusteDeContrato(texto: string): boolean {
+  const t = normalizar(texto);
+  return PEDE_AJUSTE_DE_CONTRATO.test(t) && !/\b(propostas?|captacao|captacoes)\b|^\s*como\b/.test(t);
 }
 const NUMERO_DA_ATIVIDADE = {
   type: "integer",
@@ -1112,22 +1120,32 @@ function escritaDeAtividade(
   };
 }
 
-export const CRIAR_ATIVIDADE = escritaDeAtividade(
+const CRIAR_ATIVIDADE_BASE = escritaDeAtividade(
   "criar_atividade",
-  "Propõe criar uma atividade interna (ligação, visita, reunião, documento, pendência, vistoria, assinatura, contato, prazo documental) num negócio da pessoa. " +
-    "Só registra o pedido: a pessoa confirma com 'sim' antes de qualquer coisa ser criada. Não contata cliente nem parte. " +
+  "Propõe criar uma atividade (ligação, visita, reunião, documento, pendência, vistoria, assinatura, contato, prazo documental, ajustes contratuais) num negócio da pessoa. " +
+    "Só registra o pedido: a pessoa confirma com 'sim' antes de qualquer coisa ser criada. Não contata cliente nem parte; " +
+    "o escritório parceiro com acesso ao negócio pode ser o responsável. Contrato, escritório e arquivos vão em texto, como a pessoa disse; omita o que ela não pediu. " +
     "Use numero da lista de negócios; se não houver lista, consulte listar_negocios primeiro.",
   {
     numero: { type: "integer", minimum: 1, description: "Número do negócio na lista de negócios anterior, nunca um ID interno." },
-    tipo: { type: "string", enum: ["ligacao", "visita", "reuniao", "documento", "pendencia", "outro", "vistoria", "assinatura", "contato", "prazo_documental"] },
+    tipo: { type: "string", enum: ["ligacao", "visita", "reuniao", "documento", "pendencia", "outro", "vistoria", "assinatura", "contato", "prazo_documental", "ajustes_contratuais"] },
     titulo: { type: "string", description: "Título curto, até 140 caracteres." },
     vencimento: { type: "string", description: "Quando vence: data AAAA-MM-DD ou data e hora ISO com fuso. Só o que a pessoa disse." },
     notas: { type: "string", description: "Observação opcional." },
+    para_parceiro: { type: "boolean", description: "true só se a pessoa pediu que o escritório parceiro (externo) fique responsável." },
+    parceiro: { type: "string", description: "Nome do escritório parceiro, como a pessoa disse. Nunca um id." },
+    contrato: { type: "string", description: "Qual contrato ligar, como a pessoa disse. Nunca um id." },
+    arquivos: { type: "array", items: { type: "string" }, maxItems: 5, description: "Arquivos da pasta a anexar, pelo nome que a pessoa disse. Nunca ids." },
   },
   ["numero", "tipo", "titulo", "vencimento"],
   1,
   "negocio"
 );
+
+export const CRIAR_ATIVIDADE: EntradaDeEscrita = {
+  ...CRIAR_ATIVIDADE_BASE,
+  combina: (t) => pedeAtividade(t) || pedeAjusteDeContrato(t),
+};
 
 export const COMENTAR_ATIVIDADE = escritaDeAtividade(
   "comentar_atividade",

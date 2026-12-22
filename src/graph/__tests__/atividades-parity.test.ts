@@ -3,6 +3,7 @@ import { CAPABILITIES, resolverPolitica, type MaxPolicy } from "../policy";
 import { VERBOS_DE_LEITURA } from "../scope-contract";
 import { VERBOS_DE_ACAO } from "@/lib/acao";
 import { catalog } from "@/lib/runtime/catalog";
+import { resolverVinculos } from "../atividades";
 
 /**
  * Paridade com o contractmaker (Atividades v2 / PR11, `MAX_CAPABILITIES` e os
@@ -58,6 +59,25 @@ describe("paridade de atividades com o contractmaker", () => {
     }
     expect(VERBOS_DE_LEITURA as readonly string[]).toContain("activity.get");
     expect(VERBOS_DE_LEITURA as readonly string[]).toContain("activity.list");
+  });
+
+  it("activity.options é o ÚLTIMO verbo de leitura, pede activity.write e lê o vetor do CM", () => {
+    expect(VERBOS_DE_LEITURA.at(-1)).toBe("activity.options");
+    expect(VERBOS_DE_LEITURA.at(-2)).toBe("document.send");
+    expect(catalog("org1").tools.find((t) => t.id === "activity.options")).toMatchObject({
+      permission: "activity.write", effect: "read", executor: "scope-query", enabled: true,
+    });
+    const vetor = JSON.parse(
+      '{"items":[{"contratos":[{"id":"c-1","titulo":"Contrato de Compra e Venda","versao":2}],"parceiros":[{"id":"au-1","nome":"Costa Advogados"}],"arquivos":[{"id":"f-1","nome":"matricula.pdf"}]}]}'
+    ) as { items: unknown[] };
+    expect(resolverVinculos({ paraParceiro: true, parceiro: "Costa", contrato: "", arquivos: ["a matrícula"] }, "ajustes_contratuais", vetor)).toEqual({
+      ok: true,
+      vinculos: {
+        contrato: { id: "c-1", nome: "Contrato de Compra e Venda" },
+        parceiro: { id: "au-1", nome: "Costa Advogados" },
+        arquivos: [{ id: "f-1", nome: "matricula.pdf" }],
+      },
+    });
   });
 
   it("o catálogo mapeia cada verbo à capability do CM (get -> activity.list; escritas -> activity.write)", () => {
