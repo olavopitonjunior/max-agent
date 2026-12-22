@@ -73,7 +73,7 @@ describe("paridade de atividades com o contractmaker", () => {
     expect(resolverVinculos({ paraParceiro: true, parceiro: "Costa", contrato: "", arquivos: ["a matrícula"] }, "ajustes_contratuais", vetor)).toEqual({
       ok: true,
       vinculos: {
-        contrato: { id: "c-1", nome: "Contrato de Compra e Venda" },
+        contrato: { id: "c-1", nome: "Contrato de Compra e Venda", versao: 2 },
         parceiro: { id: "au-1", nome: "Costa Advogados" },
         arquivos: [{ id: "f-1", nome: "matricula.pdf" }],
       },

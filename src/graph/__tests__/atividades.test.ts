@@ -442,10 +442,46 @@ describe("vínculos: contrato, escritório e arquivos", () => {
       ok: true,
       vinculos: {
         parceiro: { id: "au-1", nome: "Costa Advogados" },
-        contrato: { id: "c-1", nome: "Contrato de Compra e Venda" },
+        contrato: { id: "c-1", nome: "Contrato de Compra e Venda", versao: 2 },
         arquivos: [{ id: "f-1", nome: "Matrícula.pdf" }],
       },
     });
+  });
+
+  it.each(["null", "nenhum", "Nenhuma", "não informado", "N/A", "undefined", "-"])("a palavra do vazio (%s) não é pedido", (v) => {
+    expect(precisaDeOpcoes(lerPedidoDeVinculos({ parceiro: v, contrato: v, arquivos: [v] }), "visita")).toBe(false);
+  });
+
+  it("nome literal vence a espécie e o artigo: a pergunta sempre tem saída", () => {
+    const contratos = [{ id: "c-1", titulo: "Contrato", versao: 1 }, { id: "c-2", titulo: "Aditamento", versao: 1 }];
+    expect(pedir({ contrato: "Contrato" }, leitura({ contratos }))).toMatchObject({ ok: true, vinculos: { contrato: { id: "c-1" } } });
+    const arquivos = [{ id: "f-1", nome: "Silva.pdf" }, { id: "f-2", nome: "Da Silva.pdf" }];
+    expect(pedir({ arquivos: ["Da Silva.pdf"] }, leitura({ arquivos }))).toMatchObject({ ok: true, vinculos: { arquivos: [{ id: "f-2" }] } });
+    const parceiros = [{ id: "au-1", nome: "Costa" }, { id: "au-2", nome: "Escritório Costa" }];
+    expect(pedir({ parceiro: "Escritório Costa" }, leitura({ parceiros }))).toMatchObject({ ok: true, vinculos: { parceiro: { id: "au-2" } } });
+  });
+
+  it("homônimos: contrato sai pela versão; arquivo idêntico diz que não dá por aqui", () => {
+    const contratos = [{ id: "c-1", titulo: "CCV", versao: 1 }, { id: "c-2", titulo: "CCV", versao: 2 }];
+    expect(texto(pedir({ contrato: "CCV" }, leitura({ contratos })))).toContain('"CCV" (versão 1), "CCV" (versão 2)');
+    for (const dito of ["CCV (versão 2)", "ccv v2", "a versão 2"]) {
+      expect(pedir({ contrato: dito }, leitura({ contratos }))).toMatchObject({ ok: true, vinculos: { contrato: { id: "c-2" } } });
+    }
+    expect(pedir({ contrato: "CCV versão 9" }, leitura({ contratos })).ok).toBe(false);
+    const arquivos = [{ id: "f-1", nome: "RG.pdf" }, { id: "f-2", nome: "RG.pdf" }];
+    expect(texto(pedir({ arquivos: ["RG"] }, leitura({ arquivos })))).toMatch(/não consigo diferenciá-las/);
+  });
+
+  it("várias dúvidas numa pergunta só; com a lista cheia, diz que olhou só os recentes", () => {
+    const t = texto(pedir({ parceiro: "costa", arquivos: ["matric"] }));
+    expect(t).toMatch(/opção de escritório[\s\S]*opção de arquivo[\s\S]*numa mensagem só/);
+    expect(t.match(/Nada foi criado/g)).toHaveLength(1);
+    const arquivos = Array.from({ length: 20 }, (_, i) => ({ id: `f-${i}`, nome: `doc${i}.pdf` }));
+    expect(texto(pedir({ arquivos: ["IPTU"] }, leitura({ arquivos })))).toContain("entre os 20 arquivos mais recentes");
+  });
+
+  it.each(["me encaminha a revisão do contrato", "a solicitação de alteração do contrato já foi feita?"])("não é pedido de atividade: %s", (t) => {
+    expect(pedeAjusteDeContrato(t)).toBe(false);
   });
 
   it("opcionais vazios do modelo não são pedido", () => {

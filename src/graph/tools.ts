@@ -1087,7 +1087,7 @@ export function pedeAtividade(texto: string): boolean {
 // Pedir ajuste no contrato ("pede ajuste no contrato para o Costa") é atividade, mesmo sem a palavra. Exige o PEDIDO
 // antes do ajuste: "me manda o contrato ajustado" e "o contrato precisa de ajuste?" não entram.
 const PEDE_AJUSTE_DE_CONTRATO =
-  /\b(pede|pedir|peca|peco|solicita\w*|solicite|encaminha\w*|encaminhe)\b[^.?!]{0,60}\b(ajust\w*|revis(ao|oes|ar|e)|correc(ao|oes)|corrig\w*|alteracao|alteracoes|alterar|altere)\b[^.?!]{0,40}\b(contrato|minuta)\b/;
+  /\b(pede|pedir|peca|peco|solicita|solicitar|solicite)\b[^.?!]{0,60}\b(ajust\w*|revis(ao|oes|ar|e)|correc(ao|oes)|corrig\w*|alteracao|alteracoes|alterar|altere)\b[^.?!]{0,40}\b(contrato|minuta)\b/;
 export function pedeAjusteDeContrato(texto: string): boolean {
   const t = normalizar(texto);
   return PEDE_AJUSTE_DE_CONTRATO.test(t) && !/\b(propostas?|captacao|captacoes)\b|^\s*como\b/.test(t);
