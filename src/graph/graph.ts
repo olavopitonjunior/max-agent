@@ -16,7 +16,7 @@ import { rotearBotaoDeAtividade } from "@/lib/atividade-botao";
 import { ehPayloadDeAviso, rotearBotaoDeAviso } from "@/lib/aviso-botao";
 import { payloadDoNumero } from "@/lib/aviso/numero";
 import { comFocoDoAviso, focoDoContratoPronto, textoCitaOutroNegocio, type FocoDoAviso } from "@/lib/aviso/foco";
-import { iniciarAtividade, textoDeOcupado, textoAtividadeNaoLiberada, type OperacaoDeAtividade } from "./atividades";
+import { iniciarAtividade, lerPedidoDeVinculos, precisaDeOpcoes, resolverVinculos, textoDeOcupado, textoAtividadeNaoLiberada, type OperacaoDeAtividade } from "./atividades";
 import { iniciarPreferencias, preferenciasPermitidas, TEXTO_PREFS_NAO_LIBERADO } from "./preferencias";
 import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
 import { codigoDeNegocioNoTexto, indicioDeEtapa, negocioDoMapaParaOPedido, pedeDocumentoDoNegocio } from "./negocio-do-turno";
@@ -2371,14 +2371,22 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
           "referencia_invalida"
         );
       }
-      const passo = iniciarAtividade(
-        { operacao: operacaoDeAtividade, alvo: { id: alvo.item.id, rotulo: alvo.item.rotulo },
-          tipo: chamada.args.tipo, titulo: chamada.args.titulo, vencimento: chamada.args.vencimento,
-          notas: chamada.args.notas, texto: chamada.args.texto, motivo: chamada.args.motivo },
-        { texto: userText, messageId: state.inbound.messageId, policy: state.policy,
-          politicaIndisponivel: state.politicaIndisponivel, agora: Date.now(), orgName: state.identity.orgName,
-          thread: threadIdFor(state.identity.orgId, state.inbound.fromPhone) }
-      );
+      const pedido = { operacao: operacaoDeAtividade, alvo: { id: alvo.item.id, rotulo: alvo.item.rotulo },
+        tipo: chamada.args.tipo, titulo: chamada.args.titulo, vencimento: chamada.args.vencimento,
+        notas: chamada.args.notas, texto: chamada.args.texto, motivo: chamada.args.motivo };
+      const ctxDaAtividade = { texto: userText, messageId: state.inbound.messageId, policy: state.policy,
+        politicaIndisponivel: state.politicaIndisponivel, agora: Date.now(), orgName: state.identity.orgName,
+        thread: threadIdFor(state.identity.orgId, state.inbound.fromPhone) };
+      let passo = iniciarAtividade(pedido, ctxDaAtividade);
+      // Contrato, escritório e arquivos: só depois de o resto valer, uma leitura só, e nunca criar sem o que foi pedido.
+      const vinculosPedidos = lerPedidoDeVinculos(chamada.args);
+      if (operacaoDeAtividade === "criar" && passo.fluxo && precisaDeOpcoes(vinculosPedidos, pedido.tipo)) {
+        const leituraDeOpcoes = await consultarEscopo({ orgId: state.identity.orgId, rawPhone: state.inbound.fromPhone,
+          subject: subjectDe(state.identity), verb: "activity.options", args: { negocio_id: alvo.item.id } });
+        const r = resolverVinculos(vinculosPedidos, pedido.tipo, leituraDeOpcoes);
+        if (!r.ok) return responder(r.texto, r.evento);
+        passo = iniciarAtividade({ ...pedido, vinculos: r.vinculos }, ctxDaAtividade);
+      }
       return responder(passo.reply, passo.evento, passo.fluxo);
     }
 

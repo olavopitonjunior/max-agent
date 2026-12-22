@@ -61,6 +61,8 @@ export const VERBOS_DE_LEITURA = [
    * `{items:[], motivo}`. Quem o oferece é o despachante, atrás da capability `document.send`.
    */
   "document.send",
+  /** Contratos, escritórios parceiros e arquivos para `activity.create` (max.md §19.0). Capability `activity.write`. */
+  "activity.options",
 ] as const;
 
 export type ScopeQueryVerb = (typeof VERBOS_DE_LEITURA)[number];

@@ -31,6 +31,8 @@ const VERBOS_DE_LEITURA_DO_CM = [
   "charge.status",
   // PR3 do envio de documentos (par do contractmaker `NOVOS_VERBOS_DE_LEITURA`).
   "document.send",
+  // Contrato/escritório/arquivos da atividade (22/12/2026, §19.0): o último.
+  "activity.options",
 ];
 
 const CHAVES_PROIBIDAS = [

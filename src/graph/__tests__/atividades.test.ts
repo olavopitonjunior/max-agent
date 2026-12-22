@@ -1,13 +1,17 @@
 import { describe, it, expect, vi } from "vitest";
 import type { Capability } from "../policy";
 import { autorizarChamada } from "../despachante";
-import { CRIAR_ATIVIDADE, ferramentasDoTurno, pedeAtividade, REGISTRO_DE_TOOLS } from "../tools";
+import { CRIAR_ATIVIDADE, ferramentasDoTurno, pedeAjusteDeContrato, pedeAtividade, REGISTRO_DE_TOOLS } from "../tools";
 import {
   TIPOS_DE_ATIVIDADE,
   lerTipoDeAtividade,
   conduzirAtividade,
   iniciarAtividade,
   lerVencimento,
+  argsDoVerbo,
+  lerPedidoDeVinculos,
+  precisaDeOpcoes,
+  resolverVinculos,
   TEXTO_ATIVIDADE_INDISPONIVEL,
   textoAtividadeNaoLiberada,
   textoDoErro,
@@ -385,7 +389,7 @@ describe("fix round 1", () => {
 
 
 describe("tipos de atividade em paridade com o CM", () => {
-  const tipos = ["ligacao", "visita", "reuniao", "documento", "pendencia", "outro", "vistoria", "assinatura", "contato", "prazo_documental"];
+  const tipos = ["ligacao", "visita", "reuniao", "documento", "pendencia", "outro", "vistoria", "assinatura", "contato", "prazo_documental", "ajustes_contratuais"];
   it("preserva os tipos existentes e aceita os novos no fluxo", () => {
     expect([...TIPOS_DE_ATIVIDADE]).toEqual(tipos);
     expect(CRIAR_ATIVIDADE.def.parameters).toMatchObject({ properties: { tipo: { enum: tipos } } });
@@ -394,5 +398,137 @@ describe("tipos de atividade em paridade com o CM", () => {
       const r = iniciarAtividade({ operacao: "criar", alvo: ALVO, tipo, titulo: "Compromisso", vencimento: "2026-11-05" }, ctx(""));
       expect(r.fluxo).toMatchObject({ etapa: "confirmacao", dados: { tipo } });
     }
+  });
+});
+
+describe("vínculos: contrato, escritório e arquivos", () => {
+  const leitura = (over: Record<string, unknown> = {}) => ({
+    items: [{
+      contratos: [{ id: "c-1", titulo: "Contrato de Compra e Venda", versao: 2 }],
+      parceiros: [{ id: "au-1", nome: "Costa Advogados" }, { id: "au-2", nome: "Lima & Costa" }],
+      arquivos: [{ id: "f-1", nome: "Matrícula.pdf" }, { id: "f-2", nome: "matricula antiga.pdf" }],
+      ...over,
+    }],
+  });
+  const pedir = (args: Record<string, unknown>, l: { items: unknown[] } | null = leitura(), tipo = "documento") =>
+    resolverVinculos(lerPedidoDeVinculos(args), tipo, l);
+  const texto = (r: ReturnType<typeof pedir>) => (r.ok ? "" : r.texto);
+
+  it.each([
+    ["ambíguo", { parceiro: "costa" }, /mais de uma/],
+    ["inexistente", { parceiro: "Souza" }, /Não encontrei escritório "Souza"/],
+    ["dois parceiros sem nome", { para_parceiro: true }, /mais de uma/],
+    ["arquivo ambíguo", { arquivos: ["matric"] }, /mais de uma/],
+    ["arquivo inexistente", { arquivos: ["matrícula", "IPTU"] }, /IPTU/],
+    ["contrato inexistente", { contrato: "locação" }, /Não encontrei contrato/],
+    ["mais de 5 arquivos", { arquivos: ["a", "b", "c", "d", "e", "f"] }, /até 5/],
+  ])("NEGADO %s: recusa, sem id", (_n, args, esperado) => {
+    const r = pedir(args);
+    expect(r.ok).toBe(false);
+    expect(texto(r)).toMatch(esperado);
+    expect(texto(r)).toContain("Nada foi criado");
+    expect(texto(r)).not.toMatch(/au-|f-\d|c-1/);
+  });
+
+  it("NEGADO: leitura falha, sem acesso, forma errada e negócio sem escritório", () => {
+    expect(texto(pedir({ para_parceiro: true }, null))).toMatch(/Não consegui consultar/);
+    expect(texto(pedir({ para_parceiro: true }, { items: [] }))).toMatch(/não estão disponíveis/);
+    expect(texto(pedir({ para_parceiro: true }, leitura({ parceiros: [{ nome: "x" }] })))).toMatch(/Não consegui consultar/);
+    expect(texto(pedir({ para_parceiro: true }, leitura({ parceiros: [] })))).toMatch(/não tem escritório parceiro ativo/);
+  });
+
+  it("igualdade antes de contém, acento/caixa ignorados, repetido entra uma vez e genérico não é nome", () => {
+    expect(pedir({ parceiro: "o escritório COSTA ADVOGADOS", arquivos: ["a matricula", "matrícula.pdf"], contrato: "o contrato" })).toEqual({
+      ok: true,
+      vinculos: {
+        parceiro: { id: "au-1", nome: "Costa Advogados" },
+        contrato: { id: "c-1", nome: "Contrato de Compra e Venda", versao: 2 },
+        arquivos: [{ id: "f-1", nome: "Matrícula.pdf" }],
+      },
+    });
+  });
+
+  it.each(["null", "nenhum", "Nenhuma", "não informado", "N/A", "undefined", "-"])("a palavra do vazio (%s) não é pedido", (v) => {
+    expect(precisaDeOpcoes(lerPedidoDeVinculos({ parceiro: v, contrato: v, arquivos: [v] }), "visita")).toBe(false);
+  });
+
+  it("nome literal vence a espécie e o artigo: a pergunta sempre tem saída", () => {
+    const contratos = [{ id: "c-1", titulo: "Contrato", versao: 1 }, { id: "c-2", titulo: "Aditamento", versao: 1 }];
+    expect(pedir({ contrato: "Contrato" }, leitura({ contratos }))).toMatchObject({ ok: true, vinculos: { contrato: { id: "c-1" } } });
+    const arquivos = [{ id: "f-1", nome: "Silva.pdf" }, { id: "f-2", nome: "Da Silva.pdf" }];
+    expect(pedir({ arquivos: ["Da Silva.pdf"] }, leitura({ arquivos }))).toMatchObject({ ok: true, vinculos: { arquivos: [{ id: "f-2" }] } });
+    const parceiros = [{ id: "au-1", nome: "Costa" }, { id: "au-2", nome: "Escritório Costa" }];
+    expect(pedir({ parceiro: "Escritório Costa" }, leitura({ parceiros }))).toMatchObject({ ok: true, vinculos: { parceiro: { id: "au-2" } } });
+  });
+
+  it("o número do negócio não vira nome de contrato: um só resolve, vários perguntam", () => {
+    for (const dito of ["contrato do negócio 1", "o contrato desse negocio 12"]) {
+      expect(pedir({ contrato: dito })).toMatchObject({ ok: true, vinculos: { contrato: { id: "c-1" } } });
+    }
+    const contratos = [{ id: "c-1", titulo: "CCV", versao: 1 }, { id: "c-2", titulo: "Aditamento", versao: 1 }];
+    expect(texto(pedir({ contrato: "contrato do negócio 1" }, leitura({ contratos })))).toMatch(/mais de uma/);
+  });
+
+  it("homônimos: contrato sai pela versão; arquivo idêntico diz que não dá por aqui", () => {
+    const contratos = [{ id: "c-1", titulo: "CCV", versao: 1 }, { id: "c-2", titulo: "CCV", versao: 2 }];
+    expect(texto(pedir({ contrato: "CCV" }, leitura({ contratos })))).toContain('"CCV" (versão 1), "CCV" (versão 2)');
+    for (const dito of ["CCV (versão 2)", "ccv v2", "a versão 2"]) {
+      expect(pedir({ contrato: dito }, leitura({ contratos }))).toMatchObject({ ok: true, vinculos: { contrato: { id: "c-2" } } });
+    }
+    expect(pedir({ contrato: "CCV versão 9" }, leitura({ contratos })).ok).toBe(false);
+    const arquivos = [{ id: "f-1", nome: "RG.pdf" }, { id: "f-2", nome: "RG.pdf" }];
+    expect(texto(pedir({ arquivos: ["RG"] }, leitura({ arquivos })))).toMatch(/não consigo diferenciá-las/);
+  });
+
+  it("várias dúvidas numa pergunta só; com a lista cheia, diz que olhou só os recentes", () => {
+    const t = texto(pedir({ parceiro: "costa", arquivos: ["matric"] }));
+    expect(t).toMatch(/opção de escritório[\s\S]*opção de arquivo[\s\S]*numa mensagem só/);
+    expect(t.match(/Nada foi criado/g)).toHaveLength(1);
+    const arquivos = Array.from({ length: 20 }, (_, i) => ({ id: `f-${i}`, nome: `doc${i}.pdf` }));
+    expect(texto(pedir({ arquivos: ["IPTU"] }, leitura({ arquivos })))).toContain("entre os 20 arquivos mais recentes");
+  });
+
+  it.each(["me encaminha a revisão do contrato", "a solicitação de alteração do contrato já foi feita?"])("não é pedido de atividade: %s", (t) => {
+    expect(pedeAjusteDeContrato(t)).toBe(false);
+  });
+
+  it("opcionais vazios do modelo não são pedido", () => {
+    const p = lerPedidoDeVinculos({ para_parceiro: false, parceiro: "", contrato: " ", arquivos: [] });
+    expect(precisaDeOpcoes(p, "visita")).toBe(false);
+    expect(precisaDeOpcoes(p, "ajustes_contratuais")).toBe(true);
+  });
+
+  it("sem campos novos os args e o resumo são os de antes; com eles, args e responsável reais", () => {
+    const base = { operacao: "criar" as const, alvo: ALVO, tipo: "ajustes_contratuais", titulo: "Ajustar", vencimento: "2026-11-05" };
+    const sem = iniciarAtividade(base, ctx(""));
+    expect(argsDoVerbo(sem.fluxo as FluxoAtividade)).toStrictEqual({ negocio_id: "atv_1", tipo: "ajustes_contratuais", titulo: "Ajustar", vencimento: "2026-11-05" });
+    expect(sem.reply).toContain("Você fica como responsável. Confirma?");
+    const com = iniciarAtividade({ ...base, vinculos: { parceiro: { id: "au-1", nome: 'Costa\nAdvogados' }, contrato: { id: "c-1", nome: "CCV" }, arquivos: [{ id: "f-1", nome: "m.pdf" }] } }, ctx(""));
+    expect(argsDoVerbo(com.fluxo as FluxoAtividade)).toMatchObject({ contrato_id: "c-1", arquivos_ids: ["f-1"], responsaveis: [{ type: "partner", externalAuthorizationId: "au-1" }] });
+    expect(com.reply).toContain('O escritório "Costa Advogados" fica como responsável.');
+    expect(com.reply).toContain("só vê o que o acesso dele já libera");
+    expect(com.reply).not.toMatch(/au-1|c-1|f-1|Você fica/);
+  });
+
+  it.each([
+    "pede ajuste no contrato para o Costa",
+    "Pede pro Costa revisar o contrato do negócio 2",
+    "solicita ao escritório correções na minuta",
+  ])("oferece criar_atividade: %s", (t) => {
+    const nomes = ferramentasDoTurno({ policy: COM, texto: t, identity: usuario }).entradas.map((e) => e.nome);
+    expect(nomes).toContain("criar_atividade");
+    expect(nomes).not.toContain("concluir_atividade");
+  });
+
+  it.each([
+    "me manda o contrato ajustado",
+    "o contrato precisa de ajuste?",
+    "qual o status do contrato do negócio 2",
+    "o cliente pediu ajuste no contrato",
+    "pede o contrato",
+    "pede ajuste no texto da proposta",
+    "como peço ajuste no contrato?",
+  ])("não rouba a frase: %s", (t) => {
+    expect(pedeAjusteDeContrato(t)).toBe(false);
   });
 });

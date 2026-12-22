@@ -13,8 +13,9 @@ import { lerConfirmacao } from "./tools";
  *
  * ── O que este módulo NÃO faz ──────────────────────────────────────────────
  *
- *  - Não fala com parte nem cliente: atividade é coisa da equipe. Nenhum texto
- *    daqui cita, cobra ou contata terceiro.
+ *  - Não fala com parte nem cliente. Nenhum texto daqui cobra ou contata
+ *    terceiro; o escritório parceiro com acesso ao negócio pode ser o
+ *    responsável (quem avisa é o ImobPro).
  *  - Não decide autorização: a capability `activity.write` (fora do padrão,
  *    fail-closed) é conferida de novo a cada turn, e o servidor refaz política,
  *    papel e visibilidade. Aqui só se traduz o código de recusa em frase.
@@ -24,7 +25,7 @@ import { lerConfirmacao } from "./tools";
 
 export type OperacaoDeAtividade = "criar" | "comentar" | "concluir" | "recusar";
 
-export const TIPOS_DE_ATIVIDADE = ["ligacao", "visita", "reuniao", "documento", "pendencia", "outro", "vistoria", "assinatura", "contato", "prazo_documental"] as const;
+export const TIPOS_DE_ATIVIDADE = ["ligacao", "visita", "reuniao", "documento", "pendencia", "outro", "vistoria", "assinatura", "contato", "prazo_documental", "ajustes_contratuais"] as const;
 export type TipoDeAtividade = (typeof TIPOS_DE_ATIVIDADE)[number];
 
 const ROTULO_DO_TIPO: Record<TipoDeAtividade, string> = {
@@ -38,6 +39,7 @@ const ROTULO_DO_TIPO: Record<TipoDeAtividade, string> = {
   assinatura: "assinatura",
   contato: "contato",
   prazo_documental: "prazo documental",
+  ajustes_contratuais: "ajustes contratuais",
 };
 
 /** Limites do servidor (`scope-action-atividade.ts`): validar aqui evita ida e volta, mas o servidor reconfere. */
@@ -58,6 +60,17 @@ export interface DadosDeAtividade {
   notas?: string;
   texto?: string;
   motivo?: string;
+  /** Vínculos (só criar). Resolvidos de `activity.options`; o `id` nunca vai ao modelo, à resposta nem ao log. */
+  contrato?: ItemVinculado;
+  parceiro?: ItemVinculado;
+  arquivos?: ItemVinculado[];
+}
+
+export interface ItemVinculado {
+  id: string;
+  nome: string;
+  /** Só contrato: aparece no resumo, para a pessoa conferir QUAL versão. */
+  versao?: number;
 }
 
 export interface FluxoAtividade {
@@ -165,7 +178,10 @@ export interface PedidoDeAtividade {
   notas?: unknown;
   texto?: unknown;
   motivo?: unknown;
+  vinculos?: Vinculos;
 }
+
+export type Vinculos = Pick<DadosDeAtividade, "contrato" | "parceiro" | "arquivos">;
 
 function textoOpcional(v: unknown): string | undefined {
   return typeof v === "string" && v.trim() ? v.trim() : undefined;
@@ -197,14 +213,14 @@ export function iniciarAtividade(pedido: PedidoDeAtividade, ctx: ContextoDoTurno
     const titulo = textoOpcional(pedido.titulo);
     const vencimento = lerVencimento(pedido.vencimento);
     const notas = textoOpcional(pedido.notas);
-    if (!tipo) return resposta(null, `Que tipo de atividade? Escolha entre ligação, visita, reunião, documento, pendência, vistoria, assinatura, contato, prazo documental ou outro. Nada foi criado.`, "atividade_dado_invalido");
+    if (!tipo) return resposta(null, `Que tipo de atividade? Escolha entre ligação, visita, reunião, documento, pendência, vistoria, assinatura, contato, prazo documental, ajustes contratuais ou outro. Nada foi criado.`, "atividade_dado_invalido");
     if (!titulo) return resposta(null, "Qual o título da atividade? Nada foi criado.", "atividade_dado_invalido");
     if (titulo.length > LIMITES.titulo) return resposta(null, `O título passou de ${LIMITES.titulo} caracteres. Encurte e peça de novo; nada foi criado.`, "atividade_dado_invalido");
     if (!vencimento) {
       return resposta(null, "Não entendi o vencimento. Diga a data (por exemplo, 25/10) ou data e hora; nada foi criado.", "atividade_dado_invalido");
     }
     if (notas && notas.length > LIMITES.notas) return resposta(null, `As notas passaram de ${LIMITES.notas} caracteres; nada foi criado.`, "atividade_dado_invalido");
-    return resumo({ ...base, etapa: "confirmacao", dados: { tipo, titulo, vencimento, ...(notas ? { notas } : {}) } });
+    return resumo({ ...base, etapa: "confirmacao", dados: { tipo, titulo, vencimento, ...(notas ? { notas } : {}), ...pedido.vinculos } });
   }
 
   // comentar / recusar: precisam do texto. Se veio, valida; senão pergunta.
@@ -236,6 +252,182 @@ function erroDoTexto(op: OperacaoDeAtividade, texto: string): string | null {
   return texto.length > LIMITES.motivo ? `O motivo passou de ${LIMITES.motivo} caracteres. Encurte e mande de novo.` : null;
 }
 
+// ─── Vínculos: contrato, escritório parceiro e arquivos ───────────────────
+
+/** O que a pessoa pediu, em TEXTO (nunca id). O nano preenche opcional vazio: vazio = não pediu. */
+export interface PedidoDeVinculos {
+  paraParceiro: boolean;
+  parceiro: string;
+  contrato: string;
+  arquivos: string[];
+}
+
+const MAX_ARQUIVOS = 5;
+/** Quantos arquivos o servidor devolve em `activity.options` (os mais recentes). */
+const ARQUIVOS_CONSULTADOS = 20;
+const VAZIO = /^(?:null|undefined|none|nenhum|nenhuma|vazio|n\/a|nao informad[oa]|nao se aplica|-+|\[\]|\{\}|"")$/;
+
+export function lerPedidoDeVinculos(args: Record<string, unknown>): PedidoDeVinculos {
+  // O nano às vezes preenche o opcional com a PALAVRA do vazio: "null", "nenhum", "não informado".
+  const texto = (v: unknown): string => {
+    const t = v === null || v === undefined || typeof v === "boolean" ? "" : String(v).trim();
+    return VAZIO.test(semAcento(t)) ? "" : t;
+  };
+  const lista = Array.isArray(args.arquivos) ? args.arquivos : [args.arquivos];
+  const parceiro = texto(args.parceiro);
+  return {
+    paraParceiro: args.para_parceiro === true || args.para_parceiro === "true" || !!parceiro,
+    parceiro,
+    contrato: texto(args.contrato),
+    arquivos: lista.map(texto).filter(Boolean),
+  };
+}
+
+/** Só então vale gastar a leitura `activity.options`; sem isso o caminho é o de antes, byte a byte. */
+export function precisaDeOpcoes(p: PedidoDeVinculos, tipo: unknown): boolean {
+  return tipo === "ajustes_contratuais" || p.paraParceiro || !!p.contrato || p.arquivos.length > 0;
+}
+
+interface OpcoesDeAtividade {
+  contratos: ItemVinculado[];
+  parceiros: ItemVinculado[];
+  arquivos: ItemVinculado[];
+}
+
+/** Fail-closed: qualquer forma fora do contrato (§19.0) = `null`. */
+function lerOpcoes(item: unknown): OpcoesDeAtividade | null {
+  const o = (item ?? {}) as Record<string, unknown>;
+  const ler = (v: unknown, campo: "titulo" | "nome") => {
+    if (!Array.isArray(v)) return null;
+    const out: ItemVinculado[] = [];
+    for (const x of v as Record<string, unknown>[]) {
+      if (typeof x?.id !== "string" || !x.id || typeof x[campo] !== "string") return null;
+      out.push({ id: x.id, nome: x[campo] as string, ...(typeof x.versao === "number" ? { versao: x.versao } : {}) });
+    }
+    return out;
+  };
+  const contratos = ler(o.contratos, "titulo");
+  const parceiros = ler(o.parceiros, "nome");
+  const arquivos = ler(o.arquivos, "nome");
+  if (!contratos || !parceiros || !arquivos) return null;
+  return { contratos, parceiros, arquivos };
+}
+
+const semAcento = (t: string): string => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+
+const ARTIGOS = /^(?:(?:o|a|os|as|um|uma|do|da|de|no|na|meu|minha|esse|essa|este|esta) )+/;
+/** Palavras que só dizem a ESPÉCIE ("o contrato", "o escritório"): não nomeiam ninguém. */
+const GENERICAS = {
+  contrato: /^(?:contrato|minuta|o|a|do|da|no|de|negocio|atual|vigente|esse|essa|este|esta)$/,
+  parceiro: /^(?:escritorio|parceiro|parceira|advogado|advogada|advogados|advocacia|juridico|o|a|do|da|de|externo|esse|este)$/,
+};
+
+function nomeProcurado(dito: string, especie?: keyof typeof GENERICAS): string {
+  // "contrato do negócio 1": o número é o do negócio na lista, não o nome do contrato.
+  const t = especie === "contrato" ? semAcento(dito).replace(/ (?:do|no|desse|deste) negocio \d{1,2}$/, "") : semAcento(dito);
+  if (especie && t.split(" ").every((p) => GENERICAS[especie].test(p))) return "";
+  const limpo = t.replace(ARTIGOS, "");
+  return especie === "parceiro" ? limpo.replace(/^(?:escritorio|parceiro) (?:(?:do|da|de) )?/, "") : limpo;
+}
+
+const VERSAO_DITA = /\s*[([]?\b(?:versao|v)\s*\.?\s*(\d{1,4})\b[)\]]?/;
+
+/**
+ * Do mais literal ao mais solto; devolve TODOS os candidatos do primeiro nível que acertar:
+ * o texto como dito, sem artigo, sem a espécie ("escritório Costa"), e por fim "contém".
+ * O literal vem antes de descartar genéricas: um contrato pode se chamar só "Contrato".
+ */
+function candidatos<T extends ItemVinculado>(itens: T[], dito: string, especie?: keyof typeof GENERICAS): T[] {
+  const literal = semAcento(dito);
+  const igual = (i: ItemVinculado, t: string): boolean => {
+    const n = semAcento(i.nome);
+    return n === t || n.replace(/\.[a-z0-9]{1,5}$/, "") === t;
+  };
+  const procurado = nomeProcurado(dito, especie);
+  for (const t of [literal, literal.replace(ARTIGOS, ""), procurado]) {
+    const iguais = t ? itens.filter((i) => igual(i, t)) : [];
+    if (iguais.length) return iguais;
+  }
+  const versao = especie === "contrato" ? VERSAO_DITA.exec(literal) : null;
+  if (versao) {
+    return candidatos(itens.filter((i) => i.versao === Number(versao[1])), literal.replace(VERSAO_DITA, " ").trim(), especie);
+  }
+  return procurado ? itens.filter((i) => semAcento(i.nome).includes(procurado)) : itens;
+}
+
+function nomear(i: ItemVinculado): string {
+  return `${citar(i.nome, 80)}${i.versao ? ` (versão ${i.versao})` : ""}`;
+}
+
+function listar(itens: ItemVinculado[]): string {
+  return itens.slice(0, 5).map(nomear).join(", ") + (itens.length > 5 ? ` e mais ${itens.length - 5}` : "");
+}
+
+export const TEXTO_VINCULOS_SEM_CONSULTA =
+  "Não consegui consultar os contratos, escritórios e arquivos desse negócio agora. Nada foi criado; tente de novo em instantes.";
+
+export type ResolucaoDeVinculos = { ok: true; vinculos: Vinculos } | { ok: false; texto: string; evento: string };
+
+/**
+ * Determinística: o que a pessoa pediu + a leitura de `activity.options` → os vínculos, ou a
+ * recusa. Nada pedido é ignorado em silêncio. `leitura` null = a consulta falhou.
+ */
+export function resolverVinculos(
+  pedido: PedidoDeVinculos,
+  tipo: unknown,
+  leitura: { items: unknown[] } | null
+): ResolucaoDeVinculos {
+  const recusa = (texto: string, evento: string): ResolucaoDeVinculos => ({ ok: false, texto, evento });
+  if (!leitura) return recusa(TEXTO_VINCULOS_SEM_CONSULTA, "atividade_opcoes_falhou");
+  if (leitura.items.length === 0) {
+    return recusa("Os contratos, escritórios e arquivos desse negócio não estão disponíveis para o seu perfil. Nada foi criado.", "atividade_opcoes_sem_acesso");
+  }
+  const opcoes = lerOpcoes(leitura.items[0]);
+  if (!opcoes) return recusa(TEXTO_VINCULOS_SEM_CONSULTA, "atividade_opcoes_falhou");
+  const vinculos: Vinculos = {};
+
+  // Todas as dúvidas saem JUNTAS: a resposta seguinte só herda UM pedido em aberto, e a segunda pergunta perderia o pedido.
+  const duvidas: { texto: string; evento: string }[] = [];
+  /** Um candidato = usa; vários ou nenhum = vira dúvida. */
+  const escolher = (itens: ItemVinculado[], dito: string, coisa: string, vazio: string, especie?: keyof typeof GENERICAS): ItemVinculado | null => {
+    const duvida = (texto: string, evento: string): null => (duvidas.push({ texto, evento }), null);
+    if (itens.length === 0) return duvida(vazio, "atividade_vinculo_inexistente");
+    const achados = candidatos(itens, dito, especie);
+    if (achados.length === 1) return achados[0]!;
+    if (achados.length === 0) {
+      const onde = coisa === "arquivo" && itens.length >= ARQUIVOS_CONSULTADOS
+        ? `entre os ${ARQUIVOS_CONSULTADOS} arquivos mais recentes desse negócio` : "nesse negócio";
+      return duvida(`Não encontrei ${coisa} ${citar(dito, 80)} ${onde}. Há: ${listar(itens)}. Qual deles?`, "atividade_vinculo_inexistente");
+    }
+    if (new Set(achados.map((i) => `${semAcento(i.nome)}|${i.versao ?? ""}`)).size === 1) {
+      return duvida(`Há ${achados.length} opções de ${coisa} com o mesmo nome, ${nomear(achados[0]!)}, e por aqui não consigo diferenciá-las. Escolha pela tela do negócio ou peça sem esse item.`, "atividade_vinculo_ambiguo");
+    }
+    return duvida(`Há mais de uma opção de ${coisa} nesse negócio: ${listar(achados)}. Qual deles?`, "atividade_vinculo_ambiguo");
+  };
+
+  if (pedido.paraParceiro) {
+    const r = escolher(opcoes.parceiros, pedido.parceiro, "escritório", "Esse negócio não tem escritório parceiro ativo.", "parceiro");
+    if (r) vinculos.parceiro = r;
+  }
+  if (pedido.contrato || tipo === "ajustes_contratuais") {
+    const r = escolher(opcoes.contratos, pedido.contrato, "contrato", "Não há contrato disponível nesse negócio.", "contrato");
+    if (r) vinculos.contrato = r;
+  }
+  if (pedido.arquivos.length > MAX_ARQUIVOS) {
+    duvidas.push({ texto: `Dá para anexar até ${MAX_ARQUIVOS} arquivos por atividade.`, evento: "atividade_dado_invalido" });
+  } else {
+    for (const dito of pedido.arquivos) {
+      const r = escolher(opcoes.arquivos, dito, "arquivo", "Não há arquivo disponível nesse negócio.");
+      if (r && !vinculos.arquivos?.some((a) => a.id === r.id)) vinculos.arquivos = [...(vinculos.arquivos ?? []), r];
+    }
+  }
+  if (duvidas.length > 0) {
+    const textos = [...new Set(duvidas.map((d) => d.texto))];
+    return recusa(`${textos.join("\n")}${textos.length > 1 ? "\nResponda tudo numa mensagem só." : ""} Nada foi criado.`, duvidas[0]!.evento);
+  }
+  return { ok: true, vinculos };
+}
+
 // ─── Resumo (a proposta) ──────────────────────────────────────────────────
 
 function resumo(f: FluxoAtividade): Resposta {
@@ -246,7 +438,11 @@ function resumo(f: FluxoAtividade): Resposta {
       const d = f.dados;
       texto =
         `Vou criar a atividade ${citar(d.titulo ?? "")} (${ROTULO_DO_TIPO[d.tipo ?? "outro"]}) no negócio ${alvo}, ` +
-        `com vencimento em ${dataLegivel(d.vencimento ?? "")}. Você fica como responsável.` +
+        `com vencimento em ${dataLegivel(d.vencimento ?? "")}. ` +
+        (d.parceiro ? `O escritório ${citar(d.parceiro.nome, 80)} fica como responsável.` : "Você fica como responsável.") +
+        (d.contrato ? ` Contrato: ${nomear(d.contrato)}.` : "") +
+        (d.arquivos?.length ? ` Arquivos: ${d.arquivos.map((a) => citar(a.nome, 80)).join(", ")}.` : "") +
+        (d.parceiro && (d.contrato || d.arquivos?.length) ? " O escritório só vê o que o acesso dele já libera." : "") +
         (d.notas ? ` Notas: ${citar(d.notas, 120)}.` : "") +
         " Confirma?";
       break;
@@ -270,7 +466,12 @@ export function argsDoVerbo(f: FluxoAtividade): Record<string, unknown> {
   const d = f.dados;
   switch (f.operacao) {
     case "criar":
-      return { negocio_id: f.alvo.id, tipo: d.tipo, titulo: d.titulo, vencimento: d.vencimento, ...(d.notas ? { notas: d.notas } : {}) };
+      return {
+        negocio_id: f.alvo.id, tipo: d.tipo, titulo: d.titulo, vencimento: d.vencimento, ...(d.notas ? { notas: d.notas } : {}),
+        ...(d.contrato ? { contrato_id: d.contrato.id } : {}),
+        ...(d.arquivos?.length ? { arquivos_ids: d.arquivos.map((a) => a.id) } : {}),
+        ...(d.parceiro ? { responsaveis: [{ type: "partner", externalAuthorizationId: d.parceiro.id }] } : {}),
+      };
     case "comentar":
       return { atividade_id: f.alvo.id, texto: d.texto };
     case "concluir":
@@ -385,6 +586,10 @@ export async function conduzirAtividade(f: FluxoAtividade, ctx: ContextoDoTurno,
     return resposta(emCurso, "Ainda não confirmei o resultado. Responda SIM para verificar o mesmo pedido, sem repeti-lo.", "atividade_incerta");
   }
   if (r.status === 200 || r.status === 201) return resposta(null, textoDeSucesso(f), `atividade_${f.operacao}`);
+  // Com vínculo, o 404 neutro do servidor também é contrato/arquivo que sumiu entre o resumo e o SIM.
+  if (r.status === 404 && f.operacao === "criar" && (f.dados.contrato || f.dados.arquivos?.length)) {
+    return resposta(null, "Não encontrei o negócio, o contrato ou o arquivo pedido entre os seus. Nada foi criado.", "atividade_erro_404");
+  }
   return resposta(null, textoDoErro(f.operacao, r.status, r.body), `atividade_erro_${r.status}`);
 }
 
