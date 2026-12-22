@@ -461,6 +461,14 @@ describe("vínculos: contrato, escritório e arquivos", () => {
     expect(pedir({ parceiro: "Escritório Costa" }, leitura({ parceiros }))).toMatchObject({ ok: true, vinculos: { parceiro: { id: "au-2" } } });
   });
 
+  it("o número do negócio não vira nome de contrato: um só resolve, vários perguntam", () => {
+    for (const dito of ["contrato do negócio 1", "o contrato desse negocio 12"]) {
+      expect(pedir({ contrato: dito })).toMatchObject({ ok: true, vinculos: { contrato: { id: "c-1" } } });
+    }
+    const contratos = [{ id: "c-1", titulo: "CCV", versao: 1 }, { id: "c-2", titulo: "Aditamento", versao: 1 }];
+    expect(texto(pedir({ contrato: "contrato do negócio 1" }, leitura({ contratos })))).toMatch(/mais de uma/);
+  });
+
   it("homônimos: contrato sai pela versão; arquivo idêntico diz que não dá por aqui", () => {
     const contratos = [{ id: "c-1", titulo: "CCV", versao: 1 }, { id: "c-2", titulo: "CCV", versao: 2 }];
     expect(texto(pedir({ contrato: "CCV" }, leitura({ contratos })))).toContain('"CCV" (versão 1), "CCV" (versão 2)');

@@ -323,7 +323,8 @@ const GENERICAS = {
 };
 
 function nomeProcurado(dito: string, especie?: keyof typeof GENERICAS): string {
-  const t = semAcento(dito);
+  // "contrato do negócio 1": o número é o do negócio na lista, não o nome do contrato.
+  const t = especie === "contrato" ? semAcento(dito).replace(/ (?:do|no|desse|deste) negocio \d{1,2}$/, "") : semAcento(dito);
   if (especie && t.split(" ").every((p) => GENERICAS[especie].test(p))) return "";
   const limpo = t.replace(ARTIGOS, "");
   return especie === "parceiro" ? limpo.replace(/^(?:escritorio|parceiro) (?:(?:do|da|de) )?/, "") : limpo;

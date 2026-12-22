@@ -1123,7 +1123,8 @@ function escritaDeAtividade(
 const CRIAR_ATIVIDADE_BASE = escritaDeAtividade(
   "criar_atividade",
   "Propõe criar uma atividade (ligação, visita, reunião, documento, pendência, vistoria, assinatura, contato, prazo documental, ajustes contratuais) num negócio da pessoa. " +
-    "Só registra o pedido: a pessoa confirma com 'sim' antes de qualquer coisa ser criada. Não contata cliente nem parte; " +
+    "Só registra o pedido: a pessoa confirma com 'sim' antes de qualquer coisa ser criada; por isso chame direto, sem pedir confirmação por texto. " +
+    "'Pede pro jurídico/escritório parceiro fazer X' também é este pedido. Não contata cliente nem parte; " +
     "o escritório parceiro com acesso ao negócio pode ser o responsável. Contrato, escritório e arquivos vão em texto, como a pessoa disse; omita o que ela não pediu. " +
     "Use numero da lista de negócios; se não houver lista, consulte listar_negocios primeiro.",
   {
@@ -1132,10 +1133,10 @@ const CRIAR_ATIVIDADE_BASE = escritaDeAtividade(
     titulo: { type: "string", description: "Título curto, até 140 caracteres." },
     vencimento: { type: "string", description: "Quando vence: data AAAA-MM-DD ou data e hora ISO com fuso. Só o que a pessoa disse." },
     notas: { type: "string", description: "Observação opcional." },
-    para_parceiro: { type: "boolean", description: "true só se a pessoa pediu que o escritório parceiro (externo) fique responsável." },
+    para_parceiro: { type: "boolean", description: "true se a pessoa pediu que o parceiro, o jurídico ou um escritório externo faça; senão false." },
     parceiro: { type: "string", description: "Nome do escritório parceiro, como a pessoa disse. Nunca um id." },
-    contrato: { type: "string", description: "Qual contrato ligar, como a pessoa disse. Nunca um id." },
-    arquivos: { type: "array", items: { type: "string" }, maxItems: 5, description: "Arquivos da pasta a anexar, pelo nome que a pessoa disse. Nunca ids." },
+    contrato: { type: "string", description: "Preencha sempre que a pessoa citar um contrato (não basta no título): qual, como ela disse, com a versão. Nunca um id." },
+    arquivos: { type: "array", items: { type: "string" }, maxItems: 5, description: "Preencha sempre que a pessoa pedir para anexar (não basta no título): os arquivos da pasta, pelo nome que ela disse. Nunca ids." },
   },
   ["numero", "tipo", "titulo", "vencimento"],
   1,
