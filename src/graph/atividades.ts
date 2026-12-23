@@ -129,6 +129,10 @@ const DATA_E_HORA = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(:\d{2}(?:\.\d+)?)?(Z|[+-
  * sem fuso é recusada — o servidor também a recusa, e chutar o fuso moveria o
  * compromisso de horário sem ninguém ver. Sem segundos, completa `:00` (o
  * validador do servidor exige).
+ *
+ * Meia-noite de Brasília vira dia inteiro: é o que o modelo manda quando a
+ * pessoa disse só o dia ("vence amanhã"), e às 00:00 a atividade já amanhecia
+ * atrasada.
  */
 export function lerVencimento(v: unknown): string | null {
   if (typeof v !== "string") return null;
@@ -137,6 +141,7 @@ export function lerVencimento(v: unknown): string | null {
   const m = DATA_E_HORA.exec(t);
   if (!m) return null;
   if (!dataExiste(m[1]!)) return null;
+  if (m[2] === "00:00" && m[4] === "-03:00" && /^(:00(\.0+)?)?$/.test(m[3] ?? "")) return m[1]!;
   const normal = `${m[1]}T${m[2]}${m[3] ?? ":00"}${m[4]}`;
   return Number.isNaN(Date.parse(normal)) ? null : normal;
 }

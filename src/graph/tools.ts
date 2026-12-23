@@ -1452,7 +1452,7 @@ function comDataDeHoje(e: EntradaDeEscrita, agora?: number): EntradaDeEscrita {
     ...e,
     def: { ...e.def, parameters: { ...params, properties: { ...params.properties, vencimento: {
       ...venc,
-      description: `${venc.description ?? ""} Hoje é ${hoje} (America/Sao_Paulo, fuso -03:00). Converta "amanhã", "sexta" etc. a partir dessa data; com hora, use o fuso -03:00 (ex.: ${hoje}T14:00:00-03:00).`.trim(),
+      description: `${venc.description ?? ""} Hoje é ${hoje} (America/Sao_Paulo, fuso -03:00). Converta "amanhã", "sexta" etc. a partir dessa data. Sem hora dita pela pessoa, mande só a data (AAAA-MM-DD), nunca 00:00; com hora, use o fuso -03:00 (ex.: ${hoje}T14:00:00-03:00).`.trim(),
     } } } },
   };
 }
