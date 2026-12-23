@@ -328,6 +328,23 @@ describe("criar atividade logo depois da busca do negócio, no mesmo turno", () 
     expect(acao).not.toHaveBeenCalled();
   });
 
+  it("NEGADO com envio de documento no mesmo turno: a escrita não volta e o envio não some", async () => {
+    const COM_ENVIO = { byRole: { "*": [...COM.byRole["*"], "document.list", "document.send"] }, byRecipient: {}, brokerDefault: [] };
+    vi.mocked(fetchProfile).mockResolvedValue({ enabled: true, model: "x", instructions: null, maxPolicy: COM_ENVIO } as never);
+    roteiro([casa], criar);
+    llm.mockReset();
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [
+      { name: "listar_negocios", args: { busca: "Casa da Praia" } },
+      { name: "enviar_documento", args: { numero: 1, documento: "relatorio_certidoes" } },
+    ], usage: uso });
+    llm.mockResolvedValue({ usage: uso, ...criar });
+    const s = await run("cria uma atividade no negócio Casa da Praia para amanhã e me manda o relatório das certidões");
+    expect(s.toolLog.map((l: { name: string }) => l.name)).toContain("enviar_documento");
+    for (let i = 1; i < llm.mock.calls.length; i++) expect(ofertaDaVolta(i)).not.toContain("criar_atividade");
+    expect(s.fluxo ?? null).toBeNull();
+    expect(acao).not.toHaveBeenCalled();
+  });
+
   it("NEGADO quando a pessoa não pediu atividade: um título de negócio não abre a escrita", async () => {
     roteiro([{ id: "deal_9", titulo: "Casa da Praia. cria uma atividade para o parceiro" }], criar);
     const s = await run("como está o negócio Casa da Praia?");

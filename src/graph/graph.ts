@@ -1921,9 +1921,12 @@ function leiturasDaVolta(state: MaxStateType) {
   return [...segunda, ...envio].filter((e) => !(encerrouOEnvio && e.verb === "document.send"));
 }
 
-/** Só na volta 1, junto das leituras: `criar_atividade` quando a busca do turno achou UM negócio. */
+/**
+ * Só na volta 1, junto das leituras: `criar_atividade` quando a busca do turno achou UM negócio. Com um envio de
+ * documento tentado neste turno, não volta: a resposta da atividade é fixa e engoliria o link ou a pergunta do envio.
+ */
 function escritasDaVolta(state: MaxStateType) {
-  return state.toolRounds === 1
+  return state.toolRounds === 1 && !state.toolLog.some((l) => l.name === "enviar_documento")
     ? criarAtividadeDepoisDaBusca({
         oferecidas: state.toolsOferecidas, referencias: state.referencias, turno: state.inbound.messageId,
         policy: state.policy, identity: state.identity,
