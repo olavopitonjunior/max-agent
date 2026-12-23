@@ -354,3 +354,145 @@ describe("criar atividade logo depois da busca do negócio, no mesmo turno", () 
     expect(acao).not.toHaveBeenCalled();
   });
 });
+
+describe("criar atividade pelo CÓDIGO do negócio (prod 23/12/2026)", () => {
+  const texto = "cria uma atividade no negócio 21647 pro time ligar para o comprador, vence amanhã";
+  const chamada = (numero: number) => ({ text: "", toolCalls: [{ name: "criar_atividade", args: { numero, tipo: "ligacao", titulo: "Ligar para o comprador", vencimento: "2026-12-24" } }], usage: uso });
+  const certo = { id: "deal_9", titulo: "Cód 21647 - Yuca" };
+  const mapaVelho = { criadoEm: Date.now(), turno: "m0", itens: [{ n: 1, tipo: "negocio", id: "deal_velho", rotulo: "Casa da Praia" }] };
+
+  it.each([["o código no lugar do número", 21647], ["número 1 sem lista", 1]])("%s: o servidor acha o negócio e propõe", async (_n, numero) => {
+    leitura.mockResolvedValue({ items: [certo], truncated: false });
+    llm.mockResolvedValue(chamada(numero));
+    const s = await run(texto);
+    expect(leitura).toHaveBeenCalledWith(expect.objectContaining({ verb: "deal.list", args: expect.objectContaining({ busca: "21647" }) }));
+    expect(s.fluxo).toMatchObject({ kind: "atividade", operacao: "criar", alvo: { id: "deal_9" } });
+    expect(s.reply).toContain("Responda SIM para confirmar");
+    expect(s.reply).not.toContain("deal_9");
+    expect(llm).toHaveBeenCalledTimes(1);
+    expect(acao).not.toHaveBeenCalled();
+  });
+
+  it("lista antiga na conversa: vale o código escrito, nunca o item 1 da lista", async () => {
+    leitura.mockResolvedValue({ items: [certo], truncated: false });
+    llm.mockResolvedValue(chamada(1));
+    const s = await run(texto, { referencias: mapaVelho });
+    expect(s.fluxo).toMatchObject({ alvo: { id: "deal_9" } });
+    // A resposta seguinte não repete o código: o item 1 da conversa já tem de ser este negócio.
+    expect(s.referencias?.itens).toMatchObject([{ n: 1, id: "deal_9" }]);
+  });
+
+  it.each([
+    ["nenhum", { items: [], truncated: false }, "Não achei o negócio de código 21647"],
+    ["falha na consulta", null, "Não consegui consultar"],
+    ["vários", { items: [certo, { id: "deal_7", titulo: "21647 locação" }], truncated: false }, "mais de um negócio"],
+  ])("NEGADO %s: não cai na lista antiga nem abre fluxo", async (_n, resposta, esperado) => {
+    leitura.mockResolvedValue(resposta);
+    llm.mockResolvedValue(chamada(1));
+    const s = await run(texto, { referencias: mapaVelho });
+    expect(s.reply).toContain(esperado);
+    expect(s.reply).not.toMatch(/deal_/);
+    expect(s.fluxo ?? null).toBeNull();
+    expect(acao).not.toHaveBeenCalled();
+  });
+
+  it("carteira cortada pelo servidor: um achado exato basta; nenhum achado não afirma que não existe", async () => {
+    llm.mockResolvedValue(chamada(1));
+    leitura.mockResolvedValue({ items: [certo], truncated: true });
+    expect((await run(texto)).fluxo).toMatchObject({ alvo: { id: "deal_9" } });
+    leitura.mockResolvedValue({ items: [], truncated: true });
+    const s = await run(texto);
+    expect(s.reply).toContain("pode haver outros");
+    expect(s.fluxo ?? null).toBeNull();
+  });
+
+  it("item da lista dito pela pessoa vence o código citado no conteúdo", async () => {
+    llm.mockResolvedValue(chamada(1));
+    const s = await run("cria uma atividade no item 1: comparar com o negócio 21650, vence amanhã", { referencias: mapaVelho });
+    expect(leitura).not.toHaveBeenCalled();
+    expect(s.fluxo).toMatchObject({ alvo: { id: "deal_velho" } });
+  });
+
+  it("item da lista: a busca do modelo pelo código do conteúdo não vira o negócio da atividade", async () => {
+    leitura.mockResolvedValue({ items: [certo], truncated: false });
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: { busca: "21647" } }], usage: uso });
+    llm.mockResolvedValue(chamada(1));
+    const s = await run("cria uma atividade no item 1: comparar com o negócio 21647, vence amanhã", { referencias: mapaVelho });
+    expect(s.fluxo ?? null).toBeNull();
+    expect(acao).not.toHaveBeenCalled();
+  });
+
+  it("'item 3 do contrato' no conteúdo não derruba o código do negócio", async () => {
+    leitura.mockResolvedValue({ items: [certo], truncated: false });
+    llm.mockResolvedValue(chamada(3));
+    const s = await run("cria uma atividade no negócio 21647: corrigir o item 3 do contrato, vence amanhã", { referencias: mapaVelho });
+    expect(s.fluxo).toMatchObject({ alvo: { id: "deal_9" } });
+  });
+
+  it.each(["chamada direta", "depois da busca"])("'item 3 do contrato' ANTES do negócio, %s: vale o código", async (caminho) => {
+    leitura.mockResolvedValue({ items: [certo], truncated: false });
+    if (caminho === "depois da busca") {
+      llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: { busca: "21647" } }], usage: uso });
+    }
+    llm.mockResolvedValue(chamada(1));
+    const s = await run("cria uma atividade: corrigir o item 3 do contrato no negócio 21647, vence amanhã",
+      caminho === "chamada direta" ? { referencias: mapaVelho } : {});
+    expect(s.fluxo).toMatchObject({ alvo: { id: "deal_9" } });
+    expect(acao).not.toHaveBeenCalled();
+  });
+
+  it("código maior que contém o pedido não serve", async () => {
+    leitura.mockResolvedValue({ items: [{ id: "deal_6", titulo: "Cód 216470" }], truncated: false });
+    llm.mockResolvedValue(chamada(1));
+    const s = await run(texto);
+    expect(s.reply).toContain("Não achei o negócio de código 21647");
+    expect(s.fluxo ?? null).toBeNull();
+  });
+
+  it("número de outra coisa não troca o negócio da lista", async () => {
+    llm.mockResolvedValue(chamada(1));
+    const s = await run("cria uma atividade no item 1: pedir a matrícula 21647, vence amanhã", { referencias: mapaVelho });
+    expect(leitura).not.toHaveBeenCalled();
+    expect(s.fluxo).toMatchObject({ alvo: { id: "deal_velho" } });
+  });
+
+  it("NEGADO sem activity.write: nem busca nem propõe", async () => {
+    vi.mocked(fetchProfile).mockResolvedValue({ enabled: true, model: "x", instructions: null, maxPolicy: SEM } as never);
+    llm.mockResolvedValue(chamada(1));
+    const s = await run(texto);
+    expect(leitura).not.toHaveBeenCalled();
+    expect(s.fluxo ?? null).toBeNull();
+  });
+});
+
+describe("'procura o negócio 21647': a resposta é a lista, não texto do modelo", () => {
+  it.each(["procura o negócio 21647", "Busca o negócio da Yuca pra mim"])("%s", async (texto) => {
+    leitura.mockResolvedValue({ items: [{ id: "deal_9", titulo: "Cód 21647 - Yuca", etapa: "Em contrato" }], truncated: false });
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: { busca: texto.includes("Yuca") ? "Yuca" : "21647" } }], usage: uso });
+    llm.mockResolvedValue({ text: "A busca deve ser feita antes de qualquer detalhe.", toolCalls: [], usage: uso });
+    const s = await run(texto);
+    expect(s.reply).toContain("Cód 21647 - Yuca");
+    expect(s.reply).toContain("Em contrato");
+    expect(s.reply).not.toContain("antes de qualquer detalhe");
+    expect(s.reply).not.toContain("deal_9");
+    expect(llm).toHaveBeenCalledTimes(1);
+  });
+
+  it("lista sem termo de busca não vira resposta: seriam negócios que ninguém procurou", async () => {
+    leitura.mockResolvedValue({ items: [{ id: "deal_1", titulo: "Outro negócio" }], truncated: false });
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: {} }], usage: uso });
+    llm.mockResolvedValue({ text: "Não achei esse código.", toolCalls: [], usage: uso });
+    const s = await run("procura o negócio 21647");
+    expect(s.reply).toContain("Não achei esse código.");
+    expect(s.reply).not.toContain("Outro negócio");
+  });
+
+  it("pedido que quer mais que a busca segue com o modelo", async () => {
+    leitura.mockResolvedValue({ items: [{ id: "deal_9", titulo: "Cód 21647 - Yuca" }], truncated: false });
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: { busca: "21647" } }], usage: uso });
+    llm.mockResolvedValue({ text: "Resposta do modelo.", toolCalls: [], usage: uso });
+    const s = await run("procura o negócio 21647 e me diz a etapa");
+    expect(llm).toHaveBeenCalledTimes(2);
+    expect(s.reply).toContain("Resposta do modelo.");
+  });
+});
