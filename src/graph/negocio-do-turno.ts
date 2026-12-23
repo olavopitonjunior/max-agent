@@ -114,3 +114,54 @@ export function indicioDeEtapa(texto: string): { strongStageHint: boolean; stage
   const stageHint = strongStageHint || /\bem\s+\S/i.test(filterText);
   return { strongStageHint, stageHint };
 }
+
+/** O que vem depois da PRIMEIRA vez que a pessoa diz "negócio": é o alvo; os citados depois são conteúdo da atividade. */
+const PRIMEIRO_NEGOCIO = /\b(?:negocio|neg)\b(?:\s+(?:de|do|cod|codigo|n|no|numero)\b){0,3}(?:\s+(\d{4,6})\b)?/;
+const NEGOCIO_COM_CODIGO = /\b(?:negocio|neg)\s+(?:(?:de|do|cod|codigo|n|no|numero)\s+){0,3}(\d{4,6})\b/g;
+/** Número de outra coisa: "matrícula 21647" nunca é o código do negócio. */
+const NUMERO_DE_OUTRA_COISA = /\b(?:matriculas?|protocolos?|iptu|inscricao|cep|processos?|boletos?|notas?|imovel|senha)\s+(?:(?:de|do|da|cod|codigo|n|no|numero)\s+){0,3}\d+/;
+
+/**
+ * O código do negócio num pedido de ATIVIDADE. `anunciado`: a pessoa disse que é o negócio, então o número do modelo
+ * nunca vale no lugar dele. Sem a palavra "negócio" ("atividade pro 21647") é só candidato: vale se achar um negócio.
+ * "Item 2" explícito, ou negócio citado pelo nome ou por "esse", vence qualquer código citado no conteúdo: `null`.
+ */
+export function codigoDoNegocioDaAtividade(texto: string | undefined): { codigo: string; anunciado: boolean } | null {
+  if (numeroDoNegocioNoTexto(texto) !== null) return null;
+  const n = normalizar(texto ?? "");
+  const primeiro = n.match(PRIMEIRO_NEGOCIO);
+  if (primeiro) {
+    const codigo = primeiro[1];
+    if (!codigo || ANO.test(codigo)) return null;
+    // Dois negócios no mesmo pedido: nunca palpite.
+    return new Set([...n.matchAll(NEGOCIO_COM_CODIGO)].map((m) => m[1])).size === 1 ? { codigo, anunciado: true } : null;
+  }
+  if (NUMERO_DE_OUTRA_COISA.test(n)) return null;
+  const codigo = codigoDeNegocioNoTexto(texto);
+  return codigo ? { codigo, anunciado: false } : null;
+}
+
+/** Os itens que têm o código como número INTEIRO no título ou no cliente ("21647" não casa "216470"). */
+export function itensComOCodigo(itens: readonly unknown[], codigo: string): Record<string, unknown>[] {
+  const re = new RegExp(`(?<!\\d)${codigo}(?!\\d)`);
+  return itens.filter((i): i is Record<string, unknown> => {
+    if (!i || typeof i !== "object") return false;
+    const { titulo, cliente } = i as { titulo?: unknown; cliente?: unknown };
+    return [titulo, cliente].some((v) => typeof v === "string" && re.test(v));
+  });
+}
+
+const PEDE_BUSCA =
+  /^(?:(?:oi|ola|max|newton|por favor|pf|pfv)\s+)*(?:(?:voce\s+)?(?:pode|consegue)\s+)?(?:me\s+)?(?:procur|busc|ach|encontr|localiz|pesquis)(?:a|e|ar|que|ue)\s+(?:(?:ai|pra mim|para mim|por favor)\s+)*(.+)$/;
+const ALVO_POR_CODIGO = /^(?:(?:o|pelo|por|negocio|neg|cod|codigo|de|do|n|no|numero)\s+)*\d{4,6}$/;
+const ALVO_POR_NOME = /^(?:o\s+|um\s+|pelo\s+)?negocio\s+(?:\S+\s+){0,6}\S+$/;
+/** Qualquer coisa além de achar o negócio: aí a resposta é do modelo. */
+const PEDE_MAIS =
+  /\b(?:e|mas|depois|que|com|sem|certid\S*|document\S*|contratos?|propostas?|atividades?|cobranc\S*|pendenc\S*|status|situacao|etapa|fase|manda|envia|cria|mostra|diz|fala|esse|essa|este|esta|mais|qual|quais|quanto|quando|onde|quem|como|tem|vale)\b/;
+
+/** A mensagem pede SÓ para achar o negócio ("procura o negócio 21647"): a resposta é a própria lista. */
+export function pedeSoABuscaDoNegocio(texto: string | undefined): boolean {
+  const alvo = normalizar(texto ?? "").trim().replace(/\s+(?:pra mim|para mim|por favor|pf|pfv)$/, "").match(PEDE_BUSCA)?.[1];
+  if (!alvo) return false;
+  return ALVO_POR_CODIGO.test(alvo) || (ALVO_POR_NOME.test(alvo) && !PEDE_MAIS.test(alvo));
+}

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { codigoDeNegocioNoTexto, indicioDeEtapa, negocioDoMapaParaOPedido, pedeDocumentoDoNegocio } from "../negocio-do-turno";
+import { codigoDeNegocioNoTexto, indicioDeEtapa, negocioDoMapaParaOPedido, pedeDocumentoDoNegocio, codigoDoNegocioDaAtividade, pedeSoABuscaDoNegocio } from "../negocio-do-turno";
 import type { MapaDeReferencias } from "../referencias";
 
 const AGORA = 1_800_000_000_000;
@@ -105,4 +105,24 @@ describe("indicioDeEtapa (o mesmo corte do nó tools)", () => {
     expect(indicioDeEtapa("manda o contrato 21673")).toEqual({ strongStageHint: false, stageHint: false });
     expect(indicioDeEtapa("manda em tabela")).toEqual({ strongStageHint: false, stageHint: false });
   });
+});
+
+describe("codigoDoNegocioDaAtividade", () => {
+  it.each([
+    ["cria atividade no negócio 21647 vence amanhã", "21647", true],
+    ["cria atividade no cód. 2150: ligar", "2150", false],
+    ["cria atividade no negócio cód. 2150: ligar", "2150", true],
+    ["cria atividade no negócio de código 21647", "21647", true],
+    ["cria atividade no negócio 21647: pedir a matrícula 88123", "21647", true],
+    ["cria uma atividade pro 21647", "21647", false],
+  ])("%s", (texto, codigo, anunciado) => expect(codigoDoNegocioDaAtividade(texto)).toEqual({ codigo, anunciado }));
+  it.each(["cria atividade no item 2", "no item 2: comparar com o negócio 21650", "no item 1: visitar o imóvel código 45678", "no negócio da Yuca: senha do portão código 4512", "no negócio da Yuca: comparar com o negócio 21650", "nesse negócio: ver o 21650", "visitar o imóvel código 45678", "cria atividade no negócio 2", "pedir a matrícula 21647 no item 1", "no negócio 21647 e no negócio 21648", "atividade no negócio 2026", "ligar para o comprador"])(
+    "sem código: %s", (texto) => expect(codigoDoNegocioDaAtividade(texto)).toBeNull());
+});
+
+describe("pedeSoABuscaDoNegocio", () => {
+  it.each(["procura o negócio 21647", "Newton, pode procurar o 21647?", "busca o cód 21647 pra mim", "Localize o negócio da Yuca Maekawa", "acha o negócio 21647 por favor"])(
+    "sim: %s", (t) => expect(pedeSoABuscaDoNegocio(t)).toBe(true));
+  it.each(["procura o negócio 21647 e me diz a etapa", "busca as certidões do negócio 21647", "procura o contrato da Yuca", "busca os documentos do negócio 21647", "cria uma atividade no negócio 21647", "procura um imóvel no Moema", "procura esse negócio", "procura o negócio da Yuca qual o corretor", "acha o negócio do João quanto vale", "qual a etapa do 21647"])(
+    "não: %s", (t) => expect(pedeSoABuscaDoNegocio(t)).toBe(false));
 });

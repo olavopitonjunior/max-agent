@@ -19,7 +19,7 @@ import { comFocoDoAviso, focoDoContratoPronto, textoCitaOutroNegocio, type FocoD
 import { iniciarAtividade, lerPedidoDeVinculos, precisaDeOpcoes, resolverVinculos, textoDeOcupado, textoAtividadeNaoLiberada, type OperacaoDeAtividade } from "./atividades";
 import { iniciarPreferencias, preferenciasPermitidas, TEXTO_PREFS_NAO_LIBERADO } from "./preferencias";
 import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
-import { codigoDeNegocioNoTexto, indicioDeEtapa, negocioDoMapaParaOPedido, pedeDocumentoDoNegocio } from "./negocio-do-turno";
+import { codigoDeNegocioNoTexto, codigoDoNegocioDaAtividade, indicioDeEtapa, itensComOCodigo, negocioDoMapaParaOPedido, pedeDocumentoDoNegocio, pedeSoABuscaDoNegocio } from "./negocio-do-turno";
 import { escolhaDoNegocioDaPergunta, pedeSoOContrato, respostaAoEnvioEmAberto, type NegociosDaPergunta } from "./ancora-do-envio";
 import { ENVIO_FALHOU, linhasDeOpcoes, reservaSemTextoDoModelo, respostaDoEnvioDoTurno } from "./resposta-do-envio";
 
@@ -155,7 +155,7 @@ import {
   despacharLeituras,
   type ResultadoDeTool,
 } from "./despachante";
-import { renderizarNegociosSelecionados, type MapaDeReferencias } from "./referencias";
+import { renderizarNegociosSelecionados, type ItemReferenciado, type MapaDeReferencias, type Resolucao } from "./referencias";
 import { MARCADOR_LINK_ENVIADO, semLinkAssinado, temLinkAssinado, type AnexoDeSaida } from "./documentos";
 import {
   aposRetomada,
@@ -1866,6 +1866,57 @@ async function buscaDoCodigoDoTurno(state: MaxStateType, texto: string): Promise
   }
 }
 
+type NegocioPeloCodigo =
+  | { tipo: "achou"; item: ItemReferenciado; referencias: MapaDeReferencias; trilha: ToolLogEntry[] }
+  | { tipo: "responder"; texto: string; outcome: string; referencias?: MapaDeReferencias; trilha: ToolLogEntry[] };
+
+/**
+ * "Cria uma atividade no negócio 21647": o modelo chama `criar_atividade` direto, sem buscar, e o número dele era lido
+ * na última lista: ou não resolvia, ou apontava OUTRO negócio (prod 23/12/2026). O código escrito pela pessoa manda:
+ * a mesma leitura escopada do nó `tools` acha o negócio. `null` = não há código a resolver, vale o número da lista.
+ * A lista montada neste turno pelo próprio modelo já é a do pedido e não é buscada de novo.
+ */
+async function negocioDaAtividadePeloCodigo(state: MaxStateType, texto: string): Promise<NegocioPeloCodigo | null> {
+  if (state.toolRounds > 0 && state.referencias?.turno === state.inbound.messageId) return null;
+  const pedido = codigoDoNegocioDaAtividade(texto);
+  if (!pedido || !state.policy.includes("deal.list")) return null;
+  const r = await despacharLeituras({
+    chamadas: [{ name: "listar_negocios", args: { busca: pedido.codigo } }],
+    oferecidas: ["listar_negocios"],
+    policy: state.policy,
+    identity: state.identity,
+    fromPhone: state.inbound.fromPhone,
+    referencias: state.referencias,
+    turno: state.inbound.messageId,
+    texto,
+    inboundEmMs: state.inbound.timestampMs,
+  });
+  const lido = r.resultados[0];
+  const itens = lido?.items && !lido.clarification ? lido.items : null;
+  if (!itens) {
+    return pedido.anunciado
+      ? { tipo: "responder", texto: "Não consegui consultar seus negócios agora, e nada foi criado. Tente de novo em instantes.", outcome: "negocio_indisponivel", trilha: r.trilha }
+      : null;
+  }
+  const casados = itensComOCodigo(itens, pedido.codigo);
+  // Carteira grande (o servidor corta a varredura): um achado com o código exato basta, e o resumo mostra o negócio.
+  if (casados.length === 1 && r.referencias) {
+    const item = r.referencias.itens.find((i) => i.tipo === "negocio" && i.n === casados[0]!.n);
+    if (item) return { tipo: "achou", item, referencias: r.referencias, trilha: r.trilha };
+  }
+  if (casados.length > 1 && r.referencias) {
+    return {
+      tipo: "responder", outcome: "negocio_ambiguo", referencias: r.referencias, trilha: r.trilha,
+      texto: `Achei mais de um negócio com o código ${pedido.codigo}:\n${renderizarNegociosSelecionados(casados, r.referencias, lido!.truncated)}\n\nNada foi criado. Repita o pedido com o número do item.`,
+    };
+  }
+  return pedido.anunciado
+    ? { tipo: "responder", texto: lido!.truncated
+        ? `Não achei o negócio de código ${pedido.codigo} entre os que consegui consultar; pode haver outros. Nada foi criado. Tente pelo nome do negócio.`
+        : `Não achei o negócio de código ${pedido.codigo} entre os que você pode ver. Nada foi criado.`, outcome: "negocio_nao_encontrado", trilha: r.trilha }
+    : null;
+}
+
 /**
  * Item 3: "Manda as certidões tbm" depois de "Manda o contrato 21673" não cita negócio, e o mapa da conversa (TTL das
  * referências) tem exatamente UM. O resultado que o modelo veria de um `listar_negocios` é o mesmo item do mapa, então
@@ -1956,7 +2007,11 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
   }
   const singleDeal = state.toolResults.length === 1 && state.toolResults[0].tool === "listar_negocios" ? state.toolResults[0] : null;
   const selectedDeal = state.selectedDealQuery === stageSubject;
-  if (state.toolRounds > 0 && singleDeal && !singleDeal.clarification && (selectedDeal || singleDeal.items?.length === 0)) {
+  // "Procura o negócio 21647": a resposta é a própria lista. O modelo escrevia por cima dela (prod 23/12/2026).
+  // Só com busca de verdade: uma lista sem termo traria negócios que a pessoa não procurou.
+  const soABusca = state.identity.kind === "user" && (singleDeal?.items?.length ?? 0) > 0 && pedeSoABuscaDoNegocio(text) &&
+    state.toolLog.some((e) => e.name === "listar_negocios" && e.outcome === "ok" && lerBusca(e.args.busca) !== null);
+  if (state.toolRounds > 0 && singleDeal && !singleDeal.clarification && (selectedDeal || soABusca || singleDeal.items?.length === 0)) {
     const completed = [...state.toolLog].reverse().find(entry => entry.name === "listar_negocios" && entry.outcome === "ok");
     const stage = typeof completed?.args.estado === "string" ? completed.args.estado.trim() : "";
     // Busca por nome vale só para o usuário (o corretor nunca manda o termo): vazio com busca = nome não achado.
@@ -2361,6 +2416,8 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     // referência são texto fixo; o modelo nunca vê id nem decide o texto da confirmação.
     const operacaoDeAtividade = Object.hasOwn(OPERACAO_DA_TOOL_DE_ATIVIDADE, chamada.name) ? OPERACAO_DA_TOOL_DE_ATIVIDADE[chamada.name] : undefined;
     if (operacaoDeAtividade) {
+      // A lista achada pelo código fica na conversa: a resposta a uma pergunta ("o contrato versão 1") não repete o código.
+      let listaDoCodigo: MapaDeReferencias | null = null;
       const responder = (texto: string, outcome: string, fluxo?: Fluxo | null): MaxUpdate => ({
         ...daOferta,
         ...(fluxo !== undefined ? { fluxo } : {}),
@@ -2369,14 +2426,23 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
         usage: usageDoTurn,
         toolLog: [...trilha, { name: chamada.name, args: { operacao: operacaoDeAtividade }, outcome }],
         piiMap: mapaTurno,
+        ...(listaDoCodigo ? { referencias: listaDoCodigo } : {}),
       });
       if (!auth.ok) return responder(textoAtividadeNaoLiberada(), auth.motivo);
       if (state.fluxo) {
         return responder(textoDeOcupado(state.fluxo), "fluxo_em_andamento");
       }
-      const alvo = resolverReferencia(state.referencias, chamada.args.numero, {
-        agora: Date.now(), tipo: operacaoDeAtividade === "criar" ? "negocio" : "atividade",
-      });
+      const peloCodigo = operacaoDeAtividade === "criar" ? await negocioDaAtividadePeloCodigo(state, userText) : null;
+      if (peloCodigo) {
+        trilha.push(...peloCodigo.trilha);
+        listaDoCodigo = peloCodigo.referencias ?? null;
+        if (peloCodigo.tipo === "responder") return responder(peloCodigo.texto, peloCodigo.outcome);
+      }
+      const alvo: Resolucao = peloCodigo?.tipo === "achou"
+        ? { ok: true, item: peloCodigo.item }
+        : resolverReferencia(state.referencias, chamada.args.numero, {
+            agora: Date.now(), tipo: operacaoDeAtividade === "criar" ? "negocio" : "atividade",
+          });
       if (!alvo.ok) {
         return responder(
           operacaoDeAtividade === "criar"
