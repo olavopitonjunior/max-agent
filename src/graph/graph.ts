@@ -19,7 +19,7 @@ import { comFocoDoAviso, focoDoContratoPronto, textoCitaOutroNegocio, type FocoD
 import { iniciarAtividade, lerPedidoDeVinculos, precisaDeOpcoes, resolverVinculos, textoDeOcupado, textoAtividadeNaoLiberada, type OperacaoDeAtividade } from "./atividades";
 import { iniciarPreferencias, preferenciasPermitidas, TEXTO_PREFS_NAO_LIBERADO } from "./preferencias";
 import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
-import { codigoDeNegocioNoTexto, codigoDoNegocioDaAtividade, indicioDeEtapa, itensComOCodigo, negocioDoMapaParaOPedido, pedeDocumentoDoNegocio, pedeSoABuscaDoNegocio } from "./negocio-do-turno";
+import { codigoDeNegocioNoTexto, codigoDoNegocioDaAtividade, comecaPeloItemDaLista, indicioDeEtapa, itensComOCodigo, negocioDoMapaParaOPedido, pedeDocumentoDoNegocio, pedeSoABuscaDoNegocio } from "./negocio-do-turno";
 import { escolhaDoNegocioDaPergunta, pedeSoOContrato, respostaAoEnvioEmAberto, type NegociosDaPergunta } from "./ancora-do-envio";
 import { ENVIO_FALHOU, linhasDeOpcoes, reservaSemTextoDoModelo, respostaDoEnvioDoTurno } from "./resposta-do-envio";
 
@@ -1977,7 +1977,9 @@ function leiturasDaVolta(state: MaxStateType) {
  * documento tentado neste turno, não volta: a resposta da atividade é fixa e engoliria o link ou a pergunta do envio.
  */
 function escritasDaVolta(state: MaxStateType) {
-  return state.toolRounds === 1 && !state.toolLog.some((l) => l.name === "enviar_documento")
+  // "Item 1: comparar com o negócio 21647": a busca do turno achou o negócio do CONTEÚDO, não o do pedido.
+  return state.toolRounds === 1 && !comecaPeloItemDaLista(textoDoTurno(state)) &&
+    !state.toolLog.some((l) => l.name === "enviar_documento")
     ? criarAtividadeDepoisDaBusca({
         oferecidas: state.toolsOferecidas, referencias: state.referencias, turno: state.inbound.messageId,
         policy: state.policy, identity: state.identity,

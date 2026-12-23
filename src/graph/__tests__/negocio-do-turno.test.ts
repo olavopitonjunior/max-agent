@@ -114,9 +114,13 @@ describe("codigoDoNegocioDaAtividade", () => {
     ["cria atividade no negócio cód. 2150: ligar", "2150", true],
     ["cria atividade no negócio de código 21647", "21647", true],
     ["cria atividade no negócio 21647: pedir a matrícula 88123", "21647", true],
+    ["cria atividade no negócio 21647: corrigir o item 3 do contrato", "21647", true],
+    ["cria atividade: corrigir o item 3 do contrato no negócio 21647", "21647", true],
+    ["cria atividade: rever o item 12 da minuta do negócio 21647", "21647", true],
+    ["cria atividade no negócio 21647: comparar com o negócio 21650", "21647", true],
     ["cria uma atividade pro 21647", "21647", false],
   ])("%s", (texto, codigo, anunciado) => expect(codigoDoNegocioDaAtividade(texto)).toEqual({ codigo, anunciado }));
-  it.each(["cria atividade no item 2", "no item 2: comparar com o negócio 21650", "no item 1: visitar o imóvel código 45678", "no negócio da Yuca: senha do portão código 4512", "no negócio da Yuca: comparar com o negócio 21650", "nesse negócio: ver o 21650", "visitar o imóvel código 45678", "cria atividade no negócio 2", "pedir a matrícula 21647 no item 1", "no negócio 21647 e no negócio 21648", "atividade no negócio 2026", "ligar para o comprador"])(
+  it.each(["cria atividade no item 2", "no item 2: comparar com o negócio 21650", "no item 1: visitar o imóvel código 45678", "no negócio da Yuca: senha do portão código 4512", "no negócio da Yuca: comparar com o negócio 21650", "nesse negócio: ver o 21650", "visitar o imóvel código 45678", "cria atividade no negócio 2", "pedir a matrícula 21647 no item 1", "atividade no negócio 2026", "ligar para o comprador"])(
     "sem código: %s", (texto) => expect(codigoDoNegocioDaAtividade(texto)).toBeNull());
 });
 

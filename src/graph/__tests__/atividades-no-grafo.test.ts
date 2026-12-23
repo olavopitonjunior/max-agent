@@ -413,6 +413,34 @@ describe("criar atividade pelo CÓDIGO do negócio (prod 23/12/2026)", () => {
     expect(s.fluxo).toMatchObject({ alvo: { id: "deal_velho" } });
   });
 
+  it("item da lista: a busca do modelo pelo código do conteúdo não vira o negócio da atividade", async () => {
+    leitura.mockResolvedValue({ items: [certo], truncated: false });
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: { busca: "21647" } }], usage: uso });
+    llm.mockResolvedValue(chamada(1));
+    const s = await run("cria uma atividade no item 1: comparar com o negócio 21647, vence amanhã", { referencias: mapaVelho });
+    expect(s.fluxo ?? null).toBeNull();
+    expect(acao).not.toHaveBeenCalled();
+  });
+
+  it("'item 3 do contrato' no conteúdo não derruba o código do negócio", async () => {
+    leitura.mockResolvedValue({ items: [certo], truncated: false });
+    llm.mockResolvedValue(chamada(3));
+    const s = await run("cria uma atividade no negócio 21647: corrigir o item 3 do contrato, vence amanhã", { referencias: mapaVelho });
+    expect(s.fluxo).toMatchObject({ alvo: { id: "deal_9" } });
+  });
+
+  it.each(["chamada direta", "depois da busca"])("'item 3 do contrato' ANTES do negócio, %s: vale o código", async (caminho) => {
+    leitura.mockResolvedValue({ items: [certo], truncated: false });
+    if (caminho === "depois da busca") {
+      llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: { busca: "21647" } }], usage: uso });
+    }
+    llm.mockResolvedValue(chamada(1));
+    const s = await run("cria uma atividade: corrigir o item 3 do contrato no negócio 21647, vence amanhã",
+      caminho === "chamada direta" ? { referencias: mapaVelho } : {});
+    expect(s.fluxo).toMatchObject({ alvo: { id: "deal_9" } });
+    expect(acao).not.toHaveBeenCalled();
+  });
+
   it("código maior que contém o pedido não serve", async () => {
     leitura.mockResolvedValue({ items: [{ id: "deal_6", titulo: "Cód 216470" }], truncated: false });
     llm.mockResolvedValue(chamada(1));

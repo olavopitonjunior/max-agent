@@ -117,24 +117,31 @@ export function indicioDeEtapa(texto: string): { strongStageHint: boolean; stage
 
 /** O que vem depois da PRIMEIRA vez que a pessoa diz "negócio": é o alvo; os citados depois são conteúdo da atividade. */
 const PRIMEIRO_NEGOCIO = /\b(?:negocio|neg)\b(?:\s+(?:de|do|cod|codigo|n|no|numero)\b){0,3}(?:\s+(\d{4,6})\b)?/;
-const NEGOCIO_COM_CODIGO = /\b(?:negocio|neg)\s+(?:(?:de|do|cod|codigo|n|no|numero)\s+){0,3}(\d{4,6})\b/g;
 /** Número de outra coisa: "matrícula 21647" nunca é o código do negócio. */
 const NUMERO_DE_OUTRA_COISA = /\b(?:matriculas?|protocolos?|iptu|inscricao|cep|processos?|boletos?|notas?|imovel|senha)\s+(?:(?:de|do|da|cod|codigo|n|no|numero)\s+){0,3}\d+/;
+
+/** A pessoa apontou o negócio pelo número da lista ("item 2", "negócio 2") antes de citar qualquer outro negócio. */
+export function comecaPeloItemDaLista(texto: string | undefined): boolean {
+  const n = normalizar(texto ?? "");
+  // "Item 3 do contrato" é um trecho do documento, não o item 3 da lista.
+  const item = n.search(/\b(?:item|negocio)\s+\d{1,3}\b(?!\s+(?:d[aeo]s?|n[ao]s?)\s+(?:(?:presente|nossa|nosso|minha|meu)\s+)?(?:contratos?|minutas?|clausulas?|aditivos?|aditamentos?|propostas?|anexos?|documentos?)\b)/);
+  const negocio = n.search(/\b(?:negocio|neg)\b/);
+  return item >= 0 && (negocio < 0 || item <= negocio);
+}
 
 /**
  * O código do negócio num pedido de ATIVIDADE. `anunciado`: a pessoa disse que é o negócio, então o número do modelo
  * nunca vale no lugar dele. Sem a palavra "negócio" ("atividade pro 21647") é só candidato: vale se achar um negócio.
- * "Item 2" explícito, ou negócio citado pelo nome ou por "esse", vence qualquer código citado no conteúdo: `null`.
+ * Vence o que a pessoa disse PRIMEIRO: "item 2: comparar com o negócio 21650" é o item 2 (`null`), "negócio 21647:
+ * corrigir o item 3 do contrato" é o 21647. Negócio pelo nome ou "esse negócio" também vence o código do conteúdo.
  */
 export function codigoDoNegocioDaAtividade(texto: string | undefined): { codigo: string; anunciado: boolean } | null {
-  if (numeroDoNegocioNoTexto(texto) !== null) return null;
+  if (comecaPeloItemDaLista(texto)) return null;
   const n = normalizar(texto ?? "");
   const primeiro = n.match(PRIMEIRO_NEGOCIO);
   if (primeiro) {
     const codigo = primeiro[1];
-    if (!codigo || ANO.test(codigo)) return null;
-    // Dois negócios no mesmo pedido: nunca palpite.
-    return new Set([...n.matchAll(NEGOCIO_COM_CODIGO)].map((m) => m[1])).size === 1 ? { codigo, anunciado: true } : null;
+    return !codigo || ANO.test(codigo) ? null : { codigo, anunciado: true };
   }
   if (NUMERO_DE_OUTRA_COISA.test(n)) return null;
   const codigo = codigoDeNegocioNoTexto(texto);
