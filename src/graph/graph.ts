@@ -98,6 +98,7 @@ import {
   textoFalhou,
   MUDAR_MINHAS_NOTIFICACOES,
   MINHAS_PENDENCIAS,
+  criarAtividadeDepoisDaBusca,
   leiturasDeSegundaVolta,
   envioDeAnexoDaVolta,
   envioSoDeAnexo,
@@ -1921,13 +1922,26 @@ function leiturasDaVolta(state: MaxStateType) {
 }
 
 /**
+ * Só na volta 1, junto das leituras: `criar_atividade` quando a busca do turno achou UM negócio. Com um envio de
+ * documento tentado neste turno, não volta: a resposta da atividade é fixa e engoliria o link ou a pergunta do envio.
+ */
+function escritasDaVolta(state: MaxStateType) {
+  return state.toolRounds === 1 && !state.toolLog.some((l) => l.name === "enviar_documento")
+    ? criarAtividadeDepoisDaBusca({
+        oferecidas: state.toolsOferecidas, referencias: state.referencias, turno: state.inbound.messageId,
+        policy: state.policy, identity: state.identity,
+      })
+    : [];
+}
+
+/**
  * Trava b por volta: o que o despachante e o `autorizarChamada` aceitam é o que ESTA volta mostrou ao
  * modelo. `toolsOferecidas` continua sendo a oferta do turn (volta 0); herdá-la nas voltas seguintes
  * deixava escrita e `listar_negocios` executáveis numa volta em que o modelo nem as via (review #192).
  * `toolRounds` só avança no retorno do nó `tools`, então answer e tools calculam o mesmo conjunto.
  */
 function oferecidasDaVolta(state: MaxStateType): string[] {
-  return state.toolRounds === 0 ? state.toolsOferecidas : leiturasDaVolta(state).map((e) => e.nome);
+  return state.toolRounds === 0 ? state.toolsOferecidas : [...escritasDaVolta(state), ...leiturasDaVolta(state)].map((e) => e.nome);
 }
 
 async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
@@ -2189,7 +2203,7 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
 
 
   const googleDefs = state.toolRounds === 0 ? googleToolsForTurn(googleContext(state), userText, state.googleRefs, state.referencias) : [];
-  const daSegundaVolta = state.toolRounds === 0 ? [] : leiturasDaVolta(state);
+  const daSegundaVolta = state.toolRounds === 0 ? [] : [...escritasDaVolta(state), ...leiturasDaVolta(state)];
   // Trava b por volta: depois da volta 0, `autorizarChamada` (aqui) e o despachante (`tools`) só aceitam o
   // que ESTA volta mostrou ao modelo — ver `leiturasDaVolta`. `toolsOferecidas` segue sendo a oferta do turn.
   const oferecidas =

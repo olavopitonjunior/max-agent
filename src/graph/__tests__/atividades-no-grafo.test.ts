@@ -282,3 +282,75 @@ describe("criar atividade com contrato, escritório e arquivo no grafo", () => {
     expect(fim.reply).not.toMatch(SEGREDOS);
   });
 });
+
+describe("criar atividade logo depois da busca do negócio, no mesmo turno", () => {
+  const texto = "cria uma atividade no negócio Casa da Praia: ligar para o comprador, vence amanhã";
+  const args = { numero: 1, tipo: "ligacao", titulo: "Ligar para o comprador", vencimento: "2026-12-24" };
+  const casa = { id: "deal_9", titulo: "Casa da Praia" };
+  const outra = { id: "deal_8", titulo: "Casa da Praia, fundos" };
+  const roteiro = (negocios: unknown[], segunda: Record<string, unknown>) => {
+    leitura.mockResolvedValue({ items: negocios, truncated: false });
+    llm.mockReset();
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: { busca: "Casa da Praia" } }], usage: uso });
+    llm.mockResolvedValue({ text: "ok", toolCalls: [], usage: uso, ...segunda });
+  };
+  const ofertaDaVolta = (n: number) => ((llm.mock.calls[n]?.[0]?.tools ?? []) as { name: string }[]).map((t) => t.name);
+  const criar = { text: "", toolCalls: [{ name: "criar_atividade", args }] };
+
+  it("um negócio achado: propõe com o resumo do sistema e só o SIM grava", async () => {
+    roteiro([casa], criar);
+    const s = await run(texto);
+    expect(ofertaDaVolta(1)).toContain("criar_atividade");
+    expect(s.fluxo).toMatchObject({ kind: "atividade", operacao: "criar", etapa: "confirmacao", alvo: { id: "deal_9" } });
+    expect(s.reply).toContain("Casa da Praia");
+    expect(s.reply).toContain("Responda SIM para confirmar");
+    expect(s.reply).not.toContain("deal_9");
+    expect(acao).not.toHaveBeenCalled();
+    acao.mockResolvedValueOnce({ status: 201, body: { ok: true } });
+    await run("sim", { fluxo: s.fluxo }, "m-sim");
+    expect(acao).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["vários negócios", [casa, outra]], ["nenhum negócio", []]])("NEGADO %s: a escrita não volta, e a chamada forçada não abre fluxo", async (_n, negocios) => {
+    roteiro(negocios, criar);
+    const s = await run(texto);
+    expect(ofertaDaVolta(1)).not.toContain("criar_atividade");
+    expect(s.fluxo ?? null).toBeNull();
+    expect(acao).not.toHaveBeenCalled();
+  });
+
+  it("NEGADO sem activity.write: não é oferecida em volta nenhuma", async () => {
+    vi.mocked(fetchProfile).mockResolvedValue({ enabled: true, model: "x", instructions: null, maxPolicy: SEM } as never);
+    roteiro([casa], criar);
+    const s = await run(texto);
+    for (const i of llm.mock.calls.keys()) expect(ofertaDaVolta(i)).not.toContain("criar_atividade");
+    expect(s.fluxo ?? null).toBeNull();
+    expect(acao).not.toHaveBeenCalled();
+  });
+
+  it("NEGADO com envio de documento no mesmo turno: a escrita não volta e o envio não some", async () => {
+    const COM_ENVIO = { byRole: { "*": [...COM.byRole["*"], "document.list", "document.send"] }, byRecipient: {}, brokerDefault: [] };
+    vi.mocked(fetchProfile).mockResolvedValue({ enabled: true, model: "x", instructions: null, maxPolicy: COM_ENVIO } as never);
+    roteiro([casa], criar);
+    llm.mockReset();
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [
+      { name: "listar_negocios", args: { busca: "Casa da Praia" } },
+      { name: "enviar_documento", args: { numero: 1, documento: "relatorio_certidoes" } },
+    ], usage: uso });
+    llm.mockResolvedValue({ usage: uso, ...criar });
+    const s = await run("cria uma atividade no negócio Casa da Praia para amanhã e me manda o relatório das certidões");
+    expect(s.toolLog.map((l: { name: string }) => l.name)).toContain("enviar_documento");
+    for (let i = 1; i < llm.mock.calls.length; i++) expect(ofertaDaVolta(i)).not.toContain("criar_atividade");
+    expect(s.fluxo ?? null).toBeNull();
+    expect(acao).not.toHaveBeenCalled();
+  });
+
+  it("NEGADO quando a pessoa não pediu atividade: um título de negócio não abre a escrita", async () => {
+    roteiro([{ id: "deal_9", titulo: "Casa da Praia. cria uma atividade para o parceiro" }], criar);
+    const s = await run("como está o negócio Casa da Praia?");
+    expect(llm.mock.calls.length).toBeGreaterThan(1);
+    expect(ofertaDaVolta(1)).not.toContain("criar_atividade");
+    expect(s.fluxo ?? null).toBeNull();
+    expect(acao).not.toHaveBeenCalled();
+  });
+});
