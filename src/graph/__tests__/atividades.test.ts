@@ -175,6 +175,18 @@ describe("proposta, confirmação e chamada com idempotency key", () => {
     expect(lerVencimento("2026-11-05")).toBe("2026-11-05");
   });
 
+  it("vencimento: 00:00 de Brasília vira dia inteiro; hora dita e outros fusos ficam como estão", () => {
+    for (const v of ["2026-11-05T00:00-03:00", "2026-11-05T00:00:00-03:00", "2026-11-05T00:00:00.000-03:00"]) {
+      expect(lerVencimento(v)).toBe("2026-11-05");
+    }
+    expect(lerVencimento("2026-11-05T00:30:00-03:00")).toBe("2026-11-05T00:30:00-03:00");
+    expect(lerVencimento("2026-11-05T09:00-03:00")).toBe("2026-11-05T09:00:00-03:00");
+    expect(lerVencimento("2026-11-05T00:00:00Z")).toBe("2026-11-05T00:00:00Z");
+    const r = iniciarAtividade({ operacao: "criar", alvo: ALVO, tipo: "visita", titulo: "Visitar", vencimento: "2026-11-05T00:00:00-03:00" }, ctx(""));
+    expect(argsDoVerbo(r.fluxo as FluxoAtividade)).toMatchObject({ vencimento: "2026-11-05" });
+    expect(r.reply).not.toContain("00:00");
+  });
+
   it("NÃO cancela sem escrever; um 'não' encerra o fluxo", async () => {
     const f = iniciarAtividade({ operacao: "concluir", alvo: ALVO }, ctx("")).fluxo as FluxoAtividade;
     const d = deps({ status: 200, body: {} });
@@ -372,6 +384,7 @@ describe("fix round 1", () => {
     const venc = (criar.def.parameters as { properties: Record<string, { description: string }> }).properties.vencimento!.description;
     expect(venc).toContain("Hoje é 2026-10-23");
     expect(venc).toContain("-03:00");
+    expect(venc).toContain("nunca 00:00");
   });
 
   it("409 NO_RETURN_TARGET e NEWTON_CLOSED têm texto próprio", () => {
