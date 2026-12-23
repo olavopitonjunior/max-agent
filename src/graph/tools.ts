@@ -1135,7 +1135,7 @@ const CRIAR_ATIVIDADE_BASE = escritaDeAtividade(
     notas: { type: "string", description: "Observação opcional." },
     para_parceiro: { type: "boolean", description: "true se a pessoa pediu que o parceiro, o jurídico ou um escritório externo faça; senão false." },
     parceiro: { type: "string", description: "Nome do escritório parceiro, como a pessoa disse. Nunca um id." },
-    contrato: { type: "string", description: "Preencha sempre que a pessoa citar um contrato (não basta no título): qual, como ela disse, com a versão. Nunca um id." },
+    contrato: { type: "string", description: "Preencha sempre que a pessoa citar um contrato (não basta no título): qual, como ela disse, com a versão. Se ela só disse 'o contrato', escreva 'contrato'; cláusula ou assunto vai no título. Nunca um id." },
     arquivos: { type: "array", items: { type: "string" }, maxItems: 5, description: "Preencha sempre que a pessoa pedir para anexar (não basta no título): os arquivos da pasta, pelo nome que ela disse. Nunca ids." },
   },
   ["numero", "tipo", "titulo", "vencimento"],
@@ -1569,7 +1569,7 @@ const CONSOME_LISTA_DE_NEGOCIOS: ReadonlySet<string> = new Set([
  *
  * Reoferece SÓ o que: (1) já foi oferecido na volta 0 (`oferecidas`: a oferta continua sendo do turn);
  * (2) é leitura e consome o número da lista de negócios/propostas; (3) a política e a identidade ainda
- * permitem. Escrita e as tools que produzem lista nunca voltam. A lista do turn é a que o `numerarLista`
+ * permitem. Escrita (salvo `criarAtividadeDepoisDaBusca`) e as tools que produzem lista nunca voltam. A lista do turn é a que o `numerarLista`
  * gravou com o `messageId` deste turno.
  */
 export function leiturasDeSegundaVolta(params: {
@@ -1593,6 +1593,30 @@ export function leiturasDeSegundaVolta(params: {
       params.policy.includes(e.capability) &&
       !(e.soUsuario && params.identity.kind !== "user")
   );
+}
+
+/**
+ * A ÚNICA escrita que volta depois da busca: "cria uma atividade no negócio X" sem lista anterior obriga o modelo
+ * a procurar o negócio primeiro. Sem `criar_atividade` na volta seguinte, ele improvisava um "Confirma?" em texto,
+ * a pessoa dizia SIM e nada tinha sido proposto (prod 23/12/2026).
+ *
+ * Só quando: (1) o texto da PESSOA já a tinha oferecido na volta 0; (2) a lista montada NESTE turno tem exatamente
+ * UM negócio (com vários, o modelo pergunta qual, nunca escolhe); (3) a política e a identidade ainda permitem.
+ * Continua sendo só proposta: o resumo fixo e o SIM vêm depois.
+ */
+export function criarAtividadeDepoisDaBusca(params: {
+  oferecidas: readonly string[];
+  referencias: { turno: string; itens: readonly { tipo: string }[] } | null;
+  turno: string;
+  policy: readonly Capability[];
+  identity: Candidate;
+  agora?: number;
+}): EntradaDeEscrita[] {
+  const { referencias: r } = params;
+  if (r?.turno !== params.turno || r.itens.length !== 1 || r.itens[0]!.tipo !== "negocio") return [];
+  if (!params.oferecidas.includes(CRIAR_ATIVIDADE.nome)) return [];
+  if (!params.policy.includes("activity.write") || !podeEscrever(params.identity)) return [];
+  return [comDataDeHoje(CRIAR_ATIVIDADE, params.agora)];
 }
 
 /**
