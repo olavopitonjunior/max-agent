@@ -113,8 +113,23 @@ describe("extração de nome, bairro e cidade", () => {
 });
 
 describe("pergunta uma coisa por vez", () => {
+  it("resposta que parece desistência mas é nome ou bairro segue o fluxo", async () => {
+    for (const nome of ["Para o Roberto", "Para Helena", "Naomi", "Nadia Cancelli"]) {
+      const c = cm();
+      const r1 = await passo(c, "dossiê");
+      const r2 = await passo(c, nome, r1!.pending);
+      expect(r2?.pending?.phase, nome).toBe("dossie_bairro");
+    }
+    for (const bairro of ["Paraíso", "Parada Inglesa", "Nações"]) {
+      const c = cm();
+      const r1 = await passo(c, "dossiê");
+      const r2 = await passo(c, "Roberto e Helena", r1!.pending);
+      const r3 = await passo(c, bairro, r2!.pending);
+      expect(r3?.event, bairro).toBe("dossie_confirm");
+    }
+  });
   it("desistência dentro das perguntas cancela e nunca vira nome nem bairro", async () => {
-    for (const frase of ["não, é de documentos do inventário", "esquece isso", "não era isso"]) {
+    for (const frase of ["não, é de documentos do inventário", "esquece isso", "não era isso", "mudei de ideia", "desisto", "pode cancelar", "na verdade não", "para"]) {
       const c = cm();
       const r1 = await passo(c, "dossiê");
       const r2 = await passo(c, "Roberto e Helena", r1!.pending);

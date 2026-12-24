@@ -93,8 +93,8 @@ const DOSSIE_SOZINHO =
 /** Quem recebe: proprietário(a)(s), dono(a), "seu/dona/dr. Nome" ou nome próprio (maiúscula no texto original, conferida à parte). */
 const CRIAR =
   /^(?:(?:um|o|meu|seu)\s+)?dossies?$|\bmeu dossie\b|\bdossie\s+d[eo]\s+corretor\b|\bdossies?\s+(?:(?:novo|de apresentacao)\s+)?(?:para|pra|pro|p\/)\s+(?:o\s+|a\s+|os\s+|as\s+|um\s+|uma\s+)?(?:proprietari|locador\w*|don[oa]s?\b|seu\s|dona\s|sr\b|sra\b|dr\b|dra\b|casal\b)|\bme apresent\w*\s+(?:pro|para|pra|ao|aos|a)\s+(?:o\s+|os\s+|a\s+|as\s+)?(?:proprietari|don[oa]s?\b|seu\s|dona\s)|\bapresentacao\s+(?:minha|pessoal|do corretor)\b[^.?!,]*\bproprietari/;
-/** "dossiê pra Ana", "dossiê da Helena no Jardim": nome próprio logo depois (maiúscula no texto como o corretor escreveu). */
-const DOSSIE_PARA_NOME = /\bdossi[eê]s?\s+(?:para|pra|pro|p\/|da|do|de)\s+(?:(?:o|a|os|as)\s+)?[A-ZÀ-Ý][a-zà-ÿ]+/;
+/** "dossiê pra Ana", "Dossiê para a Helena no Jardim" (só com para/pra/pro: "dossiê da Helena" pode ser a pasta de documentos dela): nome próprio logo depois (maiúscula no texto como o corretor escreveu). */
+const DOSSIE_PARA_NOME = /\b[Dd]ossi[eêEÊ]s?\s+(?:para|pra|pro|p\/)\s+(?:(?:o|a|os|as)\s+)?[A-ZÀ-Ý][a-zà-ÿ]+/;
 
 /**
  * `"criar"`: pedido de dossiê; `"listar"`: "meus dossiês"; `null`: não é do dossiê. Exige intenção explícita (verbo de
@@ -211,7 +211,8 @@ const OUTRO_PEDIDO =
   /^(?:quero|preciso|queria|gostaria|me\s|mostr\w*|list\w*|qual|quais|quanto\w*|como|onde|quando|por\s*que|cri[ea]\w*|ger[ea]\w*|envi\w*|mand\w*|abr\w*|ver\b|consult\w*|cadastr\w*|atualiz\w*|conclu\w*|tenho|minhas?|meus?)\b/;
 
 /** Dentro das perguntas, quem responde "não, é outra coisa" ou "esquece isso" está desistindo: nunca vira nome nem bairro. */
-const DESISTENCIA = /^(?:nao|esquece\w*|deixa\w*|cancel\w*|errado|errei|nada|para\b|pare\b)/;
+const DESISTENCIA =
+  /^(?:nao\b|esquec\w*|deixa\b|cancel(?:a|ar|e|ei|o)?\b|errado\b|errei\b|nada\b|desist\w*|mudei de ideia|melhor nao|agora nao|ah nao|pode (?:cancelar|esquecer|deixar)\b|ignora\w*|e outra coisa|era outra coisa|foi sem querer|sem dossie|depois\b|pera+i?\b)|^(?:para|pare|parar)$|\bnao$/;
 /** Dentro das perguntas, o texto é uma resposta (nome ou bairro) ou é de outro assunto? */
 function pareceResposta(texto: string): boolean {
   const n = norm(texto);
