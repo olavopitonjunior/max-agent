@@ -276,7 +276,8 @@ function imagensDaArte(raw: unknown, semImagem?: string): { saida: SaidaDoTurno 
  * Passo da pendência do estúdio (propostas -> revisão -> arte). `undefined` = esta mensagem é um pedido de peça nova e
  * segue o fluxo normal de criação. `null` = não é do estúdio (outro assunto): nada é feito aqui, o turno segue o
  * caminho normal do Max e NENHUM verbo do backend é chamado. Cada chamada que cobra ou escreve leva `messageId` como chave: um clique, uma chamada;
- * depois de falha de `draft_render` NUNCA se reenvia com outra chave (a pendência é encerrada).
+ * depois de falha de `draft_render` NUNCA se reenvia com outra chave (a pendência é encerrada), exceto na recusa 4xx
+ * com motivo (cota, cadastro): a pendência fica e o próximo "gerar" é um clique novo; a plataforma não cobra duas vezes.
  */
 async function passoDoEstudio(
   turn: Turn,
@@ -325,8 +326,14 @@ async function passoDoEstudio(
     const ok = !!result && result.status === 200 && result.body.outcome === "ready";
     if (!ok) {
       const motivo = result && result.status >= 400 && result.status < 500 ? textoDoCm(result.body.message, 300) : "";
+      // Recusa com motivo (cota, cadastro): o passo continua aberto. Sem isso o "gerar" seguinte, já com a cota
+      // liberada, caía no modelo geral e o corretor recebia uma resposta improvisada (visto em produção, 24/12).
       return motivo
-        ? finish(`${motivo}\nO rascunho continua no estúdio:${noEstudio}`, "studio_render_refused")
+        ? finish(
+            `${motivo}\nQuando estiver liberado, responda gerar. O rascunho continua no estúdio:${noEstudio}`,
+            "studio_render_refused",
+            { ...previous, expiresAt: turn.now + 30 * 60000 },
+          )
         : finish(`Não consegui gerar agora. Abra no estúdio para gerar e baixar:${noEstudio}`, "studio_render_failed");
     }
     const body = (result as { body: Record<string, unknown> }).body;
