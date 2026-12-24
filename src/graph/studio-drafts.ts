@@ -8,6 +8,9 @@ interface PropertyChoice {
   tipo?: string;
   bairro?: string;
   cidade?: string;
+  finalidade?: string;
+  dormitorios?: number;
+  area?: number | string;
 }
 type Action = (
   verb: string,
@@ -307,8 +310,10 @@ async function passoDoEstudio(
     const id = result && result.status < 400 && typeof result.body.id === "string" ? result.body.id : null;
     if (!id || id !== draftId) {
       // Resposta que o motor recusou (4xx): a proposta não vale mais, encerra. Sem resposta ou 5xx: pode tentar de novo.
-      if (result && result.status >= 400 && result.status < 500)
-        return finish(`Não consegui aplicar essa proposta. Siga pelo estúdio:${noEstudio}`, "studio_apply_failed");
+      if (result && result.status >= 400 && result.status < 500) {
+        const motivo = textoDoCm(result.body.message, 300);
+        return finish(`${motivo || "Não consegui aplicar essa proposta."} Siga pelo estúdio:${noEstudio}`, "studio_apply_failed");
+      }
       return manter("Não consegui aplicar agora. Escolha de novo, ou diga cancelar.", "studio_apply_unavailable");
     }
     return revisao(draftId, result?.body.previewUrl, "Ficou assim. Gero a arte? Usa 1 arte da sua cota do mês.", turn.now, "studio_applied");
@@ -318,8 +323,12 @@ async function passoDoEstudio(
   if (COMANDO_GERAR.test(comando)) {
     const result = await action("marketing.draft_render", { draftId }, turn.messageId);
     const ok = !!result && result.status === 200 && result.body.outcome === "ready";
-    if (!ok)
-      return finish(`Não consegui gerar agora. Abra no estúdio para gerar e baixar:${noEstudio}`, "studio_render_failed");
+    if (!ok) {
+      const motivo = result && result.status >= 400 && result.status < 500 ? textoDoCm(result.body.message, 300) : "";
+      return motivo
+        ? finish(`${motivo}\nO rascunho continua no estúdio:${noEstudio}`, "studio_render_refused")
+        : finish(`Não consegui gerar agora. Abra no estúdio para gerar e baixar:${noEstudio}`, "studio_render_failed");
+    }
     const body = (result as { body: Record<string, unknown> }).body;
     // Imagem que não chega (download, tipo, tamanho, prazo do turno): UM texto com o link do estúdio, nunca silêncio.
     const imagens = imagensDaArte(body.images, `A arte foi gerada, mas não consegui anexar a imagem.\nBaixe no estúdio:${noEstudio}`).map((x) => x.saida);
@@ -379,13 +388,31 @@ async function passoDoEstudio(
   );
 }
 
+/** Códigos da plataforma em que o problema é o imóvel escolhido, não o corretor nem o sistema. */
+const RECUSA_DO_IMOVEL = /^(?:imovel_|fotos?_|aluguel_sem_valor$|preco_oculto_no_anuncio$)/;
 function propertyPage(raw: unknown): PropertyChoice[] {
   return Array.isArray(raw)
     ? raw.filter((p: PropertyChoice) => typeof p?.id === "string").slice(0, 10)
     : [];
 }
+const FINALIDADE: Record<string, string> = { venda: "venda", locacao: "aluguel", venda_locacao: "venda e aluguel" };
+/**
+ * "Apartamento · 3 dorm. · 98 m² · Centro, Piracicaba · venda": o corretor distingue dois imóveis do mesmo bairro e vê
+ * se o imóvel está à venda ou para alugar (a peça depende disso). Só campos que a plataforma já devolve.
+ */
+export function rotuloDoImovel(p: PropertyChoice): string {
+  const txt = (v: unknown) => (typeof v === "string" ? textoDoCm(v, 40) : "");
+  const tipoBruto = txt(p.tipo);
+  const tipo = !tipoBruto || /^outros?$/i.test(tipoBruto) ? "Imóvel" : tipoBruto.charAt(0).toUpperCase() + tipoBruto.slice(1);
+  const dorm = typeof p.dormitorios === "number" && p.dormitorios > 0 ? `${p.dormitorios} dorm.` : "";
+  const areaN = typeof p.area === "number" ? p.area : typeof p.area === "string" ? Number(p.area.replace(",", ".")) : NaN;
+  const area = Number.isFinite(areaN) && areaN > 0 ? `${Math.round(areaN)} m²` : "";
+  const local = [txt(p.bairro), txt(p.cidade)].filter(Boolean).join(", ");
+  const finalidade = FINALIDADE[String(p.finalidade)] ?? "";
+  return [tipo, dorm, area, local, finalidade].filter(Boolean).join(" · ");
+}
 function propertyPrompt(items: PropertyChoice[], more: boolean) {
-  return `Qual imóvel você quer divulgar?\n${items.map((p, i) => `${i + 1}. ${[p.tipo, p.bairro, p.cidade].filter(Boolean).join(" · ") || "Imóvel cadastrado"}`).join("\n")}${more ? "\nResponda com o número, ou diga mais imóveis para ver outros." : ""}`;
+  return `Qual imóvel você quer divulgar?\n${items.map((p, i) => `${i + 1}. ${rotuloDoImovel(p)}`).join("\n")}${more ? "\nResponda com o número, ou diga mais imóveis para ver outros." : ""}`;
 }
 function studioLink(id: unknown): string | null {
   if (typeof id !== "string" || !/^[\w-]{1,160}$/.test(id)) return null;
@@ -522,7 +549,10 @@ export async function studioDraftStep(
       "A criação de peças não está liberada para você.",
       "studio_denied",
     );
-  async function create(brief: string, propertyId?: string) {
+  /** Motivo que a plataforma mandou para o corretor (4xx com `message`); vazio quando não há. */
+  const motivoDe = (r: { status: number; body: Record<string, unknown> } | null) =>
+    r && r.status >= 400 && r.status < 500 ? textoDoCm(r.body.message, 300) : "";
+  async function create(brief: string, propertyId?: string, selecao?: MarketingPending) {
     const result = await action(
       "marketing.draft_create",
       {
@@ -534,6 +564,17 @@ export async function studioDraftStep(
     );
     const link =
       result && result.status < 400 ? studioLink(result.body.id) : null;
+    const recusa = motivoDe(result);
+    if (recusa) {
+      // Recusa por causa do IMÓVEL (fora de venda, sem foto, sem aluguel): a lista continua aberta para outro número.
+      const doImovel = RECUSA_DO_IMOVEL.test(String(result?.body.error ?? ""));
+      return selecao && doImovel
+        ? finish(`${recusa}\nEscolha outro número ou diga cancelar.`, "studio_property_refused", {
+            ...selecao,
+            expiresAt: turn.now + 10 * 60000,
+          })
+        : finish(recusa, "studio_create_refused");
+    }
     // Card com imóvel: propostas em imagem (PR-C). Só aqui; carrossel e peça sem imóvel seguem com o link.
     // Com `MAX_PAID_KILL` as propostas (modelo de IA no servidor) nem são pedidas: resposta de sempre, com o link.
     if (link && propertyId && !/carrossel/i.test(brief) && result && typeof result.body.id === "string" && process.env.MAX_PAID_KILL !== "true") {
@@ -544,6 +585,9 @@ export async function studioDraftStep(
       const montadas =
         proposals && proposals.status === 200 ? propostas(result.body.id, proposals.body, turn.now) : null;
       if (montadas) return montadas;
+      const semProposta = motivoDe(proposals);
+      if (semProposta)
+        return finish(`${semProposta}\nO rascunho ficou no estúdio:\n${link}`, "studio_proposals_refused");
     }
     return link
       ? finish(
@@ -551,7 +595,7 @@ export async function studioDraftStep(
           "studio_prepared",
         )
       : finish(
-          "Não consegui confirmar a criação do rascunho. Consulte seus rascunhos no estúdio.",
+          "Não consegui criar o rascunho agora. Tente de novo em instantes ou crie pelo estúdio.",
           "studio_unconfirmed",
         );
   }
@@ -587,7 +631,7 @@ export async function studioDraftStep(
         "studio_selection",
         previous,
       );
-    return create(previous.summary, previous.properties[Number(text) - 1].id);
+    return create(previous.summary, previous.properties[Number(text) - 1].id, previous);
   }
   if (!requestsCreation(text))
     return finish(
