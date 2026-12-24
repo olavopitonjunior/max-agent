@@ -49,3 +49,34 @@ describe('playground: a cópia gravada não guarda link assinado',()=>{
   expect(vi.mocked(savePlaygroundMessage).mock.calls.find(c=>c[2]==='assistant')![3]).toBe('Sem link aqui.');
  });
 });
+
+describe('playground: links assinados das saídas do estúdio',()=>{
+ const TOKEN='TOKEN-DE-TESTE.ASSINATURA-DE-TESTE';
+ const LINK=`https://staging.imobpro.ia.br/api/public/max-documento?t=${TOKEN}`;
+ const saidas=[
+  {tipo:'botoes',corpo:'Montei 3 propostas.',opcoes:[{id:'op:1',titulo:'1'}],semBotao:'Montei 3 propostas.\nResponda 1.',imagem:{url:LINK,nome:'propostas.jpg'},semImagem:'No estúdio:\nhttps://staging.imobpro.ia.br/marketing?draft=d1'},
+  {tipo:'imagem',imagem:{url:LINK,nome:'arte-feed.jpg'}},
+ ];
+ beforeEach(()=>{vi.stubEnv('CONTRACTMAKER_API_URL','https://staging.imobpro.ia.br');vi.mocked(invokeIsolatedGraph).mockResolvedValue({reply:'ok',saidas,toolLog:[],usage:[],timings:[]} as never);});
+ it('por padrão o parâmetro t sai redigido em saidas e envioPrevisto; o resto do link e o link do estúdio ficam',async()=>{
+  const r=await(await POST(req(body))).json();
+  const texto=JSON.stringify({saidas:r.saidas,envioPrevisto:r.envioPrevisto});
+  expect(texto).not.toContain(TOKEN);
+  expect(texto).toContain('max-documento?t=<redigido>');
+  expect(texto).toContain('https://staging.imobpro.ia.br/marketing?draft=d1');
+  expect(r.saidas[1].imagem.nome).toBe('arte-feed.jpg');
+  expect(r.envioPrevisto.passos.length).toBeGreaterThan(0);
+ });
+ it('mostrarLinks: true devolve o link inteiro, só para quem pede',async()=>{
+  const r=await(await POST(req({...body,mostrarLinks:true}))).json();
+  expect(r.saidas[1].imagem.url).toBe(LINK);
+  expect(JSON.stringify(r.envioPrevisto)).toContain(TOKEN);
+ });
+ it('mostrarLinks que não é booleano é recusado pelo contrato',async()=>{
+  expect((await POST(req({...body,mostrarLinks:'sim'}))).status).toBe(400);
+ });
+ it('a cópia gravada no histórico nunca tem o token, com ou sem mostrarLinks',async()=>{
+  await POST(req({...body,mostrarLinks:true}));
+  for(const c of vi.mocked(savePlaygroundMessage).mock.calls)expect(String(c[3])).not.toContain(TOKEN);
+ });
+});

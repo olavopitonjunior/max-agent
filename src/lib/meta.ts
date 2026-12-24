@@ -37,6 +37,7 @@ import { limiteDeAnexoBytes, lerCorpoAteOTeto, nomeDeArquivoSeguro, urlDeDocumen
 import type {
   DocumentoFallback,
   DocumentoPreparado,
+  ImagemPreparada,
   BotaoEnviado,
   ConnectionState,
   InboundKind,
@@ -189,13 +190,157 @@ export async function sendInteractive(params: {
       recipient_type: "individual",
       to: params.to,
       type: "interactive",
-      interactive: i.tipo === "botoes" && i.imagemUrl
-        ? { ...interactive, header: { type: "image", image: { link: i.imagemUrl } } }
-        : interactive,
+      // Cabeçalho de imagem: por id (já subida em `/media`, o que o estúdio usa) ou, nos avisos, por link.
+      interactive: i.tipo === "botoes" && i.imagemId
+        ? { ...interactive, header: { type: "image", image: { id: i.imagemId } } }
+        : i.tipo === "botoes" && i.imagemUrl
+          ? { ...interactive, header: { type: "image", image: { link: i.imagemUrl } } }
+          : interactive,
       ...(params.quoteMessageId ? { context: { message_id: params.quoteMessageId } } : {}),
     }),
   });
   return { messageId: res.messages?.[0]?.id ?? null };
+}
+
+/** Teto de uma imagem enviada pelo WhatsApp (o da Meta para `image`). */
+export const IMAGEM_MAX_BYTES = 5 * 1024 * 1024;
+/** Tipos de imagem que a Meta aceita em `type: "image"`, e a extensão do arquivo subido. */
+const EXTENSAO_DA_IMAGEM: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png" };
+
+type Baixado = { dados: Uint8Array<ArrayBuffer>; contentType: string | null } | { motivo: string };
+
+/**
+ * Baixa o arquivo do link assinado do CM (já validado por `urlDeDocumentoPermitida`): sem credencial, sem seguir
+ * redirect, com o teto da classe reduzido ao que resta do turno, corpo lido em pedaços até `teto` bytes. `tipoAceito`
+ * confere o `content-type` ANTES de ler o corpo. Só devolve o motivo (nunca o link, o host ou o corpo).
+ */
+async function baixarDoCm(
+  url: URL,
+  teto: number,
+  prazoFinalMs: number | undefined,
+  tipoAceito?: (contentType: string | null) => boolean
+): Promise<Baixado> {
+  const tetoDownload = tetoDoPassoMs(META_DOCUMENT_TIMEOUT_MS, prazoFinalMs);
+  if (tetoDownload === null) return { motivo: "sem_tempo" };
+  let dados: Uint8Array<ArrayBuffer> | null;
+  let contentType: string | null;
+  try {
+    const down = await fetchWithTimeout(
+      url.href,
+      // Sem credencial nenhuma (o link já é a credencial) e sem seguir redirect: um 3xx para um host interno
+      // viraria o motor um proxy. `redirect: "error"` faz o fetch lançar em vez de seguir.
+      { method: "GET", redirect: "error", headers: {} },
+      tetoDownload
+    );
+    if (!down.ok || down.redirected) {
+      await down.body?.cancel().catch(() => {});
+      return { motivo: `download_http_${down.status}` };
+    }
+    contentType = down.headers.get("content-type");
+    if (tipoAceito && !tipoAceito(contentType)) {
+      await down.body?.cancel().catch(() => {});
+      return { motivo: "tipo" };
+    }
+    const declarado = Number(down.headers.get("content-length"));
+    if (Number.isFinite(declarado) && declarado > teto) {
+      await down.body?.cancel().catch(() => {});
+      return { motivo: "tamanho" };
+    }
+    dados = await lerCorpoAteOTeto(down, teto);
+  } catch (err) {
+    // Só o nome do erro: a mensagem do fetch/timeout carrega host e caminho (o token do link).
+    return { motivo: `download_${err instanceof Error ? err.name : "erro"}` };
+  }
+  if (!dados) return { motivo: "tamanho" };
+  if (dados.byteLength === 0) return { motivo: "vazio" };
+  return { dados, contentType };
+}
+
+/** `image/jpeg` ou `image/png` (sem o `; charset`), minúsculo; `null` = não é imagem que a Meta aceite. */
+function tipoDeImagem(contentType: string | null): string | null {
+  const tipo = (contentType ?? "").split(";")[0].trim().toLowerCase();
+  return tipo in EXTENSAO_DA_IMAGEM ? tipo : null;
+}
+
+/**
+ * PREPARA a imagem, sem entregar nada: valida a URL do CM, baixa (mesmos limites e timeout do documento; só
+ * `image/jpeg|png`, até 5 MB) e sobe em `POST /{pnid}/media`. Mandar a imagem por LINK deixaria a Meta baixar depois de
+ * aceitar a mensagem (o link do CM vale 10 min e a falha seria silenciosa); por id, uma falha aparece aqui, antes de
+ * qualquer entrega. Devolve `{ fallback: "link" }` quando não vai sair (URL recusada, redirect, tipo, tamanho, vazio,
+ * sem tempo no turno); lança `MetaHttpError` quando a Meta recusa o upload. Nenhum log leva o token, o link ou o corpo.
+ */
+export async function prepararImagem(params: {
+  to: string;
+  url: string;
+  legenda?: string;
+  quoteMessageId?: string;
+  prazoFinalMs?: number;
+}): Promise<ImagemPreparada | DocumentoFallback> {
+  assertWhatsAppPilotRecipient(params.to);
+  const fallback = (motivo: string): DocumentoFallback => {
+    log.warn("meta.imagem_fallback", { motivo });
+    return { fallback: "link" };
+  };
+  const url = urlDeDocumentoPermitida(params.url);
+  if (!url) return fallback("url_recusada");
+  const baixado = await baixarDoCm(url, Math.min(limiteDeAnexoBytes(), IMAGEM_MAX_BYTES), params.prazoFinalMs, (ct) => tipoDeImagem(ct) !== null);
+  if ("motivo" in baixado) return fallback(baixado.motivo);
+  const tipo = tipoDeImagem(baixado.contentType)!;
+  const tetoUpload = tetoDoPassoMs(META_DOCUMENT_TIMEOUT_MS, params.prazoFinalMs);
+  if (tetoUpload === null) return fallback("sem_tempo");
+  const form = new FormData();
+  form.append("messaging_product", "whatsapp");
+  form.append("type", tipo);
+  form.append("file", new Blob([baixado.dados], { type: tipo }), `imagem.${EXTENSAO_DA_IMAGEM[tipo]}`);
+  const up = await graph<{ id?: string }>(
+    `/${env("META_PHONE_NUMBER_ID")}/media`,
+    { method: "POST", body: form },
+    { multipart: true, timeoutMs: tetoUpload }
+  );
+  if (typeof up.id !== "string" || !up.id) throw new Error("meta_upload_sem_id");
+  return {
+    to: params.to,
+    mediaId: up.id,
+    ...(params.legenda ? { legenda: params.legenda } : {}),
+    ...(params.quoteMessageId ? { quoteMessageId: params.quoteMessageId } : {}),
+    ...(params.prazoFinalMs !== undefined ? { prazoFinalMs: params.prazoFinalMs } : {}),
+  };
+}
+
+/** ENTREGA a imagem preparada, por id: só o `POST /messages` (mensagem livre, dentro da janela de 24h). Roda DENTRO do cinto. */
+export async function enviarImagemPreparada(p: ImagemPreparada): Promise<{ messageId: string | null }> {
+  assertWhatsAppPilotRecipient(p.to);
+  if (!p.mediaId) throw new Error("meta_imagem_sem_media");
+  const teto = tetoDoPassoMs(META_TIMEOUT_MS, p.prazoFinalMs);
+  if (teto === null) throw new Error("meta_imagem_sem_tempo");
+  const res = await graph<MetaSendResponse>(
+    `/${env("META_PHONE_NUMBER_ID")}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: p.to,
+        type: "image",
+        image: { id: p.mediaId, ...(p.legenda ? { caption: p.legenda.slice(0, 1024) } : {}) },
+        ...(p.quoteMessageId ? { context: { message_id: p.quoteMessageId } } : {}),
+      }),
+    },
+    p.prazoFinalMs === undefined ? undefined : { timeoutMs: teto }
+  );
+  return { messageId: res.messages?.[0]?.id ?? null };
+}
+
+/** Prepara e entrega de uma vez (sem cinto): `{ fallback }` quando a imagem não pôde ser preparada. */
+export async function sendImage(params: {
+  to: string;
+  url: string;
+  legenda?: string;
+  quoteMessageId?: string;
+  prazoFinalMs?: number;
+}): Promise<{ messageId: string | null } | DocumentoFallback> {
+  const p = await prepararImagem(params);
+  return "fallback" in p ? p : enviarImagemPreparada(p);
 }
 
 /**
@@ -232,34 +377,9 @@ export async function prepararDocumento(params: {
   const url = urlDeDocumentoPermitida(params.url);
   if (!url) return fallback("url_recusada");
 
-  const tetoDownload = tetoDoPassoMs(META_DOCUMENT_TIMEOUT_MS, params.prazoFinalMs);
-  if (tetoDownload === null) return fallback("sem_tempo");
-  const teto = limiteDeAnexoBytes();
-  let dados: Uint8Array<ArrayBuffer> | null;
-  try {
-    const down = await fetchWithTimeout(
-      url.href,
-      // Sem credencial nenhuma (o link já é a credencial) e sem seguir redirect: um 3xx para um host interno
-      // viraria o motor um proxy. `redirect: "error"` faz o fetch lançar em vez de seguir.
-      { method: "GET", redirect: "error", headers: {} },
-      tetoDownload
-    );
-    if (!down.ok || down.redirected) {
-      await down.body?.cancel().catch(() => {});
-      return fallback(`download_http_${down.status}`);
-    }
-    const declarado = Number(down.headers.get("content-length"));
-    if (Number.isFinite(declarado) && declarado > teto) {
-      await down.body?.cancel().catch(() => {});
-      return fallback("tamanho");
-    }
-    dados = await lerCorpoAteOTeto(down, teto);
-  } catch (err) {
-    // Só o nome do erro: a mensagem do fetch/timeout carrega host e caminho (o token do link).
-    return fallback(`download_${err instanceof Error ? err.name : "erro"}`);
-  }
-  if (!dados) return fallback("tamanho");
-  if (dados.byteLength === 0) return fallback("vazio");
+  const baixado = await baixarDoCm(url, limiteDeAnexoBytes(), params.prazoFinalMs);
+  if ("motivo" in baixado) return fallback(baixado.motivo);
+  const dados = baixado.dados;
 
   // O download pode ter consumido o orçamento: sem tempo para o upload, o link sai (nada foi entregue ainda).
   const tetoUpload = tetoDoPassoMs(META_DOCUMENT_TIMEOUT_MS, params.prazoFinalMs);

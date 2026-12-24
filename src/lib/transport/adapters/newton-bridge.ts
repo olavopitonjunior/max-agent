@@ -57,8 +57,11 @@ function config(): { url: string; token: string } {
   return { url, token };
 }
 
-/** O que o bridge aceita em `document.mime` (o bridge confere de novo). */
-const MIMES_DE_DOCUMENTO = new Set(["application/pdf", "application/zip", "application/x-zip-compressed"]);
+/**
+ * O que o motor deixa passar em `document.mime` (o bridge confere de novo). `image/jpeg` é a arte do estúdio
+ * (`propostas.jpg`, `previa.jpg`, `arte-feed.jpg`, `arte-story.jpg`): sem imagem avulsa no Newton, ela vai como documento.
+ */
+const MIMES_DE_DOCUMENTO = new Set(["application/pdf", "application/zip", "application/x-zip-compressed", "image/jpeg"]);
 
 /** Limite do caption no WhatsApp. */
 const MAX_CAPTION_CHARS = 1024;

@@ -63,7 +63,15 @@ export interface OpcaoInterativa {
  * fallback, e o toque nunca é escrita (o SIM continua obrigatório).
  */
 export type Interativo =
-  | { tipo: "botoes"; corpo: string; opcoes: OpcaoInterativa[]; imagemUrl?: string }
+  | {
+      tipo: "botoes";
+      corpo: string;
+      opcoes: OpcaoInterativa[];
+      /** Cabeçalho de imagem POR LINK (a Meta baixa depois de aceitar; usado pelos avisos). */
+      imagemUrl?: string;
+      /** Cabeçalho de imagem já SUBIDO em `/media` (estúdio): vale mais que `imagemUrl` e não falha depois do aceite. */
+      imagemId?: string;
+    }
   | { tipo: "lista"; corpo: string; botao: string; opcoes: OpcaoInterativa[] };
 
 /**
@@ -151,6 +159,16 @@ export interface DocumentoPreparado {
 }
 
 /** O anexo não saiu e NADA foi entregue por ele: quem chama manda o link assinado em texto. */
+/** Imagem já subida à Meta (`/media`), pronta para a mensagem `type: "image"` por id. */
+export interface ImagemPreparada {
+  to: string;
+  mediaId: string;
+  legenda?: string;
+  quoteMessageId?: string;
+  /** Instante (epoch ms) até o qual o envio deve terminar (orçamento do turno). */
+  prazoFinalMs?: number;
+}
+
 export interface DocumentoFallback {
   fallback: "link";
 }
@@ -202,6 +220,24 @@ export interface TransportAdapter {
   }): Promise<SendResult>;
   /** Ausente quando `capabilities.interactive` é `false`. */
   sendInteractive?(params: { to: string; interativo: Interativo | InterativoFlow; quoteMessageId?: string }): Promise<SendResult>;
+  /**
+   * Imagem AVULSA (`type: "image"`, mídia já subida + legenda), mensagem livre como o texto, em dois passos como o
+   * documento. A PRESENÇA dos dois métodos é a capacidade "imagem" (não há flag em `capabilities`: ela é comparada campo
+   * a campo por testes e consumidores). Ausente = quem precisa mandar imagem usa o documento (se `documents`) ou só texto
+   * com o link do estúdio.
+   *
+   * 1º passo: baixa o link do CM e sobe à Meta (`/media`), conferindo tipo (jpeg/png) e tamanho (5 MB). `{ fallback }` =
+   * não deu para preparar (URL recusada, tipo, tamanho, sem tempo). Lança quando a Meta recusa o upload.
+   * 2º passo: entrega a mensagem. Roda DENTRO do cinto de transporte. Lança em erro do provedor.
+   */
+  prepareImage?(params: {
+    to: string;
+    url: string;
+    legenda?: string;
+    quoteMessageId?: string;
+    prazoFinalMs?: number;
+  }): Promise<ImagemPreparada | DocumentoFallback>;
+  sendPreparedImage?(prepared: ImagemPreparada): Promise<SendResult>;
   /** Ausente quando `capabilities.reactions` é `false`. Lança em erro do provedor. */
   sendReaction?(params: { to: string; messageId: string; emoji: string }): Promise<SendResult>;
   /**

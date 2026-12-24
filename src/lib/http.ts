@@ -71,6 +71,15 @@ export const IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS = 30_000;
  * resposta pela chave): o fluxo diz "não consegui confirmar", nunca repete com chave nova.
  */
 export const IMOBPRO_TEXT_EDIT_TIMEOUT_MS = 30_000;
+
+/**
+ * Estúdio pelo WhatsApp (PR-C): as propostas e o ajuste de IA levam uns segundos de modelo no servidor; a arte final
+ * (`marketing.draft_render`, cobra cota) gera e hospeda as imagens. O teto comum de 8 s cortaria justo a chamada que
+ * o servidor termina e cobra (e o corretor veria falha onde a arte existe). `apply` só reaplica a proposta e refaz a prévia.
+ */
+export const IMOBPRO_ESTUDIO_IA_TIMEOUT_MS = 20_000;
+export const IMOBPRO_ESTUDIO_APPLY_TIMEOUT_MS = 15_000;
+export const IMOBPRO_ESTUDIO_RENDER_TIMEOUT_MS = 30_000;
 /** `credit.request` (M3): o servidor espera a Upestate até 20 s e responde 202 depois; +10 s de rede. */
 export const IMOBPRO_CREDIT_REQUEST_TIMEOUT_MS = 30_000;
 /**

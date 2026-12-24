@@ -10,6 +10,9 @@ import {
   sendTemplate,
   sendInteractive,
   sendDocument,
+  sendImage,
+  prepararImagem,
+  enviarImagemPreparada,
   sendReaction,
   sendText,
   verifyChallenge,
@@ -1025,6 +1028,108 @@ describe("chamadas à Graph API", () => {
       document: { id: "MEDIA-77", filename: "Contrato Final.pdf", caption: "Contrato Final (versão 2)" },
       context: { message_id: "wamid.Q" },
     });
+  });
+
+  describe("imagem avulsa: baixa do CM, sobe em /media e manda por id", () => {
+    const link = "https://imobpro.ia.br/api/public/max-documento?t=abcdefgh12345678.assinatura";
+    const png = () => new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]), { status: 200, headers: { "content-type": "image/png" } });
+    beforeEach(() => vi.stubEnv("CONTRACTMAKER_API_URL", "https://imobpro.ia.br"));
+
+    it("download, upload multipart e mensagem type image com o id, legenda e citação", async () => {
+      fetchMock
+        .mockResolvedValueOnce(png())
+        .mockResolvedValueOnce(json(200, { id: "MEDIA-IMG" }))
+        .mockResolvedValueOnce(json(200, { messages: [{ id: "wamid.IMG" }] }));
+      const res = await sendImage({ to: "5511987654321", url: link, legenda: "Story", quoteMessageId: "wamid.Q" });
+      expect(res).toEqual({ messageId: "wamid.IMG" });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      const [urlDown, down] = fetchMock.mock.calls[0];
+      expect(urlDown).toBe(link);
+      expect(down.redirect).toBe("error");
+      expect(new Headers(down.headers).get("authorization")).toBeNull();
+      const [urlUp, up] = fetchMock.mock.calls[1];
+      expect(urlUp).toBe(`https://graph.facebook.com/v24.0/${PNID}/media`);
+      const form = up.body as FormData;
+      expect(form.get("type")).toBe("image/png");
+      expect((form.get("file") as File).name).toBe("imagem.png");
+      const [urlMsg, msg] = fetchMock.mock.calls[2];
+      expect(urlMsg).toBe(`https://graph.facebook.com/v24.0/${PNID}/messages`);
+      expect(JSON.parse(msg.body)).toEqual({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: "5511987654321",
+        type: "image",
+        image: { id: "MEDIA-IMG", caption: "Story" },
+        context: { message_id: "wamid.Q" },
+      });
+    });
+
+    it("sem legenda não manda caption; jpeg com charset é aceito", async () => {
+      fetchMock
+        .mockResolvedValueOnce(new Response(new Uint8Array([0xff, 0xd8, 1]), { status: 200, headers: { "content-type": "Image/JPEG; charset=binary" } }))
+        .mockResolvedValueOnce(json(200, { id: "M2" }))
+        .mockResolvedValueOnce(json(200, { messages: [{ id: "wamid.IMG2" }] }));
+      await sendImage({ to: "5511987654321", url: link });
+      expect(JSON.parse(fetchMock.mock.calls[2][1].body).image).toEqual({ id: "M2" });
+      expect(((fetchMock.mock.calls[1][1].body as FormData).get("file") as File).name).toBe("imagem.jpg");
+    });
+
+    it.each([
+      ["content-type que não é jpeg/png", () => new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "content-type": "image/webp" } })],
+      ["sem content-type", () => new Response(new Uint8Array([1, 2, 3]), { status: 200 })],
+      ["HTTP 404 do CM", () => new Response("nope", { status: 404, headers: { "content-type": "image/png" } })],
+      ["corpo vazio", () => new Response(new Uint8Array([]), { status: 200, headers: { "content-type": "image/png" } })],
+      ["mais de 5 MB (content-length)", () => new Response(new Uint8Array([1]), { status: 200, headers: { "content-type": "image/png", "content-length": String(5 * 1024 * 1024 + 1) } })],
+      ["mais de 5 MB (corpo sem content-length)", () => new Response(new Uint8Array(5 * 1024 * 1024 + 1), { status: 200, headers: { "content-type": "image/jpeg" } })],
+    ])("%s: fallback, sem upload nem mensagem", async (_n, resposta) => {
+      fetchMock.mockResolvedValueOnce(resposta());
+      expect(await sendImage({ to: "5511987654321", url: link })).toEqual({ fallback: "link" });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("redirect (o fetch lança) e URL fora da lista do CM: fallback sem enviar nada", async () => {
+      fetchMock.mockRejectedValueOnce(new TypeError("redirect mode is set to error"));
+      expect(await sendImage({ to: "5511987654321", url: link })).toEqual({ fallback: "link" });
+      fetchMock.mockClear();
+      expect(
+        await sendImage({ to: "5511987654321", url: "https://evil.example/api/public/max-documento?t=abcdefgh12345678.assinatura" })
+      ).toEqual({ fallback: "link" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("sem tempo no turno (prazo vencido): fallback sem rede", async () => {
+      expect(await sendImage({ to: "5511987654321", url: link, prazoFinalMs: Date.now() + 500 })).toEqual({ fallback: "link" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("a Meta recusar o upload lança (quem chama cai no texto) e nenhuma mensagem sai", async () => {
+      fetchMock.mockResolvedValueOnce(png()).mockResolvedValueOnce(json(400, { error: { message: "bad" } }));
+      await expect(sendImage({ to: "5511987654321", url: link })).rejects.toThrow();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("upload sem id lança", async () => {
+      fetchMock.mockResolvedValueOnce(png()).mockResolvedValueOnce(json(200, {}));
+      await expect(sendImage({ to: "5511987654321", url: link })).rejects.toThrow("meta_upload_sem_id");
+    });
+
+    it("prepararImagem + enviarImagemPreparada: o preparo não entrega nada", async () => {
+      fetchMock.mockResolvedValueOnce(png()).mockResolvedValueOnce(json(200, { id: "MEDIA-9" }));
+      const p = await prepararImagem({ to: "5511987654321", url: link, legenda: "x" });
+      expect(p).toMatchObject({ mediaId: "MEDIA-9", legenda: "x", to: "5511987654321" });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      fetchMock.mockResolvedValueOnce(json(200, { messages: [{ id: "wamid.P" }] }));
+      expect(await enviarImagemPreparada(p as never)).toEqual({ messageId: "wamid.P" });
+    });
+  });
+
+  it("sendInteractive botões com imagemId: cabeçalho por id (vale mais que o link)", async () => {
+    fetchMock.mockResolvedValue(json(200, { messages: [{ id: "wamid.HDR" }] }));
+    await sendInteractive({
+      to: "5511987654321",
+      interativo: { tipo: "botoes", corpo: "x", opcoes: [{ id: "op:1", titulo: "1" }], imagemId: "MEDIA-H", imagemUrl: "https://x.example/a" },
+    });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).interactive.header).toEqual({ type: "image", image: { id: "MEDIA-H" } });
   });
 
   it("sendDocument: o upload sem id da Meta lança (quem chama cai no link)", async () => {
