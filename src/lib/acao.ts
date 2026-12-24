@@ -87,6 +87,11 @@ export const VERBOS_DE_ACAO = [
   "marketing.prepare",
   "marketing.generate",
   "marketing.status",
+  // Dossiê do corretor para o proprietário (WhatsApp): `dossie.create` é ESCRITA (capability `marketing.generate`,
+  // `x-idempotency-key` = `messageId` da confirmação); `dossie.list` é leitura (`marketing.read`). Sem capability nova:
+  // as posições do catálogo são espelhadas com a plataforma. Atrás do rollout `marketing`.
+  "dossie.create",
+  "dossie.list",
   // Atividades v2 (M1, par do contractmaker PR11): as quatro escritas levam `x-idempotency-key`
   // (a `messageId` do "sim"); capability `activity.write`. A leitura `activity.get` é scope-query.
   "activity.create",

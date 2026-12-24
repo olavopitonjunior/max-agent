@@ -7,6 +7,7 @@ import { withDeliveryFence, captureDispatchFence, DispatchFenceSchema, type Disp
 import { privacyEpoch, protectCheckpoint } from "@/lib/runtime/privacy";
 import { marketingStep, type MarketingPending } from "./marketing";
 import { desvioDoEstudio, soltaPendenciaDoEstudio } from "./studio-drafts";
+import { acompanhamentoGuardado, desvioDoDossie } from "./dossie";
 import { textoDasSaidas, type SaidaDoTurno } from "@/lib/transport/saidas";
 import { withExecution, withExistingExecution, currentExecution, withPersonPrivacy } from "@/lib/runtime/context";
 import { WORKFLOW_VERSION, contentDigest, type ExecutionContext } from "@/lib/runtime/contracts";
@@ -1352,8 +1353,14 @@ async function conduzir(state: MaxStateType): Promise<MaxUpdate> {
  // etapa própria (confirmação, fluxo, Google), ela continua viva até vencer, para o corretor voltar e dizer "gerar".
  // Se o turno abriu etapa própria, ela é solta: um "sim" de outro fluxo nunca pode gerar (e cobrar) a arte depois.
  const desvio = desvioDoEstudio(state.marketingPending, textoDoTurno(state).trim(), Date.now());
- const result = await conduzirInterno(desvio ? { ...state, marketingPending: null } : state);
+ // A pendência do dossiê (nome, bairro, confirmação) tem a mesma regra, mais simples: texto de outro assunto ou etapa vencida
+ // seguem o caminho normal SEM a pendência e ela é solta, para um "sim" ou "2" seguinte nunca gerar o dossiê por engano.
+ const desvioDossie = desvio ? null : desvioDoDossie(state.marketingPending, textoDoTurno(state).trim(), Date.now());
+ // A pendência do dossiê guarda o acompanhamento de uma peça (`tracking`) que estava aberto; ao soltá-la ele volta, com o `jobId`.
+ const acompanhamento = desvioDossie ? acompanhamentoGuardado(state.marketingPending) : null;
+ const result = await conduzirInterno(desvio || desvioDossie ? { ...state, marketingPending: desvio ? null : acompanhamento } : state);
  if (desvio && result.marketingPending === undefined && soltaPendenciaDoEstudio(desvio, result)) result.marketingPending = null;
+ if (desvioDossie && result.marketingPending === undefined) result.marketingPending = acompanhamento;
  // A deterministic flow may emit its own numbered choices. Those replace the Google list.
  // `referencias` is only dropped when it came from that list; a flow may set its own.
  if (!(result.reply || result.fluxo)) return result;
@@ -1417,7 +1424,9 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
   if (!payloadDeAviso && !state.inbound.buttonPayload && !state.inbound.groupId && state.inbound.kind === "text" &&
       !atual && !state.pendingAction && /^[1-3]$/.test(userText) && !interativoDisponivel() &&
       // "1/2/3" com uma escolha de proposta do estúdio em aberto é resposta dela, não toque de aviso.
-      state.marketingPending?.phase !== "studio_proposals") {
+      state.marketingPending?.phase !== "studio_proposals" &&
+      // O mesmo vale para a confirmação do dossiê, mas só enquanto viva: vencida, o "1"/"2" segue para o aviso.
+      !(state.marketingPending?.phase === "dossie_confirmacao" && state.marketingPending.expiresAt > agora)) {
     payloadDeAviso = await payloadDoNumero(state.inbound.fromPhone, userText, new Date(agora));
   }
   if (payloadDeAviso) {
@@ -4267,7 +4276,8 @@ async function descartarPendencias(orgId: string, phone: string, identity: Candi
       googleRefs: null,
       pendingAction: null,
       restoDaResposta: null,
-      ...(marketingAcionavel ? { marketingPending: null } : {}),
+      // O acompanhamento de peça guardado dentro da pendência do dossiê volta (o `jobId` não se perde).
+      ...(marketingAcionavel ? { marketingPending: acompanhamentoGuardado(v?.marketingPending) } : {}),
       // O fluxo fica, mas fora de qualquer etapa em que o próximo "sim" escreve.
       ...(fluxoMudou ? { fluxo: fluxoRebaixado } : {}),
     });
