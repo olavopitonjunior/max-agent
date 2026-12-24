@@ -81,10 +81,11 @@ describe("gatilho", () => {
     expect(c.calls.map((x) => x.verb)).toEqual(["marketing.draft_create"]);
   });
 
-  it("fica atrás do rollout marketing: org sem ele não entra no fluxo", async () => {
+  it("fica atrás do rollout marketing: org sem ele não entra no fluxo e ouve que não está liberado", async () => {
     vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ fixture: [] }));
     const c = cm();
-    expect(await passo(c, "dossiê")).toBeNull();
+    expect(await passo(c, "dossiê")).toEqual({ reply: "O dossiê pelo WhatsApp ainda não está liberado nesta imobiliária.", pending: null, event: "marketing_not_enabled" });
+    expect(await passo(c, "bom dia")).toBeNull();
     expect(c.calls).toEqual([]);
   });
 });
