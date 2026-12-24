@@ -126,10 +126,17 @@ export function pedidoDeDossie(texto: string): "criar" | "listar" | null {
 
 const PARTICULAS = new Set(["e", "de", "da", "do", "das", "dos", "em", "na", "no"]);
 function limpa(s: string): string {
-  return s
+  const r = s
     .replace(/\s+/g, " ")
-    .replace(/^[\s,.;:!?"'()\-]+|[\s,.;:!?"'()\-]+$/g, "")
+    .replace(/^[\s,.;:!?"'\-]+|[\s,.;:!?"'\-]+$/g, "")
     .trim();
+  // Parêntese só sai da ponta quando está sem par: "Roberto e Helena (herdeiros)" fica inteiro, "(Jardim" perde o "(".
+  const abre = (r.match(/\(/g) ?? []).length;
+  const fecha = (r.match(/\)/g) ?? []).length;
+  // "(Jardim)": o texto inteiro entre um único par perde o par.
+  if (abre === 1 && fecha === 1 && r.startsWith("(") && r.endsWith(")")) return r.slice(1, -1).trim();
+  if (abre === fecha) return r;
+  return r.replace(/^[\s(),.;:]+|[\s(),.;:]+$/g, "").trim();
 }
 /** "roberto e helena" -> "Roberto e Helena". Texto que já tem maiúscula fica como o corretor escreveu. */
 function capitaliza(s: string): string {
@@ -140,7 +147,7 @@ function capitaliza(s: string): string {
     .join(" ");
 }
 const GENERICO =
-  /^(?:(?:o|os|a|as|seu|sua|seus|suas)\s+)?(?:propriet[aá]ri[oa]s?|donos?|clientes?|ele|ela|eles|elas|dele|dela)(?:\s+d[oa]\s+im[oó]vel)?$/i;
+  /^(?:(?:o|os|a|as|um|uma|uns|umas|algum|alguma|meu|minha|meus|minhas|seu|sua|seus|suas)\s+)?(?:(?:novo|nova|outro|outra)\s+)?(?:propriet[aá]ri[oa]s?|locador(?:a|es|as)?|vendedor(?:a|es|as)?|don[oa]s?|clientes?|pessoa|algu[eé]m|ele|ela|eles|elas|dele|dela)(?:\s+d[oa]\s+im[oó]vel)?$/i;
 const DOSSIE_E_APRESENTACAO =
   /^.*?(?:dossi[eê]s?|me\s+apresent\w*|apresenta[cç][aã]o\s+(?:minha|pessoal|do\s+corretor))/i;
 
@@ -149,8 +156,10 @@ function nomeSemEnfeite(s: string): string {
   let r = limpa(s);
   r = r.replace(/^(?:d[oe]\s+(?:corretor|apresenta\w+)\s*)/i, "");
   r = r.replace(/^(?:pra|para|pro|p\/|ao|aos|d[oa]s?)\s+/i, "");
-  r = r.replace(/^(?:o|a|os|as|seu|sua|seus|suas|dona|sr\.?|sra\.?|senhor|senhora)\s+/i, "");
-  r = r.replace(/^(?:propriet[aá]ri[oa]s?|donos?|clientes?)\s+(?:d[oa]\s+im[oó]vel\s+)?/i, "");
+  // "um proprietário", "uma cliente", "meu cliente": artigo indefinido e possessivo saem junto, senão o genérico vira nome.
+  if (GENERICO.test(r)) return "";
+  r = r.replace(/^(?:o|a|os|as|um|uma|meu|minha|meus|minhas|seu|sua|seus|suas|dona|sr\.?|sra\.?|senhor|senhora)\s+/i, "");
+  r = r.replace(/^(?:propriet[aá]ri[oa]s?|locador(?:a|es|as)?|vendedor(?:a|es|as)?|don[oa]s?|clientes?)\s+(?:d[oa]\s+im[oó]vel\s+)?/i, "");
   return limpa(r);
 }
 
@@ -232,7 +241,10 @@ export function desvioDoDossie(pending: MarketingPending | null, text: string, n
   const comando = COMANDO_GERAR.test(n) || COMANDO_CANCELAR.test(n);
   if (pending.expiresAt <= now) return comando ? null : "vencida";
   if (pedidoDeDossie(text) !== null || comando || CONVERSA_SOLTA.test(n) || n.length < 3) return null;
-  if (pending.phase === "dossie_confirmacao") return "outro";
+  // Na confirmação, texto bem curto que parece nome ou bairro ("Ipiranga, São Paulo") é correção: o passo do dossiê
+  // explica UMA vez como corrigir. Na segunda, ou com frase mais longa, o texto é de outro assunto e a pendência é solta.
+  if (pending.phase === "dossie_confirmacao")
+    return !pending.dossie?.avisou && pareceResposta(text) && n.split(/\s+/).length <= 4 ? null : "outro";
   return pareceResposta(text) ? null : "outro";
 }
 
@@ -374,6 +386,14 @@ export async function dossieStep(turn: Turn, action: Action): Promise<Result | n
   // dossie_confirmacao
   if (!COMANDO_GERAR.test(comando)) {
     if (CONVERSA_SOLTA.test(comando) || comando.length < 3) return confirmacao(d, turn.now, "dossie_confirm_retry");
+    // Texto curto que parece nome ou bairro: o corretor está corrigindo, não mudando de assunto. Sem adivinhar qual
+    // dos dois ele quis trocar, a confirmação fica aberta e diz como corrigir.
+    if (!d.avisou && pareceResposta(texto) && comando.split(/\s+/).length <= 4) {
+      const r = confirmacao({ ...d, avisou: true }, turn.now, "dossie_confirm_hint", "Para trocar o nome ou o bairro, cancele e peça o dossiê de novo.");
+      // O aviso não renova o prazo: a confirmação vence na hora em que já ia vencer.
+      if (r.pending) r.pending.expiresAt = p.expiresAt;
+      return r;
+    }
     return null;
   }
   if (!d.destinatarios || !d.bairro)
