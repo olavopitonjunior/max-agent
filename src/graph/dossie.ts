@@ -348,7 +348,7 @@ export async function dossieStep(turn: Turn, action: Action): Promise<Result | n
   const volta = acompanhamentoGuardado(p);
   const comando = norm(texto);
   if (p.expiresAt <= turn.now)
-    return finish("Essa etapa venceu. Peça o dossiê de novo quando quiser.", "dossie_expired", volta);
+    return finish("O tempo para responder acabou. Peça o dossiê de novo quando quiser.", "dossie_expired", volta);
   if (COMANDO_CANCELAR.test(comando) && !(p.phase !== "dossie_confirmacao" && comando === "2"))
     return finish("Tudo bem, não gerei o dossiê.", "dossie_cancelled", volta);
   if (!turn.canWrite || !turn.policy.includes("marketing.generate")) return finish(SEM_PERMISSAO, "dossie_denied", volta);

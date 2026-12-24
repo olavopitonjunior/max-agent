@@ -100,7 +100,7 @@ function ehEdicaoDaPeca(comando: string): boolean {
   if (VERBO_DE_EDICAO.test(comando) || QUERO_COM_A_PECA.test(comando)) return true;
   return VOCABULARIO_DA_PECA.test(comando) && !PERGUNTA.test(comando);
 }
-/** Comandos do estúdio (os que a pendência SEMPRE atende, também vencida: respondem "essa etapa venceu"). */
+/** Comandos do estúdio (os que a pendência SEMPRE atende, também vencida: respondem que o tempo acabou). */
 function ehComandoDoEstudio(pending: MarketingPending, comando: string): boolean {
   return (
     COMANDO_CANCELAR.test(comando) ||
@@ -287,7 +287,7 @@ async function passoDoEstudio(
   const comando = comandoDe(turn.text);
   const manter = (reply: string, event: string) => finish(reply, event, previous);
   if (previous.expiresAt <= turn.now)
-    return finish(`Essa etapa venceu. O rascunho continua no estúdio.${noEstudio}`, "studio_expired");
+    return finish(`O tempo para responder acabou. O rascunho continua no estúdio.${noEstudio}`, "studio_expired");
   if (COMANDO_CANCELAR.test(comando))
     return finish(`Parei por aqui. O rascunho continua no estúdio.${noEstudio}`, "studio_cancelled");
   if (!link) return finish("Não encontrei o rascunho. Consulte seus rascunhos no estúdio.", "studio_unconfirmed");
@@ -385,7 +385,7 @@ function propertyPage(raw: unknown): PropertyChoice[] {
     : [];
 }
 function propertyPrompt(items: PropertyChoice[], more: boolean) {
-  return `Qual imóvel você quer divulgar?\n${items.map((p, i) => `${i + 1}. ${[p.tipo, p.bairro, p.cidade].filter(Boolean).join(" · ") || "Imóvel cadastrado"}`).join("\n")}${more ? "\nDiga mais imóveis para ver a próxima página." : ""}`;
+  return `Qual imóvel você quer divulgar?\n${items.map((p, i) => `${i + 1}. ${[p.tipo, p.bairro, p.cidade].filter(Boolean).join(" · ") || "Imóvel cadastrado"}`).join("\n")}${more ? "\nResponda com o número, ou diga mais imóveis para ver outros." : ""}`;
 }
 function studioLink(id: unknown): string | null {
   if (typeof id !== "string" || !/^[\w-]{1,160}$/.test(id)) return null;
