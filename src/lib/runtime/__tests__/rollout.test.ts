@@ -37,6 +37,18 @@ describe('organization rollout at executable boundaries', () => {
     expect(catalog('pilot-org').tools.find(t => t.id === 'marketing.generate')?.enabled).toBe(true);
   });
 
+  it('lists the portfolio for the studio when only marketing is released, without opening the other extended queries', () => {
+    vi.stubEnv('MAX_ROLLOUT_ORGS', JSON.stringify({ 'studio-org': ['marketing'], 'queries-org': ['queries'] }));
+    const on = (orgId: string, id: string) => catalog(orgId).tools.find(t => t.id === id)?.enabled;
+    expect(on('studio-org', 'property.list')).toBe(true);
+    expect(on('studio-org', 'property.detail')).toBe(false);
+    expect(on('studio-org', 'contract.status')).toBe(false);
+    expect(on('queries-org', 'property.list')).toBe(true);
+    expect(on('queries-org', 'marketing.generate')).toBe(false);
+    vi.stubEnv('MAX_MARKETING', 'false');
+    expect(on('studio-org', 'property.list')).toBe(false);
+  });
+
   it.each(['', '{}', 'not json', '[]', '{"*\":["runtime","queries","marketing"]}', '{"pilot-org":["unknown"]}'])('fails closed for missing, invalid or unselected rollout: %s', value => {
     vi.stubEnv('MAX_ROLLOUT_ORGS', value);
     expect(catalog('pilot-org').tools.find(t => t.id === 'marketing.generate')?.enabled).toBe(false);
