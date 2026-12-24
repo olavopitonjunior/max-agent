@@ -81,7 +81,7 @@ function tool(id:string,executor:CatalogTool['executor'],orgId?:string):CatalogT
  // Installed is distinct from switched on. Existing domain flags remain unchanged.
  const flag=id.startsWith('marketing.')&&id!=='marketing.status'?'MAX_MARKETING':NEW_QUERIES.includes(id)?'MAX_EXTENDED_QUERIES':undefined;
  // `property.list` também vale com marketing liberado: o estúdio pelo WhatsApp precisa listar a carteira para escolher o imóvel
- // da peça, e não pode depender da liberação de consultas ampliadas. A política da org no ImobPro segue decidindo quem pode.
+ // da peça, e não pode depender da liberação de consultas ampliadas. Com marketing ligado, MAX_EXTENDED_QUERIES desligada NÃO fecha este verbo (fecha só a consulta livre do modelo). A política da org no ImobPro segue decidindo quem pode.
  const enabled=id==='marketing.status'?!!orgId:flag==='MAX_MARKETING'?featureEnabled('marketing',orgId):flag==='MAX_EXTENDED_QUERIES'?(featureEnabled('queries',orgId)||(id==='property.list'&&featureEnabled('marketing',orgId))):true;
  const schema:Record<string,unknown>={type:'object',additionalProperties:true,description:'Arguments validated again by authenticated ImobPro executor; subject+phone are server bound.'};
  if(id==='marketing.prepare')Object.assign(schema,{required:['propertyId','templateId','modality'],properties:{propertyId:{type:'string'},templateId:{type:'string'},modality:{enum:['copy','artwork','video']},headline:{type:'string'},callToAction:{type:'string'}}});

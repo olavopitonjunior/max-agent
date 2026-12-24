@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { catalog } from '../catalog';
+import { catalog, executableTool } from '../catalog';
 import { durableRuntimeEnabled, featureEnabled } from '../rollout';
 import { ferramentasDoTurno } from '@/graph/tools';
 import { marketingStep } from '@/graph/marketing';
@@ -45,6 +45,13 @@ describe('organization rollout at executable boundaries', () => {
     expect(on('studio-org', 'contract.status')).toBe(false);
     expect(on('queries-org', 'property.list')).toBe(true);
     expect(on('queries-org', 'marketing.generate')).toBe(false);
+    // A listagem do estúdio é executável, mas o modelo não ganha a ferramenta de consulta livre.
+    expect(executableTool('property.list', undefined, 'studio-org')?.id).toBe('property.list');
+    expect(ferramentasDoTurno({ identity: identity('studio-org'), policy: ['property.list'], texto: 'liste os imóveis' }).entradas).toHaveLength(0);
+    // Intencional: quem governa a listagem do estúdio é a chave de marketing, não a de consultas ampliadas.
+    vi.stubEnv('MAX_EXTENDED_QUERIES', 'false');
+    expect(on('studio-org', 'property.list')).toBe(true);
+    expect(on('queries-org', 'property.list')).toBe(false);
     vi.stubEnv('MAX_MARKETING', 'false');
     expect(on('studio-org', 'property.list')).toBe(false);
   });
