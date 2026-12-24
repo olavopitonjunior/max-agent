@@ -1,5 +1,5 @@
 import {describe,it,expect,vi,afterEach} from 'vitest';
-import {marketingStep} from '../marketing';
+import {marketingStep,PECAS_NAO_LIBERADAS,DOSSIE_NAO_LIBERADO} from '../marketing';
 const base={orgId:'fixture',text:'marketing imóvel property-1 template minimal arte',messageId:'fixture-message-id',now:Date.now(),canWrite:true,policy:['marketing.read','marketing.generate'],pending:null};
 afterEach(()=>vi.unstubAllEnvs());
 describe('marketing deterministic confirmation',()=>{
@@ -25,5 +25,19 @@ describe('marketing deterministic confirmation',()=>{
  it('never repeats an unknown generation as a fresh paid request',async()=>{
   vi.stubEnv('MAX_ROLLOUT_ORGS',JSON.stringify({fixture:['marketing']}));vi.stubEnv('MAX_MARKETING','true');const pending={briefId:'brief',confirmationDigest:'a'.repeat(64),expiresAt:base.now+10000,summary:'fixture'};
   const r=await marketingStep({...base,text:'sim',pending},async()=>null);expect(r?.pending).toBeNull();expect(r?.reply).toContain('incerto');
+ });
+ it('answers a clear piece or dossier request with a fixed sentence when marketing is off',async()=>{
+  let calls=0;const action=async()=>{calls++;return null;};
+  for(const text of ['quero fazer uma arte de um imóvel','Cria um card pro apto do Jardim','preciso de um post desse imóvel','gera um carrossel da casa','Quero uma arte pra divulgar o apartamento','faça um story do imóvel do Centro','queria criar um post'])expect((await marketingStep({...base,text},action))?.reply).toBe(PECAS_NAO_LIBERADAS);
+  const dossie=await marketingStep({...base,text:'quero gerar meu dossiê para um proprietário'},action);
+  expect(dossie).toEqual({reply:DOSSIE_NAO_LIBERADO,pending:null,event:'marketing_not_enabled'});expect(calls).toBe(0);
+ });
+ it('stays inert with marketing off when the turn is not a piece request',async()=>{
+  for(const text of ['bom dia','não quero arte nenhuma','manda o vídeo da visita pro cliente','qual o status do anúncio do imóvel?','quero ver os imóveis do Jardim','faz tempo que não vendo nada','o dossiê do inquilino chegou?','1','preciso enviar o post pro proprietário','quero mandar o story da visita pro cliente','quero ver o card do cliente no crm','quero cancelar o card','preparar os documentos pra arte final','o gerente pediu o post do apto','Fazenda com post de luz','Montei o post já','a criança gostou do card','quero uma proposta com arte'])expect(await marketingStep({...base,text},async()=>null)).toBeNull();
+ });
+ it('keeps the fixed sentence out of an org with marketing on',async()=>{
+  vi.stubEnv('MAX_ROLLOUT_ORGS',JSON.stringify({fixture:['marketing']}));vi.stubEnv('MAX_MARKETING','true');
+  const r=await marketingStep({...base,text:'quero fazer uma arte de um imóvel'},async(verb)=>verb==='property.list'?{status:200,body:{items:[{id:'p1',tipo:'Apartamento'}]}}:null);
+  expect(r?.reply).not.toBe(PECAS_NAO_LIBERADAS);
  });
 });

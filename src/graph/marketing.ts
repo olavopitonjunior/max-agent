@@ -1,5 +1,5 @@
 import { studioDraftStep } from './studio-drafts';
-import { dossieStep, dossiePendente, acompanhamentoGuardado } from './dossie';
+import { dossieStep, dossiePendente, acompanhamentoGuardado, pedidoDeDossie } from './dossie';
 import { featureEnabled } from '@/lib/runtime/rollout';
 import {runEvent} from '@/lib/runtime/context';
 import type {SaidaDoTurno} from '@/lib/transport/saidas';
@@ -18,6 +18,21 @@ function jobReply(job:{state?:string;stale?:boolean}):string {
  const replies:Record<string,string>={succeeded:'Sua peça está pronta. Confira e baixe os arquivos no estúdio de marketing do ImobPro.',unknown:'O resultado ainda é incerto. Estou preservando a mesma geração para evitar nova cobrança.',running:'Sua peça está sendo preparada. Você pode perguntar se ficou pronta.',queued:'Sua peça está aguardando processamento. Você pode perguntar se ficou pronta.',failed:'A geração da sua peça falhou. Confira os detalhes no estúdio ImobPro.',cancelled:'A geração da sua peça foi cancelada.'};
  return replies[job.state??'']??'Não consegui confirmar o estado da peça. Confira o estúdio ImobPro.';
 }
+// Marketing desligado na imobiliária: o pedido claro de peça ou de dossiê recebe uma resposta fixa. Sem isto o turno caía no
+// modelo geral, que perguntava "vender ou locar?" e "feed ou story?" e não entregava nada. Na dúvida devolve null (caminho normal).
+// Verbo de pedir (formas fechadas, nunca prefixo: "gerente", "fazenda" e "montei" não contam) colado na peça, com até 3 palavras
+// entre os dois: "quero fazer uma arte", "cria um card". Vídeo e anúncio ficam de fora (têm outros usos na conversa).
+const PEDE_PECA=/(?<![\wÀ-ÿ])(?:cria|crie|criar|faz|fa[çc]a|fazer|gera|gere|gerar|monta|monte|montar|prepara|prepare|preparar|quero|queria|preciso|gostaria)\s+(?:[\wÀ-ÿ]+\s+){0,3}(?:artes?|cards?|posts?|carross[eé]l|carross[eé]is|story|stories)(?![\wÀ-ÿ])/i;
+// Envio, consulta ou outro assunto com as mesmas palavras ("mandar o story pro cliente", "ver o card no CRM", "arte final") não é pedido de peça.
+const OUTRO_ASSUNTO=/(?<![\wÀ-ÿ])(?:mand\w*|envi\w*|encaminh\w*|ver|veja|vi|cancel\w*|aprov\w*|apag\w*|exclu\w*|status|crm|documentos?|contratos?|propostas?|fichas?|arte\s+final)(?![\wÀ-ÿ])/i;
+const NAO_QUER=/^\s*n[aã]o\b|\bn[aã]o\s+(?:quero|preciso|cri\w+|fa[cç]\w+|ger\w+)\b/i;
+export const PECAS_NAO_LIBERADAS='A criação de peças de marketing pelo WhatsApp ainda não está liberada nesta imobiliária.';
+export const DOSSIE_NAO_LIBERADO='O dossiê pelo WhatsApp ainda não está liberado nesta imobiliária.';
+export function pedidoComMarketingDesligado(text:string):Step|null{
+ if(pedidoDeDossie(text))return {reply:DOSSIE_NAO_LIBERADO,pending:null,event:'marketing_not_enabled'};
+ if(NAO_QUER.test(text)||OUTRO_ASSUNTO.test(text)||!PEDE_PECA.test(text))return null;
+ return {reply:PECAS_NAO_LIBERADAS,pending:null,event:'marketing_not_enabled'};
+}
 /** No ids need to be typed: visible properties/templates are selected by number. */
 export async function marketingStep(p:{orgId:string;text:string;messageId:string;now:number;canWrite:boolean;policy:readonly string[];pending:MarketingPending|null},action:Action):Promise<Step|null>{
  const text=p.text.trim(),previous=p.pending;
@@ -30,7 +45,7 @@ export async function marketingStep(p:{orgId:string;text:string;messageId:string
   }
   if(!enabled)return isRequest(text)?{reply:'Novas gerações estão desligadas. A peça já aceita continua sendo processada; você pode consultar o status.',pending:previous,event:'marketing_tracking_preserved'}:null;
  }
- if(!enabled)return previous?{reply:'Marketing indisponível agora. A confirmação foi descartada.',pending:acompanhamentoGuardado(previous),event:'marketing_disabled'}:null;
+ if(!enabled)return previous?{reply:'Marketing indisponível agora. A confirmação foi descartada.',pending:acompanhamentoGuardado(previous),event:'marketing_disabled'}:pedidoComMarketingDesligado(text);
  // Dossiê do corretor (verbos `dossie.*`, atrás do mesmo rollout `marketing`): antes do estúdio e do legado, que não conhecem as fases dele.
  const dossie = await dossieStep(p,action);
  if (dossie) return dossie;
