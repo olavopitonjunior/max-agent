@@ -113,6 +113,19 @@ describe("extração de nome, bairro e cidade", () => {
 });
 
 describe("pergunta uma coisa por vez", () => {
+  it("desistência dentro das perguntas cancela e nunca vira nome nem bairro", async () => {
+    for (const frase of ["não, é de documentos do inventário", "esquece isso", "não era isso"]) {
+      const c = cm();
+      const r1 = await passo(c, "dossiê");
+      const r2 = await passo(c, "Roberto e Helena", r1!.pending);
+      expect(desvioDoDossie(r2!.pending, frase, base.now)).toBeNull();
+      const r3 = await passo(c, frase, r2!.pending);
+      expect(r3?.event).toBe("dossie_cancelled");
+      expect(r3?.pending ?? null).toBeNull();
+      const r4 = await passo(c, frase, r1!.pending);
+      expect(r4?.event).toBe("dossie_cancelled");
+    }
+  });
   it("sem dado nenhum: primeiro o nome, depois o bairro, depois confirma; nada é criado antes do sim", async () => {
     const c = cm();
     const r1 = await passo(c, "dossiê");

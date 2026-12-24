@@ -84,9 +84,15 @@ const MEU_DOSSIE = /\bmeu dossie\b/;
 /** Verbo de criar COLADO em "dossiê" ("quero meu dossiê", "faz um dossiê pro Roberto"); verbo longe ("faz o aviso, o dossiê eu vejo depois") não conta. */
 const VERBO_DE_CRIAR =
   /\b(?:quero|queria|gostaria de|preciso|criar?|cria|crie|gerar?|gera|gere|fazer|faz|faca|montar?|monta|monte|prepar\w+|elabor\w+)\s+(?:(?:de|do|d[eo] um)\s+)?(?:(?:um|o|meu|novo|outro|um novo|o meu)\s+)?dossies?\b/;
+/** Assunto de documentação ou de negócio em QUALQUER ponto da frase: o dossiê pedido ali não é o do corretor. */
+const FORA_DO_DOSSIE =
+  /\b(?:documento\w*|documentacao|certid\w*|matricul\w*|bancos?|caixa|itau|bradesco|santander|cartorio|proposta\w*|contrato\w*|assin\w*|credito|financi\w*|inventario|escritura|laudo|fichas?|processo|juridico|advogad\w*|inquilin\w*|locatari\w*|fiador\w*|comprador\w*|seguradora|garantia)\b/;
+/** A palavra sozinha, com ou sem verbo de criar na frente: "dossiê", "quero um dossiê", "preciso de um dossiê novo". */
+const DOSSIE_SOZINHO =
+  /^(?:(?:eu\s+)?(?:quero|queria|gostaria de|preciso|criar?|cria|crie|gerar?|gera|gere|fazer|faz|faca|montar?|monta|monte|prepar\w+|elabor\w+)\s+)?(?:(?:de|do)\s+)?(?:(?:um|o|meu|novo|outro|um novo|o meu|seu)\s+)?dossies?(?:\s+(?:novo|agora|hoje|por favor|pf|pfv))?$/;
 /** Quem recebe: proprietário(a)(s), dono(a), "seu/dona/dr. Nome" ou nome próprio (maiúscula no texto original, conferida à parte). */
 const CRIAR =
-  /^(?:(?:um|o|meu|seu)\s+)?dossies?$|\bmeu dossie\b|\bdossie\s+d[eo]\s+corretor\b|\bdossies?\s+(?:para|pra|pro|p\/)\s+(?:o\s+|a\s+|os\s+|as\s+|um\s+|uma\s+)?(?:proprietari|don[oa]s?\b|seu\s|dona\s|sr\b|sra\b|dr\b|dra\b|casal\b)|\bme apresent\w*\s+(?:pro|para|pra|ao|aos|a)\s+(?:o\s+|os\s+|a\s+|as\s+)?(?:proprietari|don[oa]s?\b|seu\s|dona\s)|\bapresentacao\s+(?:minha|pessoal|do corretor)\b[^.?!,]*\bproprietari/;
+  /^(?:(?:um|o|meu|seu)\s+)?dossies?$|\bmeu dossie\b|\bdossie\s+d[eo]\s+corretor\b|\bdossies?\s+(?:(?:novo|de apresentacao)\s+)?(?:para|pra|pro|p\/)\s+(?:o\s+|a\s+|os\s+|as\s+|um\s+|uma\s+)?(?:proprietari|locador\w*|don[oa]s?\b|seu\s|dona\s|sr\b|sra\b|dr\b|dra\b|casal\b)|\bme apresent\w*\s+(?:pro|para|pra|ao|aos|a)\s+(?:o\s+|os\s+|a\s+|as\s+)?(?:proprietari|don[oa]s?\b|seu\s|dona\s)|\bapresentacao\s+(?:minha|pessoal|do corretor)\b[^.?!,]*\bproprietari/;
 /** "dossiê pra Ana", "dossiê da Helena no Jardim": nome próprio logo depois (maiúscula no texto como o corretor escreveu). */
 const DOSSIE_PARA_NOME = /\bdossi[eê]s?\s+(?:para|pra|pro|p\/|da|do|de)\s+(?:(?:o|a|os|as)\s+)?[A-ZÀ-Ý][a-zà-ÿ]+/;
 
@@ -101,15 +107,17 @@ export function pedidoDeDossie(texto: string): "criar" | "listar" | null {
   if (!n || ARTE_OU_ESTUDO.test(n) || NEGACAO.test(n) || DOSSIE_DE_OUTRO_ASSUNTO.test(n)) return null;
   const meu = MEU_DOSSIE.test(n);
   if (!meu && MEXER_EM_DOCUMENTO.test(n)) return null;
-  if (/\bdocumentos?\b/.test(n)) return null;
+  if (FORA_DO_DOSSIE.test(n)) return null;
   if (LISTAR.test(n)) return "listar";
   const pergunta = /\?\s*$/.test(texto.trim());
   if (PERGUNTA_SOBRE.test(n) && pergunta) return null;
   if (CONSULTA_DE_STATUS.test(n)) return null;
-  const verbo = VERBO_DE_CRIAR.test(n);
   // Pergunta sobre o andamento de um dossiê ("o dossiê do João tá pronto?") não é pedido de criar.
-  if (!verbo && pergunta) return null;
-  return verbo || CRIAR.test(n) || DOSSIE_PARA_NOME.test(texto) ? "criar" : null;
+  if (pergunta && !VERBO_DE_CRIAR.test(n)) return null;
+  // Só formas aceitas abrem: a palavra sozinha (com ou sem verbo de criar), "meu dossiê", "dossiê do corretor",
+  // "dossiê para o proprietário/dona Fulana" e "dossiê pra <Nome>". Verbo + "dossiê" seguido de outra coisa
+  // ("dossiê completo do apartamento") não basta.
+  return DOSSIE_SOZINHO.test(n) || CRIAR.test(n) || DOSSIE_PARA_NOME.test(texto) ? "criar" : null;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -202,6 +210,8 @@ const CONVERSA_SOLTA = /^(?:oi|ola|opa|obrigad[oa]|valeu|blz|beleza|tudo bem|bom
 const OUTRO_PEDIDO =
   /^(?:quero|preciso|queria|gostaria|me\s|mostr\w*|list\w*|qual|quais|quanto\w*|como|onde|quando|por\s*que|cri[ea]\w*|ger[ea]\w*|envi\w*|mand\w*|abr\w*|ver\b|consult\w*|cadastr\w*|atualiz\w*|conclu\w*|tenho|minhas?|meus?)\b/;
 
+/** Dentro das perguntas, quem responde "não, é outra coisa" ou "esquece isso" está desistindo: nunca vira nome nem bairro. */
+const DESISTENCIA = /^(?:nao|esquece\w*|deixa\w*|cancel\w*|errado|errei|nada|para\b|pare\b)/;
 /** Dentro das perguntas, o texto é uma resposta (nome ou bairro) ou é de outro assunto? */
 function pareceResposta(texto: string): boolean {
   const n = norm(texto);
@@ -334,7 +344,7 @@ export async function dossieStep(turn: Turn, action: Action): Promise<Result | n
 
   const p = previous as MarketingPending;
   const d = p.dossie ?? {};
-  const volta = d.retomar ?? null;
+  const volta = acompanhamentoGuardado(p);
   const comando = norm(texto);
   if (p.expiresAt <= turn.now)
     return finish("Essa etapa venceu. Peça o dossiê de novo quando quiser.", "dossie_expired", volta);
@@ -344,6 +354,7 @@ export async function dossieStep(turn: Turn, action: Action): Promise<Result | n
 
   if (p.phase === "dossie_destinatarios") {
     if (CONVERSA_SOLTA.test(comando) || comando.length < 3) return finish(PERGUNTA_DESTINATARIOS, "dossie_ask_destinatarios", p);
+    if (DESISTENCIA.test(comando)) return finish("Tudo bem, não gerei o dossiê.", "dossie_cancelled", volta);
     if (!pareceResposta(texto)) return null;
     const campos = extrairCampos(texto, { nomeNu: true });
     if (!campos.destinatarios)
@@ -352,6 +363,7 @@ export async function dossieStep(turn: Turn, action: Action): Promise<Result | n
   }
   if (p.phase === "dossie_bairro") {
     if (CONVERSA_SOLTA.test(comando) || comando.length < 3) return finish(PERGUNTA_BAIRRO, "dossie_ask_bairro", p);
+    if (DESISTENCIA.test(comando)) return finish("Tudo bem, não gerei o dossiê.", "dossie_cancelled", volta);
     if (!pareceResposta(texto)) return null;
     const campos = parseLocal(texto);
     if (!campos.bairro) return finish(`Não entendi o bairro. ${PERGUNTA_BAIRRO}`, "dossie_ask_bairro", p);
