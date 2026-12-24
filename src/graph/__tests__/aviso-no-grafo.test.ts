@@ -193,6 +193,26 @@ describe("resposta numérica ao aviso no grafo (M7)", () => {
     expect(reacao).not.toHaveBeenCalled();
   });
 
+  const confirmacaoDoDossie = (expiresAt: number) => ({
+    phase: "dossie_confirmacao" as const, summary: "", briefId: "", confirmationDigest: "", expiresAt,
+    dossie: { destinatarios: "Roberto", bairro: "Jardim" },
+  });
+
+  it("confirmação do dossiê VIVA: o '1' é dela, não do aviso", async () => {
+    const spy = ultimoEnviado();
+    await run("1", { marketingPending: confirmacaoDoDossie(Date.now() + 60_000) }, "wamid.D1").catch(() => undefined);
+    expect(spy).not.toHaveBeenCalled();
+    expect(acao).not.toHaveBeenCalledWith(expect.objectContaining({ verb: "form.remind" }));
+  });
+
+  it("confirmação do dossiê VENCIDA: o '1' segue para o aviso (não perde o toque)", async () => {
+    acao.mockResolvedValue({ status: 200, body: { ok: true } });
+    const s = await run("1", { marketingPending: confirmacaoDoDossie(Date.now() - 1_000) }, "wamid.D2");
+    expect(acao).toHaveBeenCalledWith(expect.objectContaining({ verb: "form.remind", idempotencyKey: "av:row1:reenviar_link" }));
+    expect(s.reply).toContain("Reenviei o link");
+    expect(s.reply).not.toContain("venceu");
+  });
+
   it("sem aviso recente (payloadDoNumero null): segue a conversa normal", async () => {
     ultimoEnviado().mockResolvedValue(null);
     llm.mockResolvedValue({ text: "ok", toolCalls: [], usage: {} });

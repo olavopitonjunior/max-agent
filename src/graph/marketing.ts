@@ -1,10 +1,14 @@
+import { studioDraftStep } from './studio-drafts';
+import { dossieStep, dossiePendente, acompanhamentoGuardado } from './dossie';
 import { featureEnabled } from '@/lib/runtime/rollout';
 import {runEvent} from '@/lib/runtime/context';
+import type {SaidaDoTurno} from '@/lib/transport/saidas';
 interface Property {id:string;tipo?:string;bairro?:string;cidade?:string;dormitorios?:number}
 interface Template {id:string;name:string}
-export interface MarketingPending {briefId:string;confirmationDigest:string;expiresAt:number;summary:string;phase?:'property'|'template'|'approval'|'tracking';properties?:Property[];templates?:Template[];propertyId?:string;modality?:'copy'|'artwork'|'video';cursor?:string;jobId?:string}
+export interface MarketingPending {briefId:string;confirmationDigest:string;expiresAt:number;summary:string;phase?:'property'|'template'|'approval'|'tracking'|'studio_property'|'studio_proposals'|'studio_review'|'dossie_destinatarios'|'dossie_bairro'|'dossie_confirmacao';properties?:Property[];templates?:Template[];propertyId?:string;modality?:'copy'|'artwork'|'video';cursor?:string;jobId?:string;/** Estúdio pelo WhatsApp (PR-C): o rascunho e, nas propostas, o token de aplicação e o rótulo de cada opção (posição = número). */draftId?:string;tokens?:string[];rotulos?:string[];/** Revisão do estúdio: o corretor tocou em "Ajustar" e a próxima mensagem dele é a instrução (liga ao responder "Diga o que mudar", desliga depois do ajuste). */aguardandoAjuste?:boolean;/** Dossiê do corretor pelo WhatsApp: o que já se sabe (nome, bairro, cidade) e a chave da confirmação, igual em toda retentativa dela. */dossie?:{destinatarios?:string;bairro?:string;cidade?:string;chave?:string;/** Acompanhamento de uma peça (`tracking`) que estava aberto quando o dossiê começou: volta quando o dossiê termina, é cancelado ou vence. */retomar?:MarketingPending}}
 type Action=(verb:string,args:Record<string,unknown>,key?:string)=>Promise<{status:number;body:Record<string,unknown>}|null>;
-interface Step {reply:string;pending:MarketingPending|null;event:string}
+/** `saidas` (opcional): a forma rica do turno (botões com imagem, imagens). `reply` segue sendo o texto dele. */
+interface Step {reply:string;pending:MarketingPending|null;event:string;saidas?:SaidaDoTurno[]}
 const isRequest=(text:string)=>/\b(marketing|arte|an[uú]ncio|campanha|v[ií]deo|divulga\w*|post)\b/i.test(text)||/texto.*im[oó]vel/i.test(text);
 const statusRequest=(text:string)=>/\b(pront[oa]|termin|ficou|status|andamento|como est)/i.test(text);
 function propertyLabel(p:Property):string{return [p.tipo,p.bairro,p.cidade,p.dormitorios?`${p.dormitorios} dormitórios`:null].filter(Boolean).join(' • ')||'Imóvel cadastrado';}
@@ -26,7 +30,18 @@ export async function marketingStep(p:{orgId:string;text:string;messageId:string
   }
   if(!enabled)return isRequest(text)?{reply:'Novas gerações estão desligadas. A peça já aceita continua sendo processada; você pode consultar o status.',pending:previous,event:'marketing_tracking_preserved'}:null;
  }
- if(!enabled)return previous?{reply:'Marketing indisponível agora. A confirmação foi descartada.',pending:null,event:'marketing_disabled'}:null;
+ if(!enabled)return previous?{reply:'Marketing indisponível agora. A confirmação foi descartada.',pending:acompanhamentoGuardado(previous),event:'marketing_disabled'}:null;
+ // Dossiê do corretor (verbos `dossie.*`, atrás do mesmo rollout `marketing`): antes do estúdio e do legado, que não conhecem as fases dele.
+ const dossie = await dossieStep(p,action);
+ if (dossie) return dossie;
+ if (dossiePendente(previous)) return null;
+ // Existing approvals and explicit legacy requests keep their original contract.
+ if (!/im[oó]vel\s+[\w-]+\s+template\s+[\w-]+/i.test(text)) {
+   const draft = await studioDraftStep(p,action);
+   if (draft) return draft;
+   // A pendência do estúdio nunca cai na confirmação legada abaixo ("Geração descartada").
+   if (previous?.phase==='studio_proposals'||previous?.phase==='studio_review') return null;
+ }
  async function prepare(propertyId:string,template:Template,modality:'copy'|'artwork'|'video'):Promise<Step>{
   if(!p.canWrite||!p.policy.includes('marketing.generate'))return {reply:'A geração de marketing não está liberada para você.',pending:null,event:'marketing_denied'};
   const result=await action('marketing.prepare',{propertyId,templateId:template.id,modality},p.messageId);

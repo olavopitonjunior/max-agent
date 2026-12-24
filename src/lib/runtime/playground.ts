@@ -4,7 +4,18 @@ import {query} from '../db';
 import {conversationKey} from '../phone';
 import {redigirCredito} from '../pii';
 import {contentDigest} from './contracts';
-export const PlaygroundRequestSchema=z.object({orgId:z.string().min(1),phone:z.string().regex(/^\+[1-9]\d{6,14}$/),sessionId:z.string().uuid(),requestId:z.string().uuid(),mode:z.enum(['simulation','staging']).default('simulation'),text:z.string().min(1).max(2000).optional(),novo:z.boolean().optional()}).strict().refine(b=>b.novo===true||b.text!==undefined,{message:'text required'});
+export const PlaygroundRequestSchema=z.object({orgId:z.string().min(1),phone:z.string().regex(/^\+[1-9]\d{6,14}$/),sessionId:z.string().uuid(),requestId:z.string().uuid(),mode:z.enum(['simulation','staging']).default('simulation'),text:z.string().min(1).max(2000).optional(),novo:z.boolean().optional(),mostrarLinks:z.boolean().optional()}).strict().refine(b=>b.novo===true||b.text!==undefined,{message:'text required'});
+/**
+ * Os links de imagem do estúdio (`/api/public/max-documento?t=<credencial de 10 min>`) são credenciais. A resposta do
+ * playground (`saidas` e `envioPrevisto`) leva o parâmetro `t` redigido (`t=<redigido>`), em qualquer campo de texto;
+ * só devolve o link inteiro quando o corpo do pedido traz `mostrarLinks: true` (quem precisa abrir a imagem na tela).
+ */
+export function redigirLinksAssinados<T>(valor:T):T{
+ if(typeof valor==='string')return valor.replace(/([?&]t=)[^&\s"'<>)\]]+/g,'$1<redigido>') as unknown as T;
+ if(Array.isArray(valor))return valor.map(redigirLinksAssinados) as unknown as T;
+ if(valor&&typeof valor==='object')return Object.fromEntries(Object.entries(valor).map(([k,v])=>[k,redigirLinksAssinados(v)])) as T;
+ return valor;
+}
 export function stagingIdentityAllowed(orgId:string,phone:string):boolean {
  try{const entries:unknown=JSON.parse(process.env.MAX_PLAYGROUND_STAGING_IDENTITIES??'[]');return Array.isArray(entries)&&entries.some(e=>e&&typeof e==='object'&&e.orgId===orgId&&conversationKey(e.phone??'')===conversationKey(phone));}catch{return false;}
 }

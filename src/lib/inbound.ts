@@ -1,9 +1,10 @@
 import { captureDispatchFence, DispatchFenceSchema, withCapturedPrivacy, withDeliveryFence, withTransportFence, TransportAcceptedCommitError, type DispatchFence } from "./runtime/delivery-fence";
 import { randomUUID } from "node:crypto";
 import { query } from "./db";
-import { sendText, sendDocument, tetoDoTextoMs, connectionStatus, markReadTyping, type InboundMessage } from "./transport";
+import { sendText, sendDocument, sendImage, prepararImagemDeCabecalho, capacidadesDeSaida, tetoDoTextoMs, connectionStatus, markReadTyping, type InboundMessage } from "./transport";
 import { MARCADOR_LINK_ENVIADO, nomeNaConversa, type AnexoDeSaida } from "@/graph/documentos";
 import { derivarInterativo, PREFIXO_OPCAO } from "./interativo";
+import { corpoComAviso, planejarSaidas, type Passo, type SaidaDoTurno } from "./transport/saidas";
 import { falhaDaMensagemMeta, inoperanciaDoErro } from "./transport/erro";
 import { observeConnection } from "./connection";
 import { abrirJanela } from "./janela24h";
@@ -455,6 +456,141 @@ async function entregarAnexos(
   }
 }
 
+/**
+ * Envia o plano de um turno com saídas ricas (estúdio pelo WhatsApp, PR-C): texto/interativo, imagem avulsa e documento,
+ * na ordem. O marcador at-most-once já foi gravado por quem chama. Cada passo roda no seu cinto de transporte.
+ *
+ * Falha do PRIMEIRO passo LANÇA (quem chama limpa o marcador e a retentativa reenvia o `reply_text`, que é a forma texto
+ * do turno). Falha de um passo POSTERIOR nunca lança: a pessoa já recebeu o começo, repetir tudo duplicaria; o passo é
+ * registrado no log e o resto segue (uma imagem que falha não impede a legenda nem o link). `execution_revoked` e
+ * `control_conflict` encerram o envio. Imagem que não sai (sem tempo no orçamento, fora da lista, provedor sem suporte)
+ * vira o `falhaTexto` do passo, com o link do estúdio. Devolve o id da mensagem que carrega os botões (é a que o toque
+ * em botão antigo compara) ou, sem botões, o da primeira.
+ */
+async function enviarPassos(row: InboundRow, fence: DispatchFence, passos: Passo[], inicioDoTurnoMs: number): Promise<string | null> {
+  const prazoFinalMs = prazoFinalDosAnexosMs(inicioDoTurnoMs);
+  const textoMs = tetoDoTextoMs();
+  const prazoDoAnexoMs = prazoDoPassoDoAnexoMs(prazoFinalMs, textoMs);
+  const cinto = <T>(fn: () => Promise<T>) =>
+    withTransportFence({ table: "inbound_queue", id: row.id, phone: row.from_phone, fence }, fn);
+  const parar = (err: unknown) => err instanceof Error && ["execution_revoked", "control_conflict"].includes(err.message);
+  /** Texto de substituição de uma mídia que não saiu: uma vez por texto, com prazo próprio (o link tem reserva). */
+  const avisarSemImagem = async (texto: string, quoteMessageId: string | undefined) => {
+    if (avisosEnviados.has(texto)) return;
+    avisosEnviados.add(texto);
+    const r = await cinto(() =>
+      sendText({ to: row.from_phone, body: texto, ...(quoteMessageId ? { quoteMessageId } : {}), timeoutMs: tetoDoLinkMs(textoMs, prazoFinalMs) })
+    );
+    if (!primeiroId) primeiroId = r.messageId;
+  };
+  let primeiroId: string | null = null;
+  let interativoId: string | null = null;
+  const inboundAtMs = row.timestamp_ms == null ? null : Number(row.timestamp_ms);
+  // Textos de "não consegui anexar" já enviados: várias imagens da mesma arte que falham viram UM aviso só.
+  const avisosEnviados = new Set<string>();
+  for (let i = 0; i < passos.length; i++) {
+    const passo = passos[i];
+    const quoteMessageId = i === 0 ? row.message_id : undefined;
+    try {
+      let id: string | null = null;
+      let entregue = true;
+      if (passo.via === "texto") {
+        let { corpo, interativo } = passo;
+        if (interativo?.tipo === "botoes" && interativo.imagemUrl && passo.semImagem) {
+          // Imagem do estúdio no cabeçalho: sobe à Meta ANTES (fora do cinto), para a falha aparecer aqui e não depois
+          // do aceite. Sem imagem (download, tipo, tamanho, upload, sem tempo): sai SEM cabeçalho e com o link do
+          // estúdio no corpo dos botões e no texto reserva.
+          const cab =
+            i > 0 && restanteAteOPrazoMs(prazoDoAnexoMs) < PASSO_MINIMO_MS
+              ? ({ fallback: "link" } as const)
+              : await prepararImagemDeCabecalho({ to: row.from_phone, url: interativo.imagemUrl, prazoFinalMs: prazoDoAnexoMs });
+          const { imagemUrl: _url, ...semCabecalho } = interativo;
+          void _url;
+          if ("imagemId" in cab) interativo = { ...semCabecalho, imagemId: cab.imagemId };
+          else {
+            log.warn("inbound.cabecalho_sem_imagem", { messageId: row.message_id, rowId: row.id });
+            interativo = { ...semCabecalho, corpo: corpoComAviso(interativo.corpo, passo.semImagem) };
+            corpo = `${passo.corpo}\n${passo.semImagem}`;
+          }
+        }
+        const r = await cinto(() =>
+          sendText({
+            to: row.from_phone,
+            body: corpo,
+            ...(quoteMessageId ? { quoteMessageId } : {}),
+            ...(interativo ? { interativo } : {}),
+            // Sem prazo para o texto inteiro, o link de fallback ainda sai (nunca silêncio depois de arte cobrada).
+            ...(i > 0 ? { timeoutMs: tetoDoLinkMs(textoMs, prazoFinalMs) } : {}),
+          })
+        );
+        id = r.messageId;
+        if (interativo) interativoId = r.messageId;
+      } else if (restanteAteOPrazoMs(prazoDoAnexoMs) < PASSO_MINIMO_MS && i > 0) {
+        log.warn("inbound.saida_sem_tempo", { messageId: row.message_id, rowId: row.id });
+        entregue = false;
+      } else {
+        // Imagem e documento: o provedor prepara FORA do cinto (download + upload) e só a entrega roda DENTRO dele.
+        let dentro: Awaited<ReturnType<typeof sendDocument>> | undefined;
+        try {
+          const r =
+            passo.via === "imagem"
+              ? await sendImage(
+                  {
+                    to: row.from_phone,
+                    url: passo.url,
+                    ...(passo.legenda ? { legenda: passo.legenda } : {}),
+                    ...(quoteMessageId ? { quoteMessageId } : {}),
+                    inboundAtMs,
+                    prazoFinalMs: prazoDoAnexoMs,
+                  },
+                  (enviar) => cinto(async () => (dentro = await enviar()))
+                )
+              : await sendDocument(
+                  {
+                    to: row.from_phone,
+                    url: passo.url,
+                    filename: passo.nome,
+                    mime: passo.mime,
+                    ...(passo.legenda ? { caption: passo.legenda } : {}),
+                    ...(quoteMessageId ? { quoteMessageId } : {}),
+                    inboundAtMs,
+                    prazoFinalMs: prazoDoAnexoMs,
+                  },
+                  (enviar) => cinto(async () => (dentro = await enviar()))
+                );
+          if ("fallback" in r) entregue = false;
+          else id = r.messageId;
+        } catch (err) {
+          // O provedor aceitou e só o commit falhou: entregue. Qualquer outra falha segue o caminho comum.
+          if (err instanceof TransportAcceptedCommitError && dentro && !("fallback" in dentro)) id = dentro.messageId;
+          else throw err;
+        }
+      }
+      const falhaTexto = passo.via === "texto" ? undefined : passo.falhaTexto;
+      if (i === 0 && !entregue && !falhaTexto) {
+        // Nada saiu e não há texto de substituição: a linha ficaria muda. Deixa a retentativa reenviar o `reply_text`.
+        throw new Error("saida_sem_entrega");
+      }
+      if (id && !primeiroId) primeiroId = id;
+      if (!entregue && falhaTexto) await avisarSemImagem(falhaTexto, quoteMessageId);
+    } catch (err) {
+      if (i === 0) throw err;
+      if (parar(err)) break;
+      if (err instanceof TransportAcceptedCommitError) continue;
+      log.warn("inbound.saida_falhou", { messageId: row.message_id, rowId: row.id, passo: i, via: passo.via, motivo: err instanceof Error ? err.name : "erro" });
+      // A mídia falhou no meio (erro de rede, prazo, Meta recusou): o link do estúdio sai, nunca silêncio depois de arte cobrada.
+      if (passo.via !== "texto" && passo.falhaTexto) {
+        try {
+          await avisarSemImagem(passo.falhaTexto, undefined);
+        } catch (err2) {
+          if (parar(err2)) break;
+        }
+      }
+    }
+  }
+  return interativoId ?? primeiroId;
+}
+
 export async function runQueued(row: InboundRow, inicioDoTurnoMs: number = Date.now()): Promise<SettleStatus> {
   if (process.env.MAX_OUTBOUND_KILL === "true") {
     await query(`UPDATE inbound_queue SET status='pending',attempts=GREATEST(attempts-1,0),last_error='outbound_disabled: held without attempt' WHERE id=$1`,[row.id]);
@@ -477,6 +613,9 @@ export async function runQueued(row: InboundRow, inicioDoTurnoMs: number = Date.
     // Arquivos a anexar depois do texto (`enviar_documento`). SÓ existem no turno que rodou o grafo: a retentativa
     // que reenvia `reply_text` não os tem (ver o aviso no ponto da retentativa, mais abaixo).
     let anexos: AnexoDeSaida[] = [];
+    // Saídas ricas do turno (estúdio pelo WhatsApp). Também só existem no turno que rodou o grafo: a retentativa
+    // reenvia o `reply_text`, que é a forma texto delas.
+    let saidas: SaidaDoTurno[] = [];
 
     if (reply == null) {
       // "Lida + digitando…" ANTES do modelo (que leva segundos). Fire-and-forget:
@@ -495,6 +634,7 @@ export async function runQueued(row: InboundRow, inicioDoTurnoMs: number = Date.
       else if(control)dispatchFence={...dispatchFence,orgId:control.orgId,controlVersion:control.controlVersion};
       afterReply = turn.afterReply;
       anexos = turn.anexos ?? [];
+      saidas = turn.saidas ?? [];
       // Grava mesmo quando é null: "o grafo decidiu não responder" é resultado,
       // e sem persistir isso a retentativa rodaria o modelo de novo à toa.
       //
@@ -550,6 +690,10 @@ export async function runQueued(row: InboundRow, inicioDoTurnoMs: number = Date.
         await withDeliveryFence({table:'inbound_queue',id:row.id,phone:row.from_phone,fence:dispatchFence},async(client)=>{
           await client.query(`UPDATE inbound_queue SET last_send_started_at=now() WHERE id=$1`,[row.id]);
         });
+        if (saidas.length > 0) {
+          // O plano depende do provedor valendo (Meta: botões com imagem; Newton: texto + documento; sem nada: texto).
+          res = { messageId: await enviarPassos(row, dispatchFence, planejarSaidas(saidas, capacidadesDeSaida()), inicioDoTurnoMs) };
+        } else
         res=await withTransportFence({table:'inbound_queue',id:row.id,phone:row.from_phone,fence:dispatchFence},()=>
           sendText({to:row.from_phone,body:reply!,quoteMessageId:row.message_id,...comInterativo(reply!)}));
       } catch (err) {

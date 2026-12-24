@@ -9,6 +9,7 @@ import { normalizeBrPhone } from "./phone";
 import {
   fetchWithTimeout, imobproBase, IMOBPRO_TIMEOUT_MS, IMOBPRO_PROPOSAL_SEND_TIMEOUT_MS, IMOBPRO_CREDIT_REQUEST_TIMEOUT_MS,
   captacaoSendTimeoutMs,
+  IMOBPRO_ESTUDIO_IA_TIMEOUT_MS, IMOBPRO_ESTUDIO_APPLY_TIMEOUT_MS, IMOBPRO_ESTUDIO_RENDER_TIMEOUT_MS,
 } from "./http";
 import type { ScopeSubject } from "@/graph/scope-contract";
 
@@ -69,9 +70,25 @@ export const VERBOS_DE_ACAO = [
   "captacao.autorizacao.decidir",
   "marketing.options",
   "marketing.library",
+  "marketing.draft_create",
+  "marketing.draft_get",
+  "marketing.draft_list",
+  // Estúdio pelo WhatsApp (PR-C): propostas em imagem, escolha, ajuste e arte final. Todos exigem `marketing.generate`.
+  // `draft_proposals` só LÊ (sem chave); `apply` e `adjust` são escritas (chave = `messageId`); `render` cobra a
+  // cota do corretor (chave = `messageId`, nunca reenviada com outra depois de falha) e é coberto por `MAX_PAID_KILL`.
+  "marketing.draft_proposals",
+  "marketing.draft_apply",
+  "marketing.draft_adjust",
+  "marketing.draft_render",
+  "marketing.editorial_list",
   "marketing.prepare",
   "marketing.generate",
   "marketing.status",
+  // Dossiê do corretor para o proprietário (WhatsApp): `dossie.create` é ESCRITA (capability `marketing.generate`,
+  // `x-idempotency-key` = `messageId` da confirmação); `dossie.list` é leitura (`marketing.read`). Sem capability nova:
+  // as posições do catálogo são espelhadas com a plataforma. Atrás do rollout `marketing`.
+  "dossie.create",
+  "dossie.list",
   // Atividades v2 (M1, par do contractmaker PR11): as quatro escritas levam `x-idempotency-key`
   // (a `messageId` do "sim"); capability `activity.write`. A leitura `activity.get` é scope-query.
   "activity.create",
@@ -92,6 +109,9 @@ export function timeoutDoVerbo(verb: VerboDeAcao): number {
   // `proposal.send_owner` cria envelope/libera a assinatura na ClickSign: espera como o envio.
   if (verb === "proposal.send" || verb === "proposal.remind" || verb === "proposal.send_owner") return IMOBPRO_PROPOSAL_SEND_TIMEOUT_MS;
   if (verb === "captacao.send") return captacaoSendTimeoutMs();
+  if (verb === "marketing.draft_render") return IMOBPRO_ESTUDIO_RENDER_TIMEOUT_MS;
+  if (verb === "marketing.draft_proposals" || verb === "marketing.draft_adjust") return IMOBPRO_ESTUDIO_IA_TIMEOUT_MS;
+  if (verb === "marketing.draft_apply") return IMOBPRO_ESTUDIO_APPLY_TIMEOUT_MS;
   if (verb === "credit.request") return IMOBPRO_CREDIT_REQUEST_TIMEOUT_MS;
   return IMOBPRO_TIMEOUT_MS;
 }
@@ -179,8 +199,12 @@ export async function executarAcao(params: Parameters<typeof executarAcaoDireta>
   if (e && (e.context.orgId !== params.orgId || contentDigest(e.context.subject) !== contentDigest(params.subject))) throw new Error("execution_tenant_mismatch");
   runEvent("tool.started", params.verb);
   if (e?.context.mode === "simulation") { runEvent("tool.simulated", params.verb); return { status: 409, body: { error: "simulation_effect_denied", simulated: true } }; }
-  if (!isWriteVerb(params.verb)) return executarAcaoDireta(params);
-  if (process.env.MAX_WRITES_KILL === "true" || ((params.verb === "marketing.generate" || params.verb === "credit.request") && process.env.MAX_PAID_KILL === "true")) return { status: 503, body: { error: "writes_disabled" } };
+  if (!isWriteVerb(params.verb)) {
+    // `marketing.draft_proposals` (estúdio pelo WhatsApp) usa modelo de IA no servidor: o kill switch de gasto o cobre.
+    if (params.verb === "marketing.draft_proposals" && process.env.MAX_PAID_KILL === "true") return { status: 503, body: { error: "paid_disabled" } };
+    return executarAcaoDireta(params);
+  }
+  if (process.env.MAX_WRITES_KILL === "true" || ((params.verb === "marketing.generate" || params.verb === "marketing.draft_render" || params.verb === "credit.request") && process.env.MAX_PAID_KILL === "true")) return { status: 503, body: { error: "writes_disabled" } };
   if (e) {
     await assertBotWrite(e.context, params.rawPhone);
     if (!params.idempotencyKey) return { status: 400, body: { error: "idempotency_required" } };

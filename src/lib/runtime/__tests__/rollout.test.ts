@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { catalog } from '../catalog';
+import { catalog, executableTool } from '../catalog';
 import { ferramentasDoTurno } from '@/graph/tools';
 import { marketingStep } from '@/graph/marketing';
 import { executarAcao } from '../../acao';
@@ -12,6 +12,7 @@ vi.mock('../../http', () => ({
   imobproBase: () => 'https://fixture.test', IMOBPRO_TIMEOUT_MS: 8000,
   IMOBPRO_PROPOSAL_SEND_TIMEOUT_MS: 30000, IMOBPRO_CREDIT_REQUEST_TIMEOUT_MS: 30000,
   IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS: 30000,
+  IMOBPRO_ESTUDIO_IA_TIMEOUT_MS: 20000, IMOBPRO_ESTUDIO_APPLY_TIMEOUT_MS: 15000, IMOBPRO_ESTUDIO_RENDER_TIMEOUT_MS: 30000,
   captacaoSendTimeoutMs: () => 30000,
   META_TIMEOUT_MS: 10000, NEWTON_BRIDGE_TIMEOUT_MS: 15000,
 }));
@@ -31,6 +32,25 @@ describe('organization rollout at executable boundaries', () => {
       expect(catalog(orgId).tools.find(t => t.id === 'property.list')?.enabled).toBe(false);
     }
     expect(catalog('pilot-org').tools.find(t => t.id === 'marketing.generate')?.enabled).toBe(true);
+  });
+
+  it('lists the portfolio for the studio when only marketing is released, without opening the other extended queries', () => {
+    vi.stubEnv('MAX_ROLLOUT_ORGS', JSON.stringify({ 'studio-org': ['marketing'], 'queries-org': ['queries'] }));
+    const on = (orgId: string, id: string) => catalog(orgId).tools.find(t => t.id === id)?.enabled;
+    expect(on('studio-org', 'property.list')).toBe(true);
+    expect(on('studio-org', 'property.detail')).toBe(false);
+    expect(on('studio-org', 'contract.status')).toBe(false);
+    expect(on('queries-org', 'property.list')).toBe(true);
+    expect(on('queries-org', 'marketing.generate')).toBe(false);
+    // A listagem do estúdio é executável, mas o modelo não ganha a ferramenta de consulta livre.
+    expect(executableTool('property.list', undefined, 'studio-org')?.id).toBe('property.list');
+    expect(ferramentasDoTurno({ identity: identity('studio-org'), policy: ['property.list'], texto: 'liste os imóveis' }).entradas).toHaveLength(0);
+    // Intencional: quem governa a listagem do estúdio é a chave de marketing, não a de consultas ampliadas.
+    vi.stubEnv('MAX_EXTENDED_QUERIES', 'false');
+    expect(on('studio-org', 'property.list')).toBe(true);
+    expect(on('queries-org', 'property.list')).toBe(false);
+    vi.stubEnv('MAX_MARKETING', 'false');
+    expect(on('studio-org', 'property.list')).toBe(false);
   });
 
   it.each(['', '{}', 'not json', '[]', '{"*\":["runtime","queries","marketing"]}', '{"pilot-org":["unknown"]}'])('fails closed for missing, invalid or unselected rollout: %s', value => {

@@ -6,6 +6,9 @@ import { query } from "@/lib/db";
 import { withDeliveryFence, captureDispatchFence, DispatchFenceSchema, type DispatchFence } from "@/lib/runtime/delivery-fence";
 import { privacyEpoch, protectCheckpoint } from "@/lib/runtime/privacy";
 import { marketingStep, type MarketingPending } from "./marketing";
+import { desvioDoEstudio, soltaPendenciaDoEstudio } from "./studio-drafts";
+import { acompanhamentoGuardado, desvioDoDossie } from "./dossie";
+import { textoDasSaidas, type SaidaDoTurno } from "@/lib/transport/saidas";
 import { withExecution, withExistingExecution, currentExecution, withPersonPrivacy } from "@/lib/runtime/context";
 import { WORKFLOW_VERSION, contentDigest, type ExecutionContext } from "@/lib/runtime/contracts";
 import { startTask, finishTask, executeIntent } from "@/lib/runtime/store";
@@ -264,6 +267,12 @@ interface TurnoCru {
    */
   anexos?: AnexoDeSaida[];
   textosDeEnvio?: string[];
+  /**
+   * Saídas ordenadas do turno (estúdio pelo WhatsApp, PR-C): texto, botões com imagem, imagens. Os links das imagens
+   * são credencial de 10 minutos do CM: ficam só aqui (como `anexos`), nunca no state nem no checkpoint. O state
+   * guarda `reply`, que é a forma texto delas (`textoDasSaidas`, sem link assinado).
+   */
+  saidas?: SaidaDoTurno[];
 }
 const TURNO_CRU = new Map<string, TurnoCru>();
 function textoDoTurno(state: { inbound: InboundMessage }): string {
@@ -272,6 +281,11 @@ function textoDoTurno(state: { inbound: InboundMessage }): string {
 /** A resposta real de um turno de crédito (o state guarda a redigida). Para testes com `buildGraph`. */
 export function respostaDoTurno(messageId: string): string | undefined {
   return TURNO_CRU.get(messageId)?.reply;
+}
+/** As saídas ricas deste turno (se o passo determinístico as montou), lidas antes do `.finally` que apaga o cru. */
+function saidasDoTurno(messageId: string): SaidaDoTurno[] | undefined {
+  const s = TURNO_CRU.get(messageId)?.saidas;
+  return s?.length ? s : undefined;
 }
 export function encerrarTurno(messageId: string): void {
   TURNO_CRU.delete(messageId);
@@ -1134,7 +1148,19 @@ function googleContext(state: MaxStateType) {
 }
 
 async function conduzir(state: MaxStateType): Promise<MaxUpdate> {
- const result = await conduzirInterno(state);
+ // A pendência do estúdio não prende a conversa. Vencida (e o texto não é um comando dela): solta. Com um texto que não
+ // é comando nem edição da peça ("outro"): o turno segue o caminho normal SEM a pendência e, se o turno não abriu uma
+ // etapa própria (confirmação, fluxo, Google), ela continua viva até vencer, para o corretor voltar e dizer "gerar".
+ // Se o turno abriu etapa própria, ela é solta: um "sim" de outro fluxo nunca pode gerar (e cobrar) a arte depois.
+ const desvio = desvioDoEstudio(state.marketingPending, textoDoTurno(state).trim(), Date.now());
+ // A pendência do dossiê (nome, bairro, confirmação) tem a mesma regra, mais simples: texto de outro assunto ou etapa vencida
+ // seguem o caminho normal SEM a pendência e ela é solta, para um "sim" ou "2" seguinte nunca gerar o dossiê por engano.
+ const desvioDossie = desvio ? null : desvioDoDossie(state.marketingPending, textoDoTurno(state).trim(), Date.now());
+ // A pendência do dossiê guarda o acompanhamento de uma peça (`tracking`) que estava aberto; ao soltá-la ele volta, com o `jobId`.
+ const acompanhamento = desvioDossie ? acompanhamentoGuardado(state.marketingPending) : null;
+ const result = await conduzirInterno(desvio || desvioDossie ? { ...state, marketingPending: desvio ? null : acompanhamento } : state);
+ if (desvio && result.marketingPending === undefined && soltaPendenciaDoEstudio(desvio, result)) result.marketingPending = null;
+ if (desvioDossie && result.marketingPending === undefined) result.marketingPending = acompanhamento;
  // A deterministic flow may emit its own numbered choices. Those replace the Google list.
  // `referencias` is only dropped when it came from that list; a flow may set its own.
  if (!(result.reply || result.fluxo)) return result;
@@ -1185,7 +1211,11 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
   // número segue como mensagem normal.
   let payloadDeAviso: string | null = ehPayloadDeAviso(state.inbound.buttonPayload) ? (state.inbound.buttonPayload as string) : null;
   if (!payloadDeAviso && !state.inbound.buttonPayload && !state.inbound.groupId && state.inbound.kind === "text" &&
-      !atual && !state.pendingAction && /^[1-3]$/.test(userText) && !interativoDisponivel()) {
+      !atual && !state.pendingAction && /^[1-3]$/.test(userText) && !interativoDisponivel() &&
+      // "1/2/3" com uma escolha de proposta do estúdio em aberto é resposta dela, não toque de aviso.
+      state.marketingPending?.phase !== "studio_proposals" &&
+      // O mesmo vale para a confirmação do dossiê, mas só enquanto viva: vencida, o "1"/"2" segue para o aviso.
+      !(state.marketingPending?.phase === "dossie_confirmacao" && state.marketingPending.expiresAt > agora)) {
     payloadDeAviso = await payloadDoNumero(state.inbound.fromPhone, userText, new Date(agora));
   }
   if (payloadDeAviso) {
@@ -1272,7 +1302,11 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
       }
       return depsDoFluxo(state,usage).acao(verb,args,key);
     });
-    if (marketing) return { reply: marketing.reply, marketingPending: marketing.pending, pendingAction: null, fluxo: rebaixarFluxo(state.fluxo), messages: [{role:"user",content:userText},{role:"assistant",content:marketing.reply}], toolLog: [{name:"marketing",args:{},outcome:marketing.event}] };
+    if (marketing?.saidas?.length) {
+      const cru = TURNO_CRU.get(state.inbound.messageId);
+      if (cru) cru.saidas = marketing.saidas;
+    }
+    if (marketing) return { reply: marketing.saidas?.length ? textoDasSaidas(marketing.saidas) : marketing.reply, marketingPending: marketing.pending, pendingAction: null, fluxo: rebaixarFluxo(state.fluxo), messages: [{role:"user",content:userText},{role:"assistant",content:marketing.reply}], toolLog: [{name:"marketing",args:{},outcome:marketing.event}] };
   }
 
   // Crédito (M2): antes da consulta e da criação ("ficha de crédito" não é
@@ -3357,7 +3391,8 @@ export async function invokeIsolatedGraph(inbound: InboundMessage, identity: Can
   TURNO_CRU.set(inbound.messageId, { texto: inbound.text ?? "" });
   try {
     const result = await app.invoke({ ...RESET_DO_TURN, identity, facts: {}, inbound: { ...inbound, text: null } }, { configurable: { thread_id: threadId } });
-    return { ...result, reply: TURNO_CRU.get(inbound.messageId)?.reply ?? result.reply };
+    const saidas = saidasDoTurno(inbound.messageId);
+    return { ...result, reply: TURNO_CRU.get(inbound.messageId)?.reply ?? result.reply, ...(saidas ? { saidas } : {}) };
   } finally { TURNO_CRU.delete(inbound.messageId); }
 }
 
@@ -3371,6 +3406,13 @@ export async function invokeIsolatedGraph(inbound: InboundMessage, identity: Can
  */
 export interface TurnResult {
   dispatchFence?: DispatchFence;
+  /**
+   * Saídas ordenadas do turno quando o passo determinístico montou mais que texto (estúdio pelo WhatsApp, PR-C):
+   * botões com imagem e imagens avulsas. `reply` segue sendo a forma texto delas (histórico, `reply_text`,
+   * retentativa). Ausente = só `reply`. Os links das imagens são credencial de 10 min: vão do cru do turno ao envio
+   * (`inbound.ts`), nunca ao banco, ao checkpoint nem ao log.
+   */
+  saidas?: SaidaDoTurno[];
   control?: { orgId: string; controlVersion: number };
   reply: string | null;
   /**
@@ -3715,6 +3757,7 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
   TURNO_CRU.set(inbound.messageId, { texto: turnText });
   let replyCru: string | undefined;
   let anexosCru: AnexoDeSaida[] | undefined;
+  let saidasCru: SaidaDoTurno[] | undefined;
   const threadId = currentExecution()?.context.conversationId ?? liveNamespaceFor(orgId, phone, subjectDe(identity.candidate));
   const result = await comRastro(() => app.invoke(
     {
@@ -3743,6 +3786,7 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
   ).then((r) => {
     replyCru = TURNO_CRU.get(inbound.messageId)?.reply;
     anexosCru = anexosDoTurno(inbound.messageId);
+    saidasCru = saidasDoTurno(inbound.messageId);
     return r;
   }).finally(() => TURNO_CRU.delete(inbound.messageId)), orgId);
 
@@ -3773,6 +3817,7 @@ async function runTurnCore(inbound: InboundMessage, preparedIdentity?: Identity,
 
   return {
     reply,
+    ...(saidasCru ? { saidas: saidasCru } : {}),
     ...((anexosCru ?? result.anexos)?.length ? { anexos: anexosCru ?? result.anexos } : {}),
     sensivel: deCredito,
     // Resposta com o link assinado de download (envio de documento por link no texto): a cópia que vai ao
@@ -3888,7 +3933,8 @@ async function descartarPendencias(orgId: string, phone: string, identity: Candi
       googleRefs: null,
       pendingAction: null,
       restoDaResposta: null,
-      ...(marketingAcionavel ? { marketingPending: null } : {}),
+      // O acompanhamento de peça guardado dentro da pendência do dossiê volta (o `jobId` não se perde).
+      ...(marketingAcionavel ? { marketingPending: acompanhamentoGuardado(v?.marketingPending) } : {}),
       // O fluxo fica, mas fora de qualquer etapa em que o próximo "sim" escreve.
       ...(fluxoMudou ? { fluxo: fluxoRebaixado } : {}),
     });
