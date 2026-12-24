@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { marketingStep, type MarketingPending } from "../marketing";
-import { desvioDoDossie, extrairCampos, pedidoDeDossie } from "../dossie";
+import { acompanhamentoGuardado, desvioDoDossie, extrairCampos, pedidoDeDossie } from "../dossie";
 import { planejarSaidas } from "@/lib/transport/saidas";
 import { catalog } from "@/lib/runtime/catalog";
 import { VERBOS_DE_ACAO } from "@/lib/acao";
@@ -14,8 +14,8 @@ const base = {
   policy: ["marketing.read", "marketing.generate"],
   pending: null as MarketingPending | null,
 };
-const URL_DOSSIE = "https://app.imobpro.ia.br/c/tok123";
-const URL_PDF = "https://app.imobpro.ia.br/c/tok123/documento";
+const URL_DOSSIE = "https://staging.imobpro.ia.br/c/tok123";
+const URL_PDF = "https://staging.imobpro.ia.br/c/tok123/documento";
 
 beforeEach(() => {
   vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ fixture: ["marketing"] }));
@@ -267,7 +267,7 @@ describe("erros em português claro, sem código", () => {
   async function gerarCom(resposta: unknown) {
     const c = cm({ "dossie.create": resposta });
     const r1 = await passo(c, "dossiê pro Roberto e Helena no Jardim");
-    return passo(c, "1", r1!.pending);
+    return passo(c, "1", r1!.pending, { messageId: "msg-confirma-409" });
   }
 
   it("403 da plataforma: sem permissão", async () => {
@@ -284,7 +284,16 @@ describe("erros em português claro, sem código", () => {
     });
     expect(r?.reply).toBe("Você chegou ao limite de dossiês, arquive os que não usa mais.");
     expect(r?.reply).not.toContain("\u2014");
-    expect(r?.pending).toBeNull();
+    expect(r?.reply).not.toContain("https://");
+    // Limite: tentar de novo não muda nada; encerra sem oferecer "1".
+    expect(r?.pending ?? null).toBeNull();
+  });
+
+  it("409 que não é limite (execução em andamento): não vira segunda criação, a pendência volta com a chave", async () => {
+    const r = await gerarCom({ status: 409, body: { error: "em_andamento", message: "O dossiê ainda está sendo gerado." } });
+    expect(r?.reply).toBe("O dossiê ainda está sendo gerado.\nResponda 1 para tentar de novo ou 2 para cancelar.");
+    expect(r?.pending?.phase).toBe("dossie_confirmacao");
+    expect(r?.pending?.dossie?.chave).toBe("msg-confirma-409");
   });
 
   it("validação (400) sem mensagem e perfil sem dados: texto padrão", async () => {
@@ -315,7 +324,7 @@ describe("meus dossiês", () => {
     body: {
       dossies: [
         { id: "1", destinatarios: "Roberto e Helena", bairro: "Jardim", cidade: "Santo André", url: URL_DOSSIE, pdfUrl: URL_PDF, criadoEm: "2026-12-20T10:00:00.000Z", abertoEm: "2026-12-23T15:00:00.000Z" },
-        { id: "2", destinatarios: "Carlos", bairro: "Centro", cidade: null, url: "https://app.imobpro.ia.br/c/outro", pdfUrl: URL_PDF, criadoEm: "2026-12-21T10:00:00.000Z", abertoEm: null },
+        { id: "2", destinatarios: "Carlos", bairro: "Centro", cidade: null, url: "https://staging.imobpro.ia.br/c/outro", pdfUrl: URL_PDF, criadoEm: "2026-12-21T10:00:00.000Z", abertoEm: null },
       ],
     },
   };
@@ -325,7 +334,7 @@ describe("meus dossiês", () => {
     const r = await passo(c, "meus dossiês");
     expect(c.calls).toEqual([{ verb: "dossie.list", args: {}, key: undefined }]);
     expect(r?.reply).toBe(
-      `Seus últimos dossiês:\n\nRoberto e Helena · Jardim · aberto em 23/12\n${URL_DOSSIE}\n\nCarlos · Centro · ainda não aberto\nhttps://app.imobpro.ia.br/c/outro`,
+      `Seus últimos dossiês:\n\nRoberto e Helena · Jardim · aberto em 23/12\n${URL_DOSSIE}\n\nCarlos · Centro · ainda não aberto\nhttps://staging.imobpro.ia.br/c/outro`,
     );
     expect(r?.pending).toBeNull();
   });
@@ -424,5 +433,166 @@ describe("catálogo: atrás do rollout marketing, sem capability nova", () => {
     const tools = catalog("outra-org").tools;
     expect(tools.find((t) => t.id === "dossie.create")?.enabled).toBe(false);
     expect(tools.find((t) => t.id === "dossie.list")?.enabled).toBe(false);
+  });
+});
+
+describe("revisão: gatilho estreito (não rouba crédito, captação, documentos)", () => {
+  it.each([
+    "quero meu dossiê",
+    "gera meu dossiê",
+    "faz um dossiê pro Roberto e Helena no Jardim",
+    "dossiê do corretor",
+    "dossiê para o proprietário",
+    "dossiê pra proprietária Ana",
+    "me apresenta pro proprietário",
+    "apresentação minha para o proprietário",
+  ])("%s abre", (texto) => {
+    expect(pedidoDeDossie(texto)).toBe("criar");
+  });
+  it("meus dossiês lista", () => expect(pedidoDeDossie("meus dossiês")).toBe("listar"));
+
+  it.each([
+    "me manda o dossiê do imóvel da rua Bahia",
+    "dossiê de crédito do comprador",
+    "anexa o dossiê na captação",
+    "o dossiê do cliente João tá pronto?",
+    "dossiê de documentos",
+    "dossiê da venda",
+    "dossiê do contrato",
+    "o dossiê do João tá pronto?",
+    "envia o dossiê pro banco",
+    "meus dossiês de crédito",
+  ])("%s NÃO abre", (texto) => {
+    expect(pedidoDeDossie(texto)).toBeNull();
+  });
+
+  it("o passo devolve null (caminho normal) para dossiê de outro assunto", async () => {
+    const c = cm();
+    expect(await passo(c, "dossiê de crédito do comprador")).toBeNull();
+    expect(await passo(c, "anexa o dossiê na captação")).toBeNull();
+    expect(c.calls).toEqual([]);
+  });
+});
+
+describe("revisão: acompanhamento de peça (tracking) não se perde", () => {
+  const tracking: MarketingPending = { phase: "tracking", jobId: "job-1", summary: "", briefId: "", confirmationDigest: "", expiresAt: base.now + 3_600_000 };
+
+  it("criar dossiê guarda o tracking e devolve o MESMO objeto ao gerar, cancelar ou vencer", async () => {
+    const c = cm();
+    const r1 = await passo(c, "dossiê pro Roberto e Helena no Jardim", tracking);
+    expect(r1?.event).toBe("dossie_confirm");
+    expect(r1?.pending?.dossie?.retomar).toBe(tracking);
+    expect((await passo(c, "1", r1!.pending))?.pending).toBe(tracking);
+    expect((await passo(c, "2", r1!.pending))?.pending).toBe(tracking);
+    expect((await passo(c, "1", r1!.pending, { now: base.now + 11 * 60000 }))?.pending).toBe(tracking);
+    expect(acompanhamentoGuardado(r1!.pending)).toBe(tracking);
+  });
+
+  it("o tracking sobrevive às perguntas e a um pedido refeito no meio", async () => {
+    const c = cm();
+    const r1 = await passo(c, "dossiê", tracking);
+    const r2 = await passo(c, "Roberto", r1!.pending);
+    expect(r2?.pending?.dossie?.retomar).toBe(tracking);
+    const r3 = await passo(c, "dossiê pro Carlos no Centro", r2!.pending);
+    expect(r3?.pending?.dossie?.retomar).toBe(tracking);
+  });
+
+  it("acompanhamentoGuardado: só devolve de pendência do dossiê", () => {
+    expect(acompanhamentoGuardado(tracking)).toBeNull();
+    expect(acompanhamentoGuardado(null)).toBeNull();
+  });
+});
+
+describe("revisão: URLs e texto da plataforma", () => {
+  async function gerarCom(resposta: unknown) {
+    const c = cm({ "dossie.create": resposta });
+    const r1 = await passo(c, "dossiê pro Roberto e Helena no Jardim");
+    return passo(c, "1", r1!.pending);
+  }
+  it.each([
+    ["http (sem TLS)", "http://staging.imobpro.ia.br/c/tok"],
+    ["host de fora", "https://evil.example.com/c/tok"],
+    ["credencial na URL", "https://user:pw@staging.imobpro.ia.br/c/tok"],
+    ["host parecido", "https://staging.imobpro.ia.br.evil.com/c/tok"],
+  ])("url com %s não afirma que gerou", async (_n, url) => {
+    const r = await gerarCom({ status: 200, body: { id: "dos-1", url, pdfUrl: URL_PDF } });
+    expect(r?.event).toBe("dossie_create_failed");
+    expect(r?.reply).not.toContain("está no ar");
+  });
+  it("pdfUrl fora da origem some, o link do dossiê fica", async () => {
+    const r = await gerarCom({ status: 200, body: { id: "dos-1", url: URL_DOSSIE, pdfUrl: "http://evil.example.com/x.pdf" } });
+    expect(r?.event).toBe("dossie_created");
+    expect(r?.reply).toContain(URL_DOSSIE);
+    expect(r?.reply).not.toContain("evil");
+    expect(r?.reply).not.toContain("PDF para enviar");
+  });
+  it("listagem: só https da plataforma, e links dentro de destinatarios/bairro saem", async () => {
+    const dossies = {
+      status: 200,
+      body: {
+        dossies: [
+          { id: "1", destinatarios: "Ana www.golpe.com/x", bairro: "Centro https://golpe.com/y", url: URL_DOSSIE, abertoEm: null },
+          { id: "2", destinatarios: "Bia", bairro: "golpe.com.br/oferta", url: "http://staging.imobpro.ia.br/c/a", abertoEm: null },
+          { id: "3", destinatarios: "Caio", bairro: "Sul", url: "https://outro.example.com/c/a", abertoEm: null },
+          { id: "4", destinatarios: "www.so-link.com", bairro: "Sul", url: URL_DOSSIE, abertoEm: null },
+        ],
+      },
+    };
+    const r = await passo(cm({ "dossie.list": dossies }), "meus dossiês");
+    expect(r?.reply).toBe(`Seus últimos dossiês:\n\nAna · Centro · ainda não aberto\n${URL_DOSSIE}`);
+  });
+  it("mensagem da plataforma: www e domínio nu também saem", async () => {
+    const r = await gerarCom({ status: 400, body: { message: "Revise o nome, veja www.golpe.com ou golpe.com.br/x agora." } });
+    expect(r?.reply).not.toMatch(/golpe/);
+  });
+});
+
+describe("revisão: idempotência entre pedidos", () => {
+  const ok = { status: 200, body: { id: "dos-1", url: URL_DOSSIE, pdfUrl: URL_PDF } };
+  const PEDIDO = "dossiê pro Roberto e Helena no Jardim";
+
+  it("falha 5xx e pedido novo com os MESMOS dados reusa a chave guardada", async () => {
+    let n = 0;
+    const c = cm({ "dossie.create": () => (n++ === 0 ? { status: 503, body: {} } : ok) });
+    const r1 = await passo(c, PEDIDO);
+    const falha = await passo(c, "1", r1!.pending, { messageId: "msg-A" });
+    expect(falha?.event).toBe("dossie_create_unconfirmed");
+    const r2 = await passo(c, PEDIDO, falha!.pending, { messageId: "msg-B" });
+    expect(r2?.pending?.dossie?.chave).toBe("msg-A");
+    await passo(c, "1", r2!.pending, { messageId: "msg-C" });
+    expect(c.calls.map((x) => x.key)).toEqual(["msg-A", "msg-A"]);
+  });
+
+  it("dados diferentes ou pendência vencida: chave nova", async () => {
+    const c = cm({ "dossie.create": () => null });
+    const r1 = await passo(c, PEDIDO);
+    const falha = await passo(c, "1", r1!.pending, { messageId: "msg-A" });
+    const outro = await passo(c, "dossiê pro Carlos no Centro", falha!.pending);
+    expect(outro?.pending?.dossie?.chave).toBeUndefined();
+    const vencida = await passo(c, PEDIDO, falha!.pending, { now: base.now + 11 * 60000 });
+    expect(vencida?.pending?.dossie?.chave).toBeUndefined();
+  });
+
+  it("mudar o nome no meio descarta a chave (dados diferentes nunca herdam a chave)", async () => {
+    const c = cm({ "dossie.create": () => null });
+    const r1 = await passo(c, PEDIDO);
+    const falha = await passo(c, "1", r1!.pending, { messageId: "msg-A" });
+    const r2 = await passo(c, "dossiê pro Roberto e Helena no Centro", falha!.pending);
+    expect(r2?.pending?.dossie?.chave).toBeUndefined();
+  });
+
+  it("409 não gera segunda criação: reusa a chave; 4xx de validação limpa", async () => {
+    const c = cm({ "dossie.create": { status: 409, body: { error: "em_andamento", message: "Já existe um dossiê em andamento." } } });
+    const r1 = await passo(c, PEDIDO);
+    const conf = await passo(c, "1", r1!.pending, { messageId: "msg-A" });
+    expect(conf?.event).toBe("dossie_create_conflict");
+    const r2 = await passo(c, PEDIDO, conf!.pending, { messageId: "msg-B" });
+    await passo(c, "1", r2!.pending, { messageId: "msg-C" });
+    expect(c.calls.map((x) => x.key)).toEqual(["msg-A", "msg-A"]);
+
+    const v = cm({ "dossie.create": { status: 400, body: { error: "invalid_args" } } });
+    const q1 = await passo(v, PEDIDO);
+    const falha = await passo(v, "1", q1!.pending, { messageId: "msg-A" });
+    expect(falha?.pending).toBeNull();
   });
 });

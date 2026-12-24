@@ -1,5 +1,6 @@
 import type { MarketingPending } from "./marketing";
 import { textoDasSaidas, type SaidaDoTurno } from "@/lib/transport/saidas";
+import { linkSeguro } from "./notificacao-projecao";
 
 /**
  * Dossiê do corretor para o proprietário, pelo WhatsApp (Max e Newton). Determinístico, sem modelo: o `action` é o CM.
@@ -33,6 +34,7 @@ type Result = {
   saidas?: SaidaDoTurno[];
 };
 type Campos = { destinatarios?: string; bairro?: string; cidade?: string };
+type DadosDoDossie = NonNullable<MarketingPending["dossie"]>;
 type FasePendente = "dossie_destinatarios" | "dossie_bairro" | "dossie_confirmacao";
 
 /** O corretor pensa, vai ver o imóvel, volta: 10 minutos por etapa. */
@@ -71,16 +73,43 @@ const NEGACAO = /^(?:nao|nunca|jamais|talvez|explica|explique|ensina|ensine)\b|\
 const PERGUNTA_SOBRE = /^(?:o que|como|qual|quais|por que|pra que|para que|quanto|quando)\b(?!.*\bmeus?\b)/;
 const LISTAR =
   /\b(?:meus|minhas|quais|ultimos|lista\w*|mostr\w*|ver)\b[^.?!]*\bdossies\b|\bdossies\b[^.?!]*\b(?:abertos?|abriram|gerei|criei|tenho)\b|\b(?:quais|ultimo|ultimos)\b[^.?!]*\bdossie\b|\bdossie\b[^.?!]*\b(?:foi aberto|ja abriram|abriu)\b|^(?:meus?\s+)?dossies$/;
+/** Assunto de OUTRO fluxo (imóvel, crédito, documentos, venda, comprador, cliente, captação, contrato...): "dossiê do comprador" não é o do corretor. */
+const DOSSIE_DE_OUTRO_ASSUNTO =
+  /\bdossies?\s+(?:\w+\s+){0,2}?(?:imovel|imoveis|credito|financiamento|documentos?|documentacao|venda|vendas|compra|comprador\w*|cliente\w*|captacao|contratos?|locacao|negocios?|propostas?|banco|caixa|laudo|escritura|processo|ficha|inquilin\w*|locatari\w*|fiador\w*|garantia|seguradora|seguro|aprovacao|cartorio|juridico|advogad\w*)\b/;
+/** Anexar/enviar/juntar um dossiê é mexer em documento; excluir, ver ou perguntar se chegou é consulta. Nada disso cria o dossiê do corretor. */
+const MEXER_EM_DOCUMENTO = /\b(?:anex\w*|envi\w*|mand\w*|junt\w*|sub[ae]\w*|carreg\w*|upload|exclu\w*|apag\w*|delet\w*|remov\w*)\b[^.?!]*\bdossies?\b/;
+const CONSULTA_DE_STATUS = /\b(?:ver|olhar|abrir|consultar|saber|status|andamento|chegou|chegaram|pronto|prontos|recebeu|recebi|cade|situacao)\b/;
+/** "me manda meu dossiê": o possessivo deixa claro que é o do corretor, mesmo com verbo de envio. */
+const MEU_DOSSIE = /\bmeu dossie\b/;
+/** Verbo de criar COLADO em "dossiê" ("quero meu dossiê", "faz um dossiê pro Roberto"); verbo longe ("faz o aviso, o dossiê eu vejo depois") não conta. */
+const VERBO_DE_CRIAR =
+  /\b(?:quero|queria|gostaria de|preciso|criar?|cria|crie|gerar?|gera|gere|fazer|faz|faca|montar?|monta|monte|prepar\w+|elabor\w+)\s+(?:(?:de|do|d[eo] um)\s+)?(?:(?:um|o|meu|novo|outro|um novo|o meu)\s+)?dossies?\b/;
+/** Quem recebe: proprietário(a)(s), dono(a), "seu/dona/dr. Nome" ou nome próprio (maiúscula no texto original, conferida à parte). */
 const CRIAR =
-  /\bdossies?\b|\bme apresent\w*\s+(?:pro|para|pra|ao|aos)\s+(?:o\s+|os\s+)?proprietari|\bapresentacao\s+(?:minha|pessoal|do corretor)\b[^.?!]*\bproprietari/;
+  /^(?:(?:um|o|meu|seu)\s+)?dossies?$|\bmeu dossie\b|\bdossie\s+d[eo]\s+corretor\b|\bdossies?\s+(?:para|pra|pro|p\/)\s+(?:o\s+|a\s+|os\s+|as\s+|um\s+|uma\s+)?(?:proprietari|don[oa]s?\b|seu\s|dona\s|sr\b|sra\b|dr\b|dra\b|casal\b)|\bme apresent\w*\s+(?:pro|para|pra|ao|aos|a)\s+(?:o\s+|os\s+|a\s+|as\s+)?(?:proprietari|don[oa]s?\b|seu\s|dona\s)|\bapresentacao\s+(?:minha|pessoal|do corretor)\b[^.?!,]*\bproprietari/;
+/** "dossiê pra Ana", "dossiê da Helena no Jardim": nome próprio logo depois (maiúscula no texto como o corretor escreveu). */
+const DOSSIE_PARA_NOME = /\bdossi[eê]s?\s+(?:para|pra|pro|p\/|da|do|de)\s+(?:(?:o|a|os|as)\s+)?[A-ZÀ-Ý][a-zà-ÿ]+/;
 
-/** `"criar"`: pedido de dossiê; `"listar"`: "meus dossiês"; `null`: não é do dossiê. */
+/**
+ * `"criar"`: pedido de dossiê; `"listar"`: "meus dossiês"; `null`: não é do dossiê. Exige intenção explícita (verbo de
+ * criar colado em "dossiê", "meu dossiê", "dossiê do corretor", "dossiê para o proprietário/<Nome>", a palavra sozinha)
+ * e deixa de fora o dossiê de outro assunto (imóvel, crédito, documentos, inquilino...), o envio/exclusão de documento
+ * e a consulta de status. Na dúvida NÃO abre: o turno segue o caminho normal.
+ */
 export function pedidoDeDossie(texto: string): "criar" | "listar" | null {
   const n = norm(texto);
-  if (!n || ARTE_OU_ESTUDO.test(n) || NEGACAO.test(n)) return null;
+  if (!n || ARTE_OU_ESTUDO.test(n) || NEGACAO.test(n) || DOSSIE_DE_OUTRO_ASSUNTO.test(n)) return null;
+  const meu = MEU_DOSSIE.test(n);
+  if (!meu && MEXER_EM_DOCUMENTO.test(n)) return null;
+  if (/\bdocumentos?\b/.test(n)) return null;
   if (LISTAR.test(n)) return "listar";
-  if (PERGUNTA_SOBRE.test(n) && /\?\s*$/.test(texto.trim())) return null;
-  return CRIAR.test(n) ? "criar" : null;
+  const pergunta = /\?\s*$/.test(texto.trim());
+  if (PERGUNTA_SOBRE.test(n) && pergunta) return null;
+  if (CONSULTA_DE_STATUS.test(n)) return null;
+  const verbo = VERBO_DE_CRIAR.test(n);
+  // Pergunta sobre o andamento de um dossiê ("o dossiê do João tá pronto?") não é pedido de criar.
+  if (!verbo && pergunta) return null;
+  return verbo || CRIAR.test(n) || DOSSIE_PARA_NOME.test(texto) ? "criar" : null;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -200,13 +229,13 @@ export function desvioDoDossie(pending: MarketingPending | null, text: string, n
 // Saídas
 // ---------------------------------------------------------------------------------------------------------------------
 
-function pendente(fase: FasePendente, dossie: NonNullable<MarketingPending["dossie"]>, now: number): MarketingPending {
+function pendente(fase: FasePendente, dossie: DadosDoDossie, now: number): MarketingPending {
   return { phase: fase, dossie, summary: "", briefId: "", confirmationDigest: "", expiresAt: now + VALIDADE_DO_DOSSIE_MS };
 }
 function paraQuem(d: Campos): string {
   return `${d.destinatarios}, no ${d.bairro}${d.cidade ? `, ${d.cidade}` : ""}`;
 }
-function confirmacao(d: NonNullable<MarketingPending["dossie"]>, now: number, evento: string, aviso?: string): Result {
+function confirmacao(d: DadosDoDossie, now: number, evento: string, aviso?: string): Result {
   const corpo = `${aviso ? aviso + "\n" : ""}Vou gerar seu dossiê para ${paraQuem(d)}. Posso gerar?`;
   const saidas: SaidaDoTurno[] = [
     {
@@ -222,20 +251,18 @@ function confirmacao(d: NonNullable<MarketingPending["dossie"]>, now: number, ev
   return { reply: textoDasSaidas(saidas), saidas, event: evento, pending: pendente("dossie_confirmacao", d, now) };
 }
 
-/** A URL do dossiê vem do CM autenticado, mas só segue http(s) sem credencial. */
+/** A URL do dossiê vem do CM autenticado, mas só segue https, sem credencial e na origem da plataforma (`imobproBase()`). */
 function urlSegura(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  try {
-    const u = new URL(raw);
-    return (u.protocol === "https:" || u.protocol === "http:") && !u.username && !u.password ? u.href : null;
-  } catch {
-    return null;
-  }
+  return linkSeguro(raw);
 }
+/** Link que o corretor ou a plataforma digitaram num texto livre (com esquema, "www." ou domínio nu): sai do texto. */
+const LINK_EM_TEXTO =
+  /\b(?:https?:\/\/|www\.)\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|app|me|ly|link|gov|edu|br|co|info|xyz|dev|site|online)\b\S*/gi;
+const semLink = (s: string) => s.replace(LINK_EM_TEXTO, "").replace(/\s+/g, " ").trim();
 /** Mensagem da plataforma (até 300 caracteres, sem link nem travessão); vazia se não houver. */
 function mensagemDaPlataforma(body: Record<string, unknown>): string {
   const bruta = typeof body.message === "string" ? body.message : "";
-  const limpo = semTravessao(bruta.replace(/https?:\/\/\S+/gi, "")).replace(/\s+/g, " ").trim();
+  const limpo = semTravessao(semLink(bruta)).replace(/\s+/g, " ").trim();
   return Array.from(limpo).slice(0, 300).join("");
 }
 const dataCurta = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit", timeZone: "America/Sao_Paulo" });
@@ -247,6 +274,14 @@ function abertoEm(raw: unknown): string {
 // ---------------------------------------------------------------------------------------------------------------------
 // O passo
 // ---------------------------------------------------------------------------------------------------------------------
+
+/** O acompanhamento de peça guardado dentro da pendência do dossiê (ou `null`). Quem solta a pendência do dossiê o devolve. */
+export function acompanhamentoGuardado(p: MarketingPending | null | undefined): MarketingPending | null {
+  const r = dossiePendente(p) ? (p?.dossie?.retomar ?? null) : null;
+  return r && r.expiresAt > Date.now() ? r : null;
+}
+const mesmosDados = (a: Campos | undefined, b: Campos | undefined) =>
+  !!a && !!b && a.destinatarios === b.destinatarios && a.bairro === b.bairro && (a.cidade ?? "") === (b.cidade ?? "");
 
 export async function dossieStep(turn: Turn, action: Action): Promise<Result | null> {
   const previous = turn.pending;
@@ -269,10 +304,10 @@ export async function dossieStep(turn: Turn, action: Action): Promise<Result | n
     const linhas = r.body.dossies.slice(0, 5).flatMap((d: unknown) => {
       if (!d || typeof d !== "object") return [];
       const x = d as Record<string, unknown>;
-      const nome = typeof x.destinatarios === "string" ? semTravessao(x.destinatarios).trim() : "";
+      const nome = typeof x.destinatarios === "string" ? semLink(semTravessao(x.destinatarios)) : "";
       const url = urlSegura(x.url);
       if (!nome || !url) return [];
-      const bairro = typeof x.bairro === "string" && x.bairro.trim() ? semTravessao(x.bairro).trim() : "";
+      const bairro = typeof x.bairro === "string" ? semLink(semTravessao(x.bairro)) : "";
       return [`${[nome, bairro, abertoEm(x.abertoEm)].filter(Boolean).join(" · ")}\n${url}`];
     });
     return finish(
@@ -285,17 +320,27 @@ export async function dossieStep(turn: Turn, action: Action): Promise<Result | n
   // Pedido novo (ou refeito no meio de uma pendência do dossiê): recomeça com o que vier no próprio texto.
   if (pedido === "criar") {
     if (!turn.canWrite || !turn.policy.includes("marketing.generate")) return finish(SEM_PERMISSAO, "dossie_denied", mantida);
-    return avancar({}, extrairCampos(texto, { gatilho: true }), turn.now);
+    // O acompanhamento de uma peça já gerada (`tracking`, com o `jobId`) fica guardado dentro da pendência do dossiê e volta
+    // quando ele termina, é cancelado ou vence: pedir o dossiê nunca faz o corretor perder o fio da peça.
+    const retomar = previous?.phase === "tracking" ? previous : previous?.dossie?.retomar;
+    const novo = avancar({ ...(retomar ? { retomar } : {}) }, extrairCampos(texto, { gatilho: true }), turn.now);
+    // Os mesmos destinatários e bairro de uma confirmação ainda viva (ex.: a anterior ficou sem resposta): mesma chave, o servidor
+    // devolve o MESMO dossiê em vez de criar outro.
+    const antigo = previous?.dossie;
+    if (emDossie && antigo?.chave && (previous?.expiresAt ?? 0) > turn.now && novo.pending?.dossie && mesmosDados(antigo, novo.pending.dossie))
+      novo.pending.dossie.chave = antigo.chave;
+    return novo;
   }
 
   const p = previous as MarketingPending;
   const d = p.dossie ?? {};
+  const volta = d.retomar ?? null;
   const comando = norm(texto);
   if (p.expiresAt <= turn.now)
-    return finish("Essa etapa venceu. Peça o dossiê de novo quando quiser.", "dossie_expired");
+    return finish("Essa etapa venceu. Peça o dossiê de novo quando quiser.", "dossie_expired", volta);
   if (COMANDO_CANCELAR.test(comando) && !(p.phase !== "dossie_confirmacao" && comando === "2"))
-    return finish("Tudo bem, não gerei o dossiê.", "dossie_cancelled");
-  if (!turn.canWrite || !turn.policy.includes("marketing.generate")) return finish(SEM_PERMISSAO, "dossie_denied");
+    return finish("Tudo bem, não gerei o dossiê.", "dossie_cancelled", volta);
+  if (!turn.canWrite || !turn.policy.includes("marketing.generate")) return finish(SEM_PERMISSAO, "dossie_denied", volta);
 
   if (p.phase === "dossie_destinatarios") {
     if (CONVERSA_SOLTA.test(comando) || comando.length < 3) return finish(PERGUNTA_DESTINATARIOS, "dossie_ask_destinatarios", p);
@@ -318,7 +363,8 @@ export async function dossieStep(turn: Turn, action: Action): Promise<Result | n
     if (CONVERSA_SOLTA.test(comando) || comando.length < 3) return confirmacao(d, turn.now, "dossie_confirm_retry");
     return null;
   }
-  if (!d.destinatarios || !d.bairro) return finish(PERGUNTA_DESTINATARIOS, "dossie_ask_destinatarios", pendente("dossie_destinatarios", {}, turn.now));
+  if (!d.destinatarios || !d.bairro)
+    return finish(PERGUNTA_DESTINATARIOS, "dossie_ask_destinatarios", pendente("dossie_destinatarios", volta ? { retomar: volta } : {}, turn.now));
   // A mesma chave em toda retentativa da mesma confirmação: se a primeira chegou, o servidor devolve o MESMO dossiê.
   const chave = d.chave ?? turn.messageId;
   const r = await action(
@@ -326,29 +372,35 @@ export async function dossieStep(turn: Turn, action: Action): Promise<Result | n
     { destinatarios: d.destinatarios, bairro: d.bairro, ...(d.cidade ? { cidade: d.cidade } : {}) },
     chave,
   );
-  if (!r || r.status >= 500) {
-    const novo = { ...d, chave };
-    return {
-      ...confirmacao(novo, turn.now, "dossie_create_unconfirmed"),
-      reply: `${FALHA_GENERICA}\nResponda 1 para tentar de novo ou 2 para cancelar.`,
-      saidas: undefined,
-    };
-  }
-  if (r.status === 403) return finish(SEM_PERMISSAO, "dossie_denied");
+  /** A pendência volta com a chave guardada: a retentativa (ou um pedido novo com os mesmos dados) reusa a mesma. */
+  const comChave = (reply: string, evento: string): Result => ({
+    ...confirmacao({ ...d, chave }, turn.now, evento),
+    reply: `${reply}\nResponda 1 para tentar de novo ou 2 para cancelar.`,
+    saidas: undefined,
+  });
+  if (!r || r.status >= 500) return comChave(FALHA_GENERICA, "dossie_create_unconfirmed");
+  if (r.status === 403) return finish(SEM_PERMISSAO, "dossie_denied", volta);
+  // 409 (limite, conflito, execução em andamento; a simulação não cria nada e segue como erro comum): não vira uma segunda criação. A chave fica, e "1" só repete a MESMA.
+  // Limite de dossiês: tentar de novo não muda nada; encerra com a mensagem da plataforma.
+  if (r.status === 409 && r.body.error === "limite") return finish(mensagemDaPlataforma(r.body) || FALHA_GENERICA, "dossie_create_limit", volta);
+  if (r.status === 409 && r.body.error !== "simulation_effect_denied") return comChave(mensagemDaPlataforma(r.body) || FALHA_GENERICA, "dossie_create_conflict");
   const url = urlSegura(r.body.url);
   const pdf = urlSegura(r.body.pdfUrl);
   if (r.status >= 400 || typeof r.body.id !== "string" || !url) {
+    // Validação (4xx): a chave não vale mais.
     const msg = r.status >= 400 && r.status < 500 ? mensagemDaPlataforma(r.body) : "";
-    return finish(msg || FALHA_GENERICA, "dossie_create_failed");
+    return finish(msg || FALHA_GENERICA, "dossie_create_failed", volta);
   }
   return finish(
     `Pronto, seu dossiê para ${d.destinatarios} está no ar:\n${url}\n\n${pdf ? `PDF para enviar: ${pdf}\n\n` : ""}Você vê em Meu perfil quando ele for aberto.`,
     "dossie_created",
+    volta,
   );
 
-  /** Junta o que já se sabe com o que chegou e pergunta UMA coisa por vez, ou confirma. */
-  function avancar(atual: NonNullable<MarketingPending["dossie"]>, novos: Campos, now: number): Result {
-    const dossie = { ...atual, ...novos };
+  /** Junta o que já se sabe com o que chegou e pergunta UMA coisa por vez, ou confirma. A chave só sobrevive a dados iguais. */
+  function avancar(atual: DadosDoDossie, novos: Campos, now: number): Result {
+    const dossie: DadosDoDossie = { ...atual, ...novos };
+    if (dossie.chave && !mesmosDados(atual, dossie)) delete dossie.chave;
     if (!dossie.destinatarios) return { reply: PERGUNTA_DESTINATARIOS, event: "dossie_ask_destinatarios", pending: pendente("dossie_destinatarios", dossie, now) };
     if (!dossie.bairro) return { reply: PERGUNTA_BAIRRO, event: "dossie_ask_bairro", pending: pendente("dossie_bairro", dossie, now) };
     return confirmacao(dossie, now, "dossie_confirm");
