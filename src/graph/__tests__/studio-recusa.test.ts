@@ -99,9 +99,17 @@ describe("recusa com motivo", () => {
     const revisao: MarketingPending = { phase: "studio_review", draftId: "draft-01", summary: "", briefId: "", confirmationDigest: "", expiresAt: base.now + 60_000 };
     const call = cm({ "marketing.draft_render": { status: 409, body: { error: "cota_esgotada", message: "Sua cota de artes deste mês acabou." } } });
     const r = await marketingStep({ ...base, text: "gerar", pending: revisao }, call);
-    expect(r?.reply).toBe("Sua cota de artes deste mês acabou.\nO rascunho continua no estúdio:\nhttps://staging.imobpro.ia.br/marketing?draft=draft-01");
+    expect(r?.reply).toBe("Sua cota de artes deste mês acabou.\nQuando estiver liberado, responda gerar. O rascunho continua no estúdio:\nhttps://staging.imobpro.ia.br/marketing?draft=draft-01");
+    // O passo continua aberto, com prazo novo: o "gerar" seguinte gera, em vez de cair no modelo geral.
+    expect(r?.pending).toMatchObject({ phase: "studio_review", draftId: "draft-01", expiresAt: base.now + 30 * 60000 });
+    const depois = await marketingStep(
+      { ...base, text: "gerar", pending: r?.pending ?? null },
+      cm({ "marketing.draft_render": { status: 422, body: { error: "x" } } }),
+    );
+    expect(depois?.reply).toContain("Não consegui gerar agora.");
     const semMotivo = await marketingStep({ ...base, text: "gerar", pending: revisao }, cm({ "marketing.draft_render": { status: 422, body: { error: "x" } } }));
     expect(semMotivo?.reply).toContain("Não consegui gerar agora.");
+    expect(semMotivo?.pending).toBeNull();
   });
   it("motivo da plataforma nunca leva link nem passa de 300 caracteres", async () => {
     const call = cm({
