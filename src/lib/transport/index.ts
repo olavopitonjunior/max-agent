@@ -22,8 +22,9 @@ import { assertWhatsAppPilotRecipient, whatsappPilotAllows, whatsappPilotConfigu
 import { logAdapter } from "./adapters/log";
 import { metaAdapter } from "./adapters/meta";
 import { NEWTON_SYNTHETIC_PREFIX, newtonBridgeAdapter } from "./adapters/newton-bridge";
-import { janelaDeAnexoAbertaPorInstante } from "./documento";
+import { janelaDeAnexoAbertaPorInstante, urlDeDocumentoPermitida } from "./documento";
 import { MetaHttpError, classificarMeta, falhaDaMensagemMeta } from "./erro";
+import type { CapacidadesDeSaida } from "./saidas";
 import type {
   BotaoEnviado,
   ConnectionState,
@@ -210,6 +211,143 @@ export async function sendTemplate(params: {
   const a = adapter();
   if (!a.capabilities.templates || !a.sendTemplate) throw new Error("transport_sem_template");
   return a.sendTemplate(params);
+}
+
+/** O provedor sabe imagem avulsa (dois passos: preparar e entregar). */
+function sabeImagem(a: TransportAdapter): boolean {
+  return typeof a.prepareImage === "function" && typeof a.sendPreparedImage === "function";
+}
+
+/**
+ * Imagem avulsa (arte do estúdio), com a mesma disciplina do `sendDocument`. Portões ANTES de qualquer rede: kill switch
+ * e playground LANÇAM como no texto, e o destinatário que o piloto não libera também. Depois, `{ fallback: "link" }`
+ * (nada saiu; quem chama decide o texto) para: provedor sem imagem, URL fora da lista do CM (`urlDeDocumentoPermitida`),
+ * janela de 24 h fechada, imagem que não deu para preparar (download, tipo, tamanho, upload, sem tempo no turno) e erro
+ * ao entregar.
+ *
+ * Dois passos: PREPARAR (baixa o link do CM e sobe à Meta em `/media`, fora do cinto) e ENVIAR (a mensagem por id,
+ * dentro do cinto de `comCinto`). Por id, uma imagem que a Meta não consegue ler falha AQUI e vira o texto de
+ * substituição; por link ela falharia depois do aceite, sem aviso. `inboundAtMs` e `prazoFinalMs` valem como em `sendDocument`.
+ */
+export async function sendImage(
+  params: {
+    to: string;
+    url: string;
+    legenda?: string;
+    quoteMessageId?: string;
+    /** Instante da mensagem da PESSOA que originou esta resposta (ms). Não vai ao provedor. */
+    inboundAtMs?: number | null;
+    /** Instante (epoch ms) em que a imagem deve ter acabado (orçamento do turno); limita o teto de cada passo de rede. */
+    prazoFinalMs?: number;
+  },
+  comCinto?: (enviar: () => Promise<SendResult | DocumentoFallback>) => Promise<SendResult | DocumentoFallback>
+): Promise<SendResult | DocumentoFallback> {
+  if (process.env.MAX_OUTBOUND_KILL === "true") throw new Error("outbound_disabled");
+  if (currentExecution() && currentExecution()!.context.mode !== "live") throw new Error("playground_transport_denied");
+  assertWhatsAppPilotRecipient(params.to);
+  const fallback: DocumentoFallback = { fallback: "link" };
+  const a = adapter();
+  if (!sabeImagem(a)) return fallback;
+  const permitida = urlDeDocumentoPermitida(params.url);
+  if (!permitida) return fallback;
+  if (a.capabilities.window24h) {
+    const aberta =
+      typeof params.inboundAtMs === "number" && Number.isFinite(params.inboundAtMs)
+        ? janelaDeAnexoAbertaPorInstante(params.inboundAtMs)
+        : await import("../janela24h").then((m) => m.janelaDeAnexoAberta(params.to)).catch(() => false);
+    if (!aberta) return fallback;
+  }
+  const falhou = (err: unknown): DocumentoFallback => {
+    log.warn("transport.imagem_falhou", {
+      motivo: err instanceof Error ? err.name : "erro",
+      ...(err instanceof MetaHttpError ? { status: err.status, code: err.code } : {}),
+    });
+    return fallback;
+  };
+  const legenda = params.legenda ? paraFormatoWhatsapp(params.legenda) : undefined;
+  let preparada;
+  try {
+    preparada = await a.prepareImage!({
+      to: params.to,
+      url: permitida.href,
+      ...(legenda ? { legenda } : {}),
+      ...(params.quoteMessageId ? { quoteMessageId: params.quoteMessageId } : {}),
+      ...(params.prazoFinalMs !== undefined ? { prazoFinalMs: params.prazoFinalMs } : {}),
+    });
+  } catch (err) {
+    return falhou(err);
+  }
+  if ("fallback" in preparada) return preparada;
+  const enviar = async (): Promise<SendResult | DocumentoFallback> => {
+    try {
+      return await a.sendPreparedImage!(preparada);
+    } catch (err) {
+      // Dentro do cinto: o erro do provedor vira o RESULTADO (o cinto confirma sem lançar); só o cinto lança por si.
+      return falhou(err);
+    }
+  };
+  return comCinto ? comCinto(enviar) : enviar();
+}
+
+/**
+ * Sobe a imagem do CM à Meta para ser o CABEÇALHO de uma mensagem interativa (`Interativo.imagemId`), fora do cinto e
+ * com o mesmo limite e timeout do documento. Nunca lança por causa da imagem: `{ fallback: "link" }` = sem cabeçalho
+ * (quem chama manda o interativo SEM imagem e com o texto do estúdio no corpo). Kill switch e playground também
+ * devolvem fallback (o `sendText` que vem depois os trata); o destinatário fora do piloto LANÇA como no texto.
+ */
+export async function prepararImagemDeCabecalho(params: {
+  to: string;
+  url: string;
+  prazoFinalMs?: number;
+}): Promise<{ imagemId: string } | DocumentoFallback> {
+  const fallback: DocumentoFallback = { fallback: "link" };
+  if (process.env.MAX_OUTBOUND_KILL === "true") return fallback;
+  if (currentExecution() && currentExecution()!.context.mode !== "live") return fallback;
+  assertWhatsAppPilotRecipient(params.to);
+  let a: TransportAdapter;
+  try {
+    a = adapter();
+  } catch {
+    return fallback;
+  }
+  if (!sabeImagem(a) || !a.capabilities.interactive) return fallback;
+  const permitida = urlDeDocumentoPermitida(params.url);
+  if (!permitida) return fallback;
+  try {
+    const p = await a.prepareImage!({ to: params.to, url: permitida.href, ...(params.prazoFinalMs !== undefined ? { prazoFinalMs: params.prazoFinalMs } : {}) });
+    return "fallback" in p ? p : { imagemId: p.mediaId };
+  } catch (err) {
+    log.warn("transport.cabecalho_falhou", {
+      motivo: err instanceof Error ? err.name : "erro",
+      ...(err instanceof MetaHttpError ? { status: err.status, code: err.code } : {}),
+    });
+    return fallback;
+  }
+}
+
+/** O que o provedor dado sabe entregar de uma saída rica (botões, imagem avulsa, documento). */
+function capacidadesDoAdapter(a: TransportAdapter): CapacidadesDeSaida {
+  return {
+    interactive: a.capabilities.interactive && interativoLigado(),
+    images: sabeImagem(a),
+    documents: a.capabilities.documents,
+  };
+}
+
+/** Capacidades do provedor VALENDO (o que `inbound.ts` usa para planejar o envio). */
+export function capacidadesDeSaida(): CapacidadesDeSaida {
+  return capacidadesDoAdapter(adapter());
+}
+
+/**
+ * Capacidades do provedor do PERFIL de deploy, ignorando o desvio `AGENT_TRANSPORT=log` do staging: é o que o
+ * playground usa para mostrar o que SERIA enviado (lá o transporte real está desligado). Perfil `log` cai no adapter valendo.
+ */
+export function capacidadesDeSaidaDoPerfil(): CapacidadesDeSaida {
+  const nome = deployProfile().transport;
+  if (nome === "meta") return capacidadesDoAdapter(metaAdapter);
+  if (nome === "newton-bridge") return capacidadesDoAdapter(newtonBridgeAdapter);
+  return capacidadesDoAdapter(logAdapter);
 }
 
 /**

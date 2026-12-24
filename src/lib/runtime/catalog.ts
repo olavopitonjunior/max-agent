@@ -7,7 +7,7 @@ import { DEFAULT_MODEL } from '../llm';
 import { IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS } from '../http';
 import { CATALOG_VERSION, WORKFLOW_VERSION } from './contracts';
 import { deployProfile } from '../deploy-profile';
-export const READ_ACTIONS = new Set<string>(['google.availability','google.activities','proposal.list','proposal.status','proposal.options','proposal.preflight','form.options','credit.preflight','credit.status','captacao.options','captacao.preflight','captacao.list','captacao.autorizacao.listar','marketing.options','marketing.draft_get','marketing.draft_list','marketing.editorial_list','marketing.library','marketing.status','document.read']);
+export const READ_ACTIONS = new Set<string>(['google.availability','google.activities','proposal.list','proposal.status','proposal.options','proposal.preflight','form.options','credit.preflight','credit.status','captacao.options','captacao.preflight','captacao.list','captacao.autorizacao.listar','marketing.options','marketing.draft_get','marketing.draft_list','marketing.draft_proposals','marketing.editorial_list','marketing.library','marketing.status','document.read']);
 export function isWriteVerb(verb:string):boolean {return !READ_ACTIONS.has(verb);}
 /**
  * PR-O4cat (16/11/2026): capabilities do catálogo SEM tool e SEM verbo — "reservada, verbo
@@ -68,7 +68,7 @@ const DOMAIN_SCOPE: Record<string, string> = {
 };
 function capability(id:string):Capability|null {
  if(Object.hasOwn(POLICY_MAPPING,id))return POLICY_MAPPING[id];
- if(id.startsWith('marketing.'))return id==='marketing.generate'||id==='marketing.prepare'||id==='marketing.draft_create'?'marketing.generate':'marketing.read';
+ if(id.startsWith('marketing.'))return ['marketing.generate','marketing.prepare','marketing.draft_create','marketing.draft_proposals','marketing.draft_apply','marketing.draft_adjust','marketing.draft_render'].includes(id)?'marketing.generate':'marketing.read';
  if(id.startsWith('credit.'))return id==='credit.request'?'credit.request':'credit.read';
  if(id==='lead.upsert')return 'credit.request';
  if(id.startsWith('captacao.')&&!['captacao.send','captacao.list','captacao.autorizacao.pedir','captacao.autorizacao.decidir','captacao.autorizacao.listar'].includes(id))return 'captacao.create';
@@ -77,7 +77,7 @@ function capability(id:string):Capability|null {
 }
 function tool(id:string,executor:CatalogTool['executor'],orgId?:string):CatalogTool {
  const isQuery=executor==='scope-query';
- const effect:CatalogTool['effect']=id==='marketing.generate'||id==='credit.request'?'paid':isQuery||!isWriteVerb(id)?'read':'write';
+ const effect:CatalogTool['effect']=id==='marketing.generate'||id==='marketing.draft_render'||id==='credit.request'?'paid':isQuery||!isWriteVerb(id)?'read':'write';
  // Installed is distinct from switched on. Existing domain flags remain unchanged.
  const flag=id.startsWith('marketing.')&&id!=='marketing.status'?'MAX_MARKETING':NEW_QUERIES.includes(id)?'MAX_EXTENDED_QUERIES':undefined;
  const enabled=id==='marketing.status'?!!orgId:flag==='MAX_MARKETING'?featureEnabled('marketing',orgId):flag==='MAX_EXTENDED_QUERIES'?featureEnabled('queries',orgId):true;

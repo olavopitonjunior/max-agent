@@ -8,11 +8,13 @@ import {semLinkAssinado} from '@/graph/documentos';
 import {resolveIdentity,type Candidate} from '@/lib/identity';
 import {limparThreadDoCheckpointer} from '@/lib/checkpointer-reset';
 import {conversationKey} from '@/lib/phone';
+import {planejarSaidas} from '@/lib/transport/saidas';
+import {capacidadesDeSaidaDoPerfil} from '@/lib/transport';
 import {redigirCredito} from '@/lib/pii';
 import {withExecution,currentExecution,namespaceFor,runEvent} from '@/lib/runtime/context';
 import {CATALOG_VERSION,WORKFLOW_VERSION,contentDigest,type ExecutionContext} from '@/lib/runtime/contracts';
 import {bindPlaygroundSession,startTask,finishTask} from '@/lib/runtime/store';
-import {PlaygroundRequestSchema,stagingIdentityAllowed,savePlaygroundMessage,playgroundHistory} from '@/lib/runtime/playground';
+import {PlaygroundRequestSchema,redigirLinksAssinados,stagingIdentityAllowed,savePlaygroundMessage,playgroundHistory} from '@/lib/runtime/playground';
 export const dynamic='force-dynamic';export const runtime='nodejs';export const maxDuration=120;
 /** Same graph and policy/confirmation logic. Only the service adapters and namespace differ. */
 export async function POST(req:NextRequest){
@@ -51,7 +53,13 @@ export async function POST(req:NextRequest){
   if(result.reply)await savePlaygroundMessage(p.sessionId,p.requestId,'assistant',semLinkAssinado(result.reply));
   await finishTask(context,'succeeded',events);
   const rastro={orgId:p.orgId,route:'graph',inboundText:redigirCredito(p.text),replyText:result.reply?redigirCredito(result.reply):null,tools:(result.toolLog??[]).map(t=>({name:t.name,outcome:t.outcome})),usage:result.usage??[],timings:result.timings??[],identidade:{kind:p.mode==='simulation'?'fixture':'resolved',orgId:p.orgId}};
-  return NextResponse.json({agentKey,reply:result.reply??null,rastro,threadId,sessionId:p.sessionId,mode:p.mode,traces:events,catalogVersion:CATALOG_VERSION,workflowVersion:WORKFLOW_VERSION});
+  // Estúdio pelo WhatsApp (PR-C): em staging o transporte real fica desligado, então a resposta mostra o que SERIA enviado
+  // (o mesmo plano que `inbound.ts` executa): interativo com imagem, imagem avulsa, documento. Nada sai pelo WhatsApp.
+  const saidas=(result as {saidas?:Parameters<typeof planejarSaidas>[0]}).saidas;
+  const envioPrevisto=saidas?.length?{transporte:deployProfile().transport,passos:planejarSaidas(saidas,capacidadesDeSaidaDoPerfil())}:undefined;
+  // O link de imagem é credencial (10 min): `t` sai redigido, salvo `mostrarLinks: true` no corpo do pedido.
+  const visiveis=p.mostrarLinks===true?{saidas,envioPrevisto}:{saidas:redigirLinksAssinados(saidas),envioPrevisto:redigirLinksAssinados(envioPrevisto)};
+  return NextResponse.json({agentKey,reply:result.reply??null,...(saidas?.length?visiveis:{}),rastro,threadId,sessionId:p.sessionId,mode:p.mode,traces:events,catalogVersion:CATALOG_VERSION,workflowVersion:WORKFLOW_VERSION});
  }catch(error){await finishTask(context,'unknown',[]);console.error('[playground] execution failed',error instanceof Error?error.name:'unknown');return NextResponse.json({error:'execution_unknown',sessionId:p.sessionId,mode:p.mode},{status:409});}
 }
 const historySchema=z.object({orgId:z.string().min(1),phone:z.string().regex(/^\+[1-9]\d{6,14}$/),sessionId:z.string().uuid(),mode:z.enum(['simulation','staging'])});

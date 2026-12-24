@@ -12,9 +12,9 @@ describe('marketing deterministic confirmation',()=>{
  });
  it('opens an editable authenticated draft after visible property selection',async()=>{
   vi.stubEnv('MAX_ROLLOUT_ORGS',JSON.stringify({fixture:['marketing']}));vi.stubEnv('MAX_MARKETING','true');const verbs:string[]=[];
-  const action=async(verb:string,args:Record<string,unknown>)=>{verbs.push(verb);if(verb==='marketing.options')return {status:200,body:{templates:[{id:'template-internal',name:'Minimal'}]}};if(verb==='property.list')return {status:200,body:{items:[{id:'property-internal',tipo:'apartamento',bairro:'Centro',cidade:'São Paulo',dormitorios:2}],truncated:false}};expect(args.propertyId).toBe('property-internal');return {status:200,body:{id:'draft-2',version:1,format:'card',studioPath:'/marketing?draft=draft-2'}};};
+  const action=async(verb:string,args:Record<string,unknown>)=>{verbs.push(verb);if(verb==='marketing.options')return {status:200,body:{templates:[{id:'template-internal',name:'Minimal'}]}};if(verb==='property.list')return {status:200,body:{items:[{id:'property-internal',tipo:'apartamento',bairro:'Centro',cidade:'São Paulo',dormitorios:2}],truncated:false}};if(verb==='marketing.draft_proposals')return {status:200,body:{outcome:'unsupported',message:'x',studioPath:'/marketing?draft=draft-2'}};expect(args.propertyId).toBe('property-internal');return {status:200,body:{id:'draft-2',version:1,format:'card',studioPath:'/marketing?draft=draft-2'}};};
   const choose=await marketingStep({...base,text:'Quero uma arte para anunciar um imóvel'},action);expect(choose?.reply).toContain('1.');expect(choose?.reply).not.toContain('property-internal');
-  const preview=await marketingStep({...base,text:'1',pending:choose!.pending},action);expect(preview?.reply).toContain('/marketing?draft=draft-2');expect(verbs).toEqual(['property.list','marketing.draft_create']);
+  const preview=await marketingStep({...base,text:'1',pending:choose!.pending},action);expect(preview?.reply).toContain('/marketing?draft=draft-2');expect(verbs).toEqual(['property.list','marketing.draft_create','marketing.draft_proposals']);
  });
  it('expires confirmation and does not treat unrelated turn as approval',async()=>{
   vi.stubEnv('MAX_ROLLOUT_ORGS',JSON.stringify({fixture:['marketing']}));vi.stubEnv('MAX_MARKETING','true');let calls=0;const action=async()=>{calls++;return null;};
