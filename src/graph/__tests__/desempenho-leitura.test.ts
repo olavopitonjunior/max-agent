@@ -479,3 +479,41 @@ describe("buscarDesempenho: a leitura reutilizável (Tarefa 10)", () => {
     expect(await buscarDesempenho({ ...params })).toEqual({ ok: false });
   });
 });
+
+describe("frase de vazio pelo que foi PEDIDO (achado da revisão da Tarefa 9)", () => {
+  it("secao time e a resposta sem time (quem não lidera): diz que não acompanha ninguém, nunca 'sem metas'", async () => {
+    escopo.mockResolvedValue({ items: [], truncated: false });
+    const vazio = await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: { secao: "time" } }] });
+    expect(resumoDe(vazio)).toBe("Você não acompanha ninguém por aqui, então não há time para mostrar.");
+    expect(resumoDe(vazio)).not.toContain("metas");
+
+    const semTime = item();
+    delete semTime.time;
+    escopo.mockResolvedValue({ items: [{ metas: semTime.metas }], truncated: false });
+    const r = await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: { secao: "time" } }] });
+    expect(resumoDe(r)).toContain("Você não acompanha ninguém");
+    expect(r.trilha[0].outcome).toBe("ok");
+  });
+
+  it("secao time só com a seção dele: nenhuma outra frase junto; com time, o time aparece normalmente", () => {
+    const d = lerDesempenho({ ...item(), time: undefined });
+    expect(renderDesempenho(lerDesempenho(item())!, { secao: "time" })).toContain("Ana Souza");
+    expect(renderDesempenho(d!, { secao: "time" })).toContain("Você não acompanha ninguém");
+  });
+
+  it("mês sem dados: 'Não encontrei dados de <mês> para você.', e sem pedir mês mantém a frase de sempre", async () => {
+    escopo.mockResolvedValue({ items: [], truncated: false });
+    const r = await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: { mes: "2026-11" } }] });
+    expect(resumoDe(r)).toBe("Não encontrei dados de novembro de 2026 para você.");
+    const sem = await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: {} }] });
+    expect(resumoDe(sem)).toBe(SEM_DESEMPENHO);
+    const outra = await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: { secao: "metas" } }] });
+    expect(resumoDe(outra)).toBe(SEM_DESEMPENHO);
+  });
+
+  it("mês pedido e a resposta sem nenhuma seção legível também diz que não há dados daquele mês", () => {
+    expect(renderDesempenho(lerDesempenho(item())!, { mes: "2026-10" })).toContain("Metas de dezembro de 2026");
+    expect(renderDesempenho({}, { mes: "2026-10" })).toBe("Não encontrei dados de outubro de 2026 para você.");
+    expect(renderDesempenho({})).toBe(SEM_DESEMPENHO);
+  });
+});

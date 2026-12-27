@@ -289,19 +289,37 @@ function blocoDoTime(time: LiderLido[]): string {
   return ["Seu time:", ...linhas].join("\n");
 }
 
+/** O que a pessoa pediu (os args já limpos de `desempenho.get`): é o que decide a frase quando não há nada a mostrar. */
+export type PedidoDeDesempenho = { secao?: SecaoDoDesempenho; mes?: string };
+
+/** Pediu o time e a resposta não traz `time`: o servidor só o manda a quem lidera. */
+export const SEM_TIME = "Você não acompanha ninguém por aqui, então não há time para mostrar.";
+
+/**
+ * A frase de "nada a mostrar", pelo que foi PEDIDO: o time de quem não lidera e um mês sem dados não são "não
+ * encontrei metas nem check-in", que não responde a nenhuma das duas perguntas.
+ */
+export function semDesempenho(pedido?: PedidoDeDesempenho): string {
+  if (pedido?.secao === "time") return SEM_TIME;
+  if (pedido?.mes && MES.test(pedido.mes)) return `Não encontrei dados de ${rotuloDoMes(pedido.mes)} para você.`;
+  return SEM_DESEMPENHO;
+}
+
 /**
  * O resumo do Desempenho para a conversa: PT-BR, sem negrito (`**`), sem id, sem ref, só as seções que vieram, na
  * ordem do contrato (metas, check-in, combinados, ranking, time). Recebe o item JÁ lido por `lerDesempenho`.
- * Item sem seção nenhuma vira `SEM_DESEMPENHO`.
+ * Item sem seção nenhuma vira a frase de `semDesempenho(pedido)`; `secao: "time"` sem `time` na resposta diz que a
+ * pessoa não acompanha ninguém (nunca "sem metas").
  */
-export function renderDesempenho(d: DesempenhoLido): string {
+export function renderDesempenho(d: DesempenhoLido, pedido?: PedidoDeDesempenho): string {
   const blocos: string[] = [];
   if (d.metas) blocos.push(blocoDeMetas(d.metas));
   if (d.checkin) blocos.push(blocoDeCheckin(d.checkin));
   if (d.combinados) blocos.push(blocoDeCombinados(d.combinados));
   if (d.ranking) blocos.push(blocoDeRanking(d.ranking, d.metas));
   if (d.time) blocos.push(blocoDoTime(d.time));
-  return blocos.length === 0 ? SEM_DESEMPENHO : blocos.join("\n\n");
+  else if (pedido?.secao === "time") blocos.push(SEM_TIME);
+  return blocos.length === 0 ? semDesempenho(pedido) : blocos.join("\n\n");
 }
 
 /**
