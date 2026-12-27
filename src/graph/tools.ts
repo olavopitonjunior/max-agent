@@ -3,7 +3,7 @@ import { featureEnabled } from '@/lib/runtime/rollout';
 import type { LlmTool } from "@/lib/llm";
 import type { Capability } from "./policy";
 import type { ScopeQueryVerb } from "./scope-contract";
-import { ESTADOS_DE_PROPOSTA, PERIODOS_DE_METRICA, QUEBRAS_DE_METRICA } from "./scope-contract";
+import { ESTADOS_DE_PROPOSTA, INDICADOR_DO_DESEMPENHO_MAX, PERIODOS_DE_METRICA, QUEBRAS_DE_METRICA, SECOES_DO_DESEMPENHO } from "./scope-contract";
 import { ALIAS_DE_TIPO_DE_AVISO } from "./preferencias-contract";
 import { TIPOS_DE_ENVIO, REGRA_DO_CODIGO_DE_ENVIO } from "./documentos";
 import { NOMES_DE_ANEXO, pedeSoOContrato } from "./ancora-do-envio";
@@ -1050,6 +1050,16 @@ const ENVIO_DESCRICAO =
   "Antes de enviar, ache o negócio com listar_negocios (busca = nome do cliente ou o código do título, ex.: 21658); nunca escolha um negócio por conta própria. " +
   "Pedido do contrato (\"pdf do contrato\", assinado, enviado, último) é sempre tipo contrato, sem listar_documentos.";
 
+const DESEMPENHO_DESCRICAO =
+  "Mostra o Desempenho DESTA pessoa (só leitura): as metas do mês, o check-in da semana, os combinados do 1:1 e, se pedido, a posição dela no ranking. " +
+  "Use para \"como estou nas metas\", \"tenho check-in pendente\", \"o que combinei no 1:1\", \"qual minha posição\". " +
+  "A resposta já vem pronta em texto: repasse-a, sem refazer conta. " +
+  "Ranking é só a posição, o total e o número da própria pessoa (nunca nome ou valor de colega). " +
+  "Seção time só para quem lidera e só se a pessoa pediu o time. " +
+  "Nunca some o que a pessoa informou no check-in às metas. Sem resposta no check-in é sem resposta, nunca zero. " +
+  "Esta tool não responde check-in, não lembra ninguém e não agenda nada: se a pessoa pedir isso, diga que por aqui só consulta. " +
+  "Se não houver metas nem check-in, diga só isso. Para a carteira de negócios e propostas use resumo_carteira.";
+
 /**
  * O catálogo de LEITURA. As de escrita seguem fora — ver `selecionarTools`.
  */
@@ -1065,6 +1075,7 @@ const EXTENDED_READS: Array<{nome:string;verb:ScopeQueryVerb;pattern:RegExp;patt
  {nome:"situacao_certidoes",verb:"certidao.status",pattern:CERTIDAO_NA_FRASE,soUsuario:true,description:CERTIDOES_DESCRICAO,required:["numero"],props:{de:{type:"string",enum:["negocio","proposta"],description:"De onde é o número: da lista de negócios (padrão) ou da lista de propostas. Opcional."}}},
  {nome:"listar_documentos",verb:"document.list",pattern:DOCUMENTO_NA_FRASE,patternSemEnvio:/documento|anexo|arquivo|pasta/i,soUsuario:true,description:DOCUMENTOS_DESCRICAO,required:["numero"],props:{de:{type:"string",enum:["negocio","proposta"],description:"De onde é o número: da lista de negócios (padrão) ou da lista de propostas. Opcional."}}}, {nome:"status_cobranca",verb:"charge.status",pattern:COBRANCA_NA_FRASE,soUsuario:true,description:COBRANCA_DESCRICAO,required:["numero"]},
  {nome:"enviar_documento",verb:"document.send",pattern:ENVIO_NA_FRASE,soUsuario:true,description:ENVIO_DESCRICAO,required:["numero","tipo"],props:{tipo:{type:"string",enum:[...TIPOS_DE_ENVIO],description:"O que enviar: contrato, certidoes_zip, certidoes_relatorio, certidoes_link ou anexo. \"pdf do contrato\" é contrato, nunca anexo."},documento_ref:{type:"string",description:"Só para tipo anexo: o código [envio: arq-xxxx] da linha do arquivo no resultado de listar_documentos, copiado exatamente (ex.: arq-kpqz). Nunca a posição na lista nem um número que a pessoa disse."}}},
+ {nome:"meu_desempenho",verb:"desempenho.get",soUsuario:true,pattern:/desempenho|\bmetas?\b|check-?in|combinad|ranking|posi[cç][aã]o|1:1|um a um|como estou/i,description:DESEMPENHO_DESCRICAO,props:{secao:{type:"string",enum:[...SECOES_DO_DESEMPENHO],description:"Só uma parte: metas, checkin (a semana), combinados (do 1:1), ranking (a posição da pessoa) ou time (só para quem lidera). Sem ela, vêm metas, check-in e combinados."},mes:{type:"string",pattern:"^\\d{4}-(0[1-9]|1[0-2])$",description:"Mês pedido, no formato AAAA-MM (ex.: 2026-11). Sem ele, o mês corrente. Só mês de até 24 meses atrás e 12 à frente."},indicador:{type:"string",maxLength:INDICADOR_DO_DESEMPENHO_MAX,description:"Só para o ranking: o indicador pedido, pelo nome que a pessoa disse (ex.: ligações, visitas). Sem ele, o padrão da tela."}}},
 ];
 /**
  * A `enviar_documento` do turno que RESPONDE à pergunta de envio em aberto (fix round 3): só o tipo `anexo`, entre os
@@ -1085,7 +1096,9 @@ export function envioSoDeAnexo(def: LlmTool): LlmTool {
 }
 /** Leituras que CONSOMEM o número da lista (não produzem lista nova, sem `mais` nem `estado`). */
 const CONSOME_NUMERO: ReadonlySet<string> = new Set(["certidao.status", "document.list", "charge.status", "document.send"]);
-export const TOOLS_EXTENDIDAS: ToolDef[] = EXTENDED_READS.map((e,index)=>({nome:e.nome,tipo:"leitura",capability:e.capability??(e.verb as Capability),verb:e.verb,risco:"nenhum",confirmacao:false,...(e.soUsuario?{soUsuario:true}:{}),...(e.verb!=="metrics.get"&&e.verb!=="template.decisions"&&!CONSOME_NUMERO.has(e.verb)?{refs:{produz:(e.verb.startsWith("property.")?"imovel":e.verb.startsWith("activity.")?"atividade":e.verb.startsWith("notification.")?"notificacao":"contrato") as TipoDeReferencia}}:{}),prioridade:40+index,combina:(text,policy)=>process.env.MAX_EXTENDED_QUERIES==="true"&&(e.patternSemEnvio&&!policy?.includes("document.send")?e.patternSemEnvio:e.pattern).test(text),def:{name:e.nome,description:e.description,parameters:{type:"object",properties:{...(CONSOME_NUMERO.has(e.verb)?{}:{mais:{type:"boolean",description:"Continua a última página desta lista; o servidor controla o cursor. Use quando a pessoa pedir mais resultados."},estado:{type:"string"}}),...(e.props??{}),numero:{type:"integer",minimum:1,description:"Número exibido na lista anterior, nunca um ID interno."}},required:e.required??[],additionalProperties:false}}}));
+/** Leituras que não têm lista nem número: o modelo só vê os parâmetros próprios (`desempenho.get`: secao, mes, indicador). */
+const SEM_LISTA: ReadonlySet<string> = new Set(["desempenho.get"]);
+export const TOOLS_EXTENDIDAS: ToolDef[] = EXTENDED_READS.map((e,index)=>({nome:e.nome,tipo:"leitura",capability:e.capability??(e.verb as Capability),verb:e.verb,risco:"nenhum",confirmacao:false,...(e.soUsuario?{soUsuario:true}:{}),...(e.verb!=="metrics.get"&&e.verb!=="desempenho.get"&&e.verb!=="template.decisions"&&!CONSOME_NUMERO.has(e.verb)?{refs:{produz:(e.verb.startsWith("property.")?"imovel":e.verb.startsWith("activity.")?"atividade":e.verb.startsWith("notification.")?"notificacao":"contrato") as TipoDeReferencia}}:{}),prioridade:40+index,combina:(text,policy)=>process.env.MAX_EXTENDED_QUERIES==="true"&&(e.patternSemEnvio&&!policy?.includes("document.send")?e.patternSemEnvio:e.pattern).test(text),def:{name:e.nome,description:e.description,parameters:{type:"object",properties:{...(CONSOME_NUMERO.has(e.verb)||SEM_LISTA.has(e.verb)?{}:{mais:{type:"boolean",description:"Continua a última página desta lista; o servidor controla o cursor. Use quando a pessoa pedir mais resultados."},estado:{type:"string"}}),...(e.props??{}),...(SEM_LISTA.has(e.verb)?{}:{numero:{type:"integer",minimum:1,description:"Número exibido na lista anterior, nunca um ID interno."}})},required:e.required??[],additionalProperties:false}}}));
 /**
  * Atividades v2 (M1): as quatro escritas. Todas exigem `activity.write` (fora do padrão: a org liga),
  * identidade de USUÁRIO (`podeEscrever`) e confirmação humana. A tool só REGISTRA o pedido: o

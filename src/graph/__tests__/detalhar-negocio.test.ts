@@ -375,11 +375,14 @@ describe("detalhar_negocio — nenhum caminho chama deal.detail sem a capability
       .filter(({ f, s }) => f !== "lib/scope.ts" && /\bconsultarEscopo\(/.test(s))
       .map(({ f, s }) => ({ f, s }));
     // negocio-por-nome.ts (#169): lista a carteira (`deal.list`) para achar o negócio pelo nome.
-    expect(quem.map(({ f }) => f).sort()).toEqual(["graph/despachante.ts", "graph/graph.ts", "graph/negocio-por-nome.ts"]);
+    // desempenho.ts (fatia 6c): `buscarDesempenho` lê só `desempenho.get`, para os resumos de escrita do Desempenho.
+    expect(quem.map(({ f }) => f).sort()).toEqual(["graph/desempenho.ts", "graph/despachante.ts", "graph/graph.ts", "graph/negocio-por-nome.ts"]);
     const grafo = quem.find(({ f }) => f === "graph/graph.ts")!;
     expect(grafo.s).not.toContain("deal.detail");
     const porNome = quem.find(({ f }) => f === "graph/negocio-por-nome.ts")!;
     expect(porNome.s).not.toMatch(/verb:\s*"deal\.detail"/);
+    const desempenho = quem.find(({ f }) => f === "graph/desempenho.ts")!;
+    expect(desempenho.s).not.toContain("deal.detail");
   });
 
   it("o literal do verbo na tool é a única ligação tool -> verbo, e exige a capability de mesmo nome", () => {
