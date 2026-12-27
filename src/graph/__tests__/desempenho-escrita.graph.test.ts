@@ -168,6 +168,28 @@ describe("lembrar o check-in: pedido → resumo → SIM → verbo", () => {
   });
 });
 
+describe("lembrar: falha_na_entrega é desfecho final (rodada 1)", () => {
+  it("o fluxo some: um novo SIM não chama o verbo e uma mensagem qualquer segue como conversa normal", async () => {
+    modeloEscolhe("lembrar_checkin", { pessoa: "Ana Souza" });
+    acao.mockResolvedValue({ status: 502, body: { error: "falha_na_entrega" } });
+    await turno("lembra a Ana Souza do check-in");
+    const falha = await turno("sim", "wamid.SIM-A");
+    expect(falha.reply).toBe("Não consegui entregar o lembrete agora. Tente de novo mais tarde.");
+    expect(acao).toHaveBeenCalledTimes(1);
+
+    const outro = await turno("sim", "wamid.SIM-B");
+    expect(acao).toHaveBeenCalledTimes(1); // nada de reenvio: o fluxo não existe mais
+    expect(outro.reply).not.toMatch(/Não consegui entregar|Ainda não confirmei/);
+
+    llm.mockClear();
+    llm.mockResolvedValue({ text: "Claro, como posso ajudar?", toolCalls: [], usage: uso } as never);
+    const conversa = await turno("bom dia, tudo bem?");
+    expect(llm).toHaveBeenCalled();
+    expect(conversa.reply).toBe("Claro, como posso ajudar?");
+    expect(acao).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("identidade ambígua pergunta a imobiliária ANTES de ler ou escrever", () => {
   it("telefone em mais de uma org: pergunta qual, sem ler o Desempenho, sem modelo e sem verbo", async () => {
     const candidatos = [

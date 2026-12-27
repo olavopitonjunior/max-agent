@@ -45,6 +45,8 @@ export interface FluxoDesempenho {
   /** Quando (agendar): "30/12 às 10h". */
   quando?: string;
   chave?: { verbo: string; valor: string };
+  /** responder: quando o check-in lido fecha (ms). Os args não levam a semana; o servidor usa a do momento do SIM. */
+  fechaEm?: number;
   atualizadoEm: number;
 }
 
@@ -64,6 +66,8 @@ export const TEXTO_DESEMPENHO_CONFERIR =
   "Responda SIM para eu conferir o pedido anterior antes de começar outro. Ele pode já ter sido registrado; não vou repetir a escrita.";
 export const TEXTO_DESEMPENHO_INCERTO = "Ainda não confirmei o resultado. Responda SIM para verificar o mesmo pedido, sem repeti-lo.";
 export const TEXTO_DESEMPENHO_CANCELADO = "Cancelei: nada foi alterado. Se ainda quiser, é só pedir de novo.";
+/** Nenhum canal entregou o lembrete (502 `falha_na_entrega`): desfecho final, o servidor libera a reserva. */
+export const TEXTO_DESEMPENHO_LEMBRETE_NAO_ENTREGUE = "Não consegui entregar o lembrete agora. Tente de novo mais tarde.";
 /** Falha genérica: nunca expõe código de erro nem id. */
 export const TEXTO_DESEMPENHO_FALHA = "O sistema não conseguiu concluir o pedido agora. Nada foi alterado; tente de novo em instantes.";
 
@@ -84,6 +88,11 @@ function texto(v: unknown): string {
 function curto(t: string, max = 100): string {
   const l = limpo(t);
   return l.length > max ? `${l.slice(0, max - 1)}…` : l;
+}
+
+/** Como `limpo`, mas SEM o teto de 280 de `texto()`: a observação é mostrada e gravada inteira (até 500). */
+function limpoInteiro(t: string): string {
+  return t.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").replace(/[*_~`]+/g, "").replace(/\s+/g, " ").trim();
 }
 
 function listar(nomes: string[]): string {
@@ -231,6 +240,10 @@ function montarResposta(pedido: Extract<PedidoDeEscritaDeDesempenho, { verbo: "d
   if (!c || c.estado === "sem_checkin") return resposta(null, "Você não tem check-in nesta semana. Nada foi registrado.", "desempenho_sem_checkin");
   if (c.estado === "dispensado") return resposta(null, "Seu check-in desta semana foi dispensado, então não há o que registrar.", "desempenho_checkin_dispensado");
   if (!c.aberto) return resposta(null, "A janela do check-in desta semana já fechou. Nada foi registrado.", "desempenho_checkin_fechado");
+  // Sem `fechaEm` não dá para saber até quando o SIM vale: não há check-in aberto para registrar.
+  const fechaEm = c.fechaEm ? Date.parse(c.fechaEm) : Number.NaN;
+  if (Number.isNaN(fechaEm)) return resposta(null, "Não encontrei um check-in aberto para você nesta semana. Nada foi registrado.", "desempenho_sem_checkin");
+  if (ctx.agora >= fechaEm) return resposta(null, "A janela do check-in desta semana já fechou. Nada foi registrado.", "desempenho_checkin_fechado");
 
   const nomes = c.perguntas.map((p) => curto(p.nome, 60));
   const lista = nomes.length ? `Os indicadores do seu check-in são: ${nomes.join(", ")}.` : "";
@@ -247,8 +260,10 @@ function montarResposta(pedido: Extract<PedidoDeEscritaDeDesempenho, { verbo: "d
     const reg = it && typeof it === "object" ? (it as Record<string, unknown>) : {};
     const quem = texto(reg.indicador);
     const alvo = norm(quem);
-    const achadas = alvo ? c.perguntas.filter((p) => norm(p.nome) === alvo) : [];
-    const candidatas = achadas.length ? achadas : alvo ? c.perguntas.filter((p) => norm(p.nome).includes(alvo) || alvo.includes(norm(p.nome))) : [];
+    // Nome que normaliza para vazio ("***") nunca casa: `"x".includes("")` é verdadeiro e casaria com qualquer fala.
+    const comNome = c.perguntas.filter((p) => norm(p.nome) !== "");
+    const achadas = alvo ? comNome.filter((p) => norm(p.nome) === alvo) : [];
+    const candidatas = achadas.length ? achadas : alvo ? comNome.filter((p) => norm(p.nome).includes(alvo) || alvo.includes(norm(p.nome))) : [];
     if (candidatas.length === 0) {
       return resposta(null, `Não achei ${quem ? `o indicador "${curto(quem, 40)}"` : "esse indicador"} no seu check-in desta semana. ${lista} Qual deles você quer registrar?`.replace(/\s+/g, " "), "desempenho_pergunta");
     }
@@ -265,16 +280,19 @@ function montarResposta(pedido: Extract<PedidoDeEscritaDeDesempenho, { verbo: "d
     escolhidas.push({ pergunta: candidatas[0]!, valor });
   }
 
-  const obs = texto(pedido.observacao);
-  if (obs.length > MAX_OBSERVACAO) {
+  const bruta = texto(pedido.observacao);
+  if (bruta.length > MAX_OBSERVACAO) {
     return resposta(null, `A observação passou de ${MAX_OBSERVACAO} caracteres. Encurte e peça de novo; nada foi registrado.`, "desempenho_pergunta");
   }
+  // O resumo mostra a observação INTEIRA e é exatamente ela que vai nos args (sem formatação forjada nos dois).
+  const obs = limpoInteiro(bruta);
   const alvo = escolhidas.map((e) => `${curto(e.pergunta.nome, 60)} ${e.valor}`).join(", ");
   return abrir({
     verbo: pedido.verbo,
     args: { respostas: escolhidas.map((e) => ({ chave: e.pergunta.chave, valor: e.valor })), ...(obs ? { observacao: obs } : {}) },
     alvo,
-    frase: `Vou registrar: ${alvo}${obs ? `, com a observação «${curto(obs, 120)}»` : ""}.`,
+    fechaEm,
+    frase: `Vou registrar: ${alvo}${obs ? `, com a observação «${obs}»` : ""}.`,
     atualizadoEm: ctx.agora,
   });
 }
@@ -287,14 +305,14 @@ function acharLiderado(consulta: unknown, time: LiderLido[], acao: string): Acha
   const q = norm(texto(consulta));
   if (!q) return { ok: false, reply: `De quem você quer ${acao}? Diga o nome de uma pessoa do seu time.` };
   const exatos = time.filter((p) => norm(p.nome) === q);
-  let candidatos = exatos;
-  if (exatos.length === 0) {
-    const tokens = q.split(" ");
-    candidatos = time.filter((p) => {
-      const nomes = norm(p.nome).split(" ");
-      return tokens.every((t) => nomes.some((n) => n.startsWith(t)));
-    });
-  }
+  const tokens = q.split(" ");
+  const porPrefixo = time.filter((p) => {
+    const nomes = norm(p.nome).split(" ");
+    return tokens.every((t) => nomes.some((n) => n.startsWith(t)));
+  });
+  // Nome exato só vence sem perguntar quando a pessoa o escreveu COMPLETO (duas palavras ou mais): "Ana" não escolhe a
+  // pessoa "Ana" se existe "Ana Souza", mas "Ana Souza" (a resposta à pergunta "qual delas?") não gera pergunta em laço.
+  const candidatos = exatos.length > 0 && tokens.length > 1 ? exatos : porPrefixo;
   if (candidatos.length === 0) {
     return { ok: false, reply: `Não encontrei "${curto(texto(consulta), 40)}" entre as pessoas que você acompanha. Nada foi alterado. Confira o nome e diga de novo.` };
   }
@@ -414,6 +432,7 @@ export function textoDoErroDeDesempenho(verbo: VerboDeDesempenho, status: number
   const razao = String(body.reason ?? "");
   const nada = verbo === "desempenho.checkin.responder" ? "Nada foi registrado." : verbo === "desempenho.checkin.lembrar" ? "Nada foi enviado." : "Nada foi alterado.";
 
+  if (status === 502 && verbo === "desempenho.checkin.lembrar" && erro === "falha_na_entrega") return TEXTO_DESEMPENHO_LEMBRETE_NAO_ENTREGUE;
   if (status === 403) {
     if (erro === "capability_disabled" || razao === "politica_nao_concede") return `${textoDesempenhoNaoLiberado()}`;
     if (razao === "verbo_requer_sujeito_usuario") return `Isso só vale para quem tem acesso ao sistema com login. ${nada}`;
@@ -503,12 +522,24 @@ export async function conduzirDesempenho(f: FluxoDesempenho, ctx: ContextoDoTurn
       : resposta(null, TEXTO_DESEMPENHO_CANCELADO, "desempenho_cancelado");
   }
 
+  // O `responder` não leva a semana nos args: o servidor usa o check-in vigente NO MOMENTO do SIM. Em todo SIM
+  // (primeiro ou repetido) a janela lida precisa ainda estar aberta; senão o registro cairia na semana seguinte.
+  if (f.verbo === "desempenho.checkin.responder" && f.fechaEm !== undefined && ctx.agora >= f.fechaEm) {
+    return resposta(null, textoDoErroDeDesempenho(f.verbo, 409, { error: "checkin_fechado" }), "desempenho_erro_409");
+  }
+
   // `resumo` (rebaixado por interrupção): o SIM só reapresenta, nunca escreve. Com a chave em mãos (escrita incerta)
   // o SIM SEMPRE reconcilia: mesma chave, o servidor devolve a resposta guardada.
   if (f.etapa === "resumo" && !f.chave) return resposta({ ...f, etapa: "confirmacao", atualizadoEm: ctx.agora }, f.resumo, "desempenho_resumo");
 
   const chave = f.chave ?? { verbo: f.verbo, valor: ctx.messageId };
   const r = await deps.acao(chave.verbo, f.args, chave.valor);
+
+  // `lembrar` 502 `falha_na_entrega`: nenhum canal entregou e o servidor libera a reserva. É desfecho FINAL: um novo SIM
+  // reenviaria e falharia de novo, e renovar o fluxo a cada SIM o prenderia para sempre.
+  if (f.verbo === "desempenho.checkin.lembrar" && r?.status === 502 && r.body.error === "falha_na_entrega") {
+    return resposta(null, TEXTO_DESEMPENHO_LEMBRETE_NAO_ENTREGUE, "desempenho_erro_502");
+  }
 
   // Sem resposta (rede/5xx) ou "em andamento": incerto. A mesma chave é reusada no próximo SIM.
   if (!r || r.status >= 500 || (r.status === 409 && r.body.error === "em_andamento")) {
