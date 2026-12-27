@@ -830,7 +830,10 @@ describe("R1-3: nome exato não vence sem perguntar quando há outros candidatos
     const d = deps({ leitura: { ok: true, desempenho: COM_ANA } });
     const r = await iniciarDesempenho(pedido, ctx("x"), d);
     expect(r.fluxo).toBeNull();
-    expect(r.reply).toBe("Qual delas: Ana ou Ana Souza? Responda com o nome completo.");
+    expect(r.reply).toBe(
+      'Qual delas: Ana ou Ana Souza? Responda com o nome completo. Se for a pessoa cadastrada só como "Ana", faça pela tela do sistema: por aqui não consigo distingui-la da outra. Nada foi alterado.'
+    );
+    expect(r.reply).not.toMatch(/imobpro|\bMax\b/i);
   });
 
   it("o nome completo digitado inteiro ('Ana Souza') escolhe essa pessoa, sem pergunta em laço", async () => {
@@ -874,5 +877,32 @@ describe("R1-5: nome de indicador que normaliza para vazio nunca casa", () => {
   it("e não atrapalha um nome verdadeiro: 'Visitas' continua achando só Visitas", async () => {
     const r = await iniciarDesempenho(RESPONDER([{ indicador: "Visitas", valor: 3 }]), ctx("x"), comVazio());
     expect((r.fluxo as FluxoDesempenho).args).toEqual({ respostas: [{ chave: "kd-2", valor: 3 }] });
+  });
+});
+
+describe("R2-1: SIM depois do fechamento, com e sem tentativa anterior incerta", () => {
+  const PEDIDO = RESPONDER([{ indicador: "Ligações", valor: 4 }]);
+  const NEUTRA = "A janela desta semana já fechou e não consegui confirmar se a sua resposta anterior foi registrada. Confira no sistema.";
+
+  it("sem tentativa anterior (nenhuma chave): afirma que nada foi registrado, não chama e limpa", async () => {
+    const d = deps({ leitura: { ok: true, desempenho: doCheckin() } });
+    const f = await abrir(PEDIDO, d);
+    expect(f.chave).toBeUndefined();
+    const r = await conduzirDesempenho(f, ctx("sim", { agora: FECHA_EM + 1 }), d);
+    expect(r).toMatchObject({ fluxo: null });
+    expect((r as { reply: string }).reply).toMatch(/A janela desta semana já fechou\. Nada foi registrado/);
+    expect(d.acao).not.toHaveBeenCalled();
+  });
+
+  it("com tentativa anterior incerta (chave guardada): frase neutra, sem afirmar que gravou nem que não gravou, não reenvia e limpa", async () => {
+    const d = deps({ leitura: { ok: true, desempenho: doCheckin() }, acao: null as never });
+    const f = await abrir(PEDIDO, d);
+    const incerto = await conduzirDesempenho(f, ctx("sim", { agora: FECHA_EM - 1000, messageId: "wamid.S1" }), d);
+    const guardado = (incerto as { fluxo: FluxoDesempenho }).fluxo;
+    expect(guardado.chave).toBeDefined();
+    const r = await conduzirDesempenho(guardado, ctx("sim", { agora: FECHA_EM + 1000, messageId: "wamid.S2" }), d);
+    expect(r).toMatchObject({ fluxo: null, reply: NEUTRA });
+    expect((r as { reply: string }).reply).not.toMatch(/Nada foi registrado|foi registrada com sucesso/);
+    expect(d.acao).toHaveBeenCalledTimes(1);
   });
 });
