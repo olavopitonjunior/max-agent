@@ -31,6 +31,7 @@ import {
   type Inoperancia,
 } from "./transport/erro";
 import {
+  audienciaPermitidaParaKind,
   entregaPorAceite,
   botoesEmOrdem,
   templatesDoKind,
@@ -290,6 +291,11 @@ export async function enqueue(p: EnqueueParams): Promise<EnqueueResult> {
   // template nem janela: aviso para parte do negócio sairia como texto livre.
   if (p.audience === "deal_party" && deployProfile().agentKey === "newton") {
     throw new Error("audience_nao_permitida_no_perfil");
+  }
+  // Segunda trava dos avisos do check-in (a primeira é o /notify): só vão para
+  // usuário da plataforma, nunca para cliente.
+  if (!audienciaPermitidaParaKind(p.kind, p.audience)) {
+    throw new Error("audience_nao_permitida_no_kind");
   }
   const id = randomUUID();
   const dispatchFence=await captureDispatchFence(p.phone);

@@ -57,6 +57,7 @@ import { campoRecusadoDe, ehRecusaDeDadosClicksign, TEXTO_DO_CAMPO_RECUSADO } fr
 import { conduzirAtividade, rebaixarAtividade, type FluxoAtividade } from "./atividades";
 import { conduzirPreferencias, rebaixarPreferencias, type FluxoPreferencias } from "./preferencias";
 import type { PrefsPatch, PrefsPatchResult, PrefsView } from "./preferencias-contract";
+import { conduzirDesempenho, rebaixarDesempenho, type FluxoDesempenho, type LerDesempenho } from "./desempenho-fluxo";
 import { conduzirCredito, type CampoCredito, type FluxoCredito } from "./credito";
 import { conduzirCaptacao, type FluxoCaptacao, type SecaoDeExtracao } from "./captacao";
 import { termoDeBusca } from "./localizar";
@@ -155,6 +156,7 @@ export type Fluxo =
   | FluxoCaptacao
   | FluxoAtividade
   | FluxoPreferencias
+  | FluxoDesempenho
   | FluxoFormularioV2
   | FluxoCorrecaoTexto
   | {
@@ -294,6 +296,11 @@ export interface DepsDoFluxo {
     ler(): Promise<PrefsView | null>;
     atualizar(patch: PrefsPatch): Promise<PrefsPatchResult | null>;
   };
+  /**
+   * Desempenho (fatia 6c): leitura do Desempenho da PRÓPRIA pessoa (telefone do turn), na seção que o verbo pede.
+   * Opcional: sem ele, o fluxo responde que não conseguiu consultar e nada é escrito.
+   */
+  desempenho?: { ler: LerDesempenho };
 }
 
 export interface ContextoDoTurno {
@@ -1256,6 +1263,8 @@ export function rebaixarFluxo(f: Fluxo | null | undefined): Fluxo | null {
   if (f.kind === "atividade") return rebaixarAtividade(f);
   // Preferências (M3): a confirmação volta ao resumo; o SIM seguinte só reapresenta.
   if (f.kind === "preferencias") return rebaixarPreferencias(f);
+  // Desempenho (6c): a confirmação volta ao resumo; com `chave` (escrita incerta) a etapa fica.
+  if (f.kind === "desempenho") return rebaixarDesempenho(f);
   // Crédito: a revisão (o SIM que envia, no M3) volta para a coleta; o servidor diz o que falta.
   if (f.kind === "credito") return f.etapa === "revisao" ? { ...f, etapa: "coleta", campoAtual: undefined } : f;
   // Captação: o resumo (o "enviar" que escreve) volta para a conferência; o servidor refaz o resumo.
@@ -1928,6 +1937,7 @@ export async function conduzirFluxo(
   if (fluxo.kind === "assinatura") return conduzirAssinatura(fluxo, ctx, deps);
   if (fluxo.kind === "atividade") return conduzirAtividade(fluxo, ctx, deps);
   if (fluxo.kind === "preferencias") return conduzirPreferencias(fluxo, ctx, deps);
+  if (fluxo.kind === "desempenho") return conduzirDesempenho(fluxo, ctx, deps);
   if (fluxo.kind === "credito") return conduzirCredito(fluxo, ctx, deps);
   // Achado 20: este caminho nunca é alcançado em produção (graph.ts despacha
   // `captacao` direto pra `conduzirCaptacao`, com `podeEscrever(identity)` — não

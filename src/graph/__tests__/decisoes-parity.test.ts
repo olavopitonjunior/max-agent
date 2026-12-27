@@ -31,6 +31,8 @@ const VERBOS_DE_LEITURA_DO_CM = [
   "charge.status",
   // PR3 do envio de documentos (par do contractmaker `NOVOS_VERBOS_DE_LEITURA`).
   "document.send",
+  // Desempenho pelo WhatsApp (fatia 6c, par do contractmaker `NOVOS_VERBOS_DE_LEITURA`).
+  "desempenho.get",
 ];
 
 const CHAVES_PROIBIDAS = [
@@ -97,7 +99,7 @@ describe("template.decisions — negado (fail-closed)", () => {
 
 describe("template.decisions — permitido", () => {
   it("a lista de capabilities tem template.decisions no índice 27 (antes de pending.summary e prefs.self)", () => {
-    expect(CAPABILITIES).toHaveLength(40);
+    expect(CAPABILITIES).toHaveLength(45);
     expect(CAPABILITIES.indexOf("template.decisions")).toBe(27);
   });
 

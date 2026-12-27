@@ -144,6 +144,10 @@ const VERBOS_DE_LEITURA_DO_IMOBPRO = [
   "charge.status",
   // PR3 do envio de documentos (par do contractmaker `NOVOS_VERBOS_DE_LEITURA`): o último da lista.
   "document.send",
+  // Desempenho pelo WhatsApp (fatia 6c, par do contractmaker `NOVOS_VERBOS_DE_LEITURA`): o último da lista. O
+  // `activity.options` do CM (só serve à escrita de atividade, capability `activity.write`) fica entre os dois lá e
+  // ainda não existe aqui; a ordem relativa dos demais é a mesma.
+  "desempenho.get",
 ];
 
 describe("paridade dos verbos de leitura", () => {

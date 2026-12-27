@@ -61,9 +61,24 @@ export const VERBOS_DE_LEITURA = [
    * `{items:[], motivo}`. Quem o oferece é o despachante, atrás da capability `document.send`.
    */
   "document.send",
+  /**
+   * Desempenho da PRÓPRIA pessoa (fatia 6c, 27/12/2026, max.md §12.6): metas, check-in da semana, combinados do
+   * 1:1, posição no ranking e, só para quem lidera, o time. Só usuário; corretor recebe `{items:[]}`. Capability
+   * `desempenho.get` (OFF por padrão). O último da lista; o `activity.options` do CM, que fica antes dele lá, só
+   * serve à escrita de atividade e ainda não existe neste lado.
+   */
+  "desempenho.get",
 ] as const;
 
 export type ScopeQueryVerb = (typeof VERBOS_DE_LEITURA)[number];
+
+/** `desempenho.get`: as seções aceitas, na ordem do CM (`SECOES_DO_DESEMPENHO`). Ausente = metas, check-in e combinados. */
+export const SECOES_DO_DESEMPENHO = ["metas", "checkin", "combinados", "ranking", "time"] as const;
+export type SecaoDoDesempenho = (typeof SECOES_DO_DESEMPENHO)[number];
+/** `desempenho.get`: `mes` é `YYYY-MM` real (mês 01 a 12), o mesmo regex do zod da rota do CM (`MES_DO_DESEMPENHO`). */
+export const MES_DO_DESEMPENHO = /^\d{4}-(0[1-9]|1[0-2])$/;
+/** `desempenho.get`: o `indicador` (chave ou rótulo) tem de 1 a 80 caracteres depois do trim. */
+export const INDICADOR_DO_DESEMPENHO_MAX = 80;
 
 /**
  * Os status de `Proposal` — espelha o `ProposalStatus` de
@@ -135,6 +150,14 @@ export interface ScopeQueryRequest {
      * nunca envia o termo (e recebe `{items:[]}` se ele chegasse). Um CM antigo o ignora: o Max refiltra.
      */
     busca?: string;
+    /**
+     * `desempenho.get` (fatia 6c): a seção pedida (ausente = metas, check-in e combinados), o mês `YYYY-MM` e o
+     * indicador do ranking (chave ou rótulo). O zod da rota do CM não é estrito: o que não constar lá é descartado em
+     * silêncio, então os três existem nos dois lados e `limparArgs` só deixa passar valor dentro do contrato.
+     */
+    secao?: SecaoDoDesempenho;
+    mes?: string;
+    indicador?: string;
   };
 }
 
@@ -362,6 +385,16 @@ export const CAMPOS_PROIBIDOS_AO_BROKER = [
   // `papel` e o item segue (detalhar-negocio.test.ts, "regressão do servidor"). Na lista, a mesma
   // resposta viraria falha para o corretor sem proteger nada a mais.
 ] as const;
+
+/**
+ * Campos que a projeção do broker nunca pode conter, ALÉM da lista acima, por verbo (a lista geral é de dado de
+ * cliente; esta é de dado de colega e de gestor). `desempenho.get`: `anotacaoReservada` (nota do gestor) e `linhas`
+ * (ranking e lista de colegas; o servidor só manda a posição, o total e o número da própria pessoa). O broker nem
+ * recebe o verbo (`{items:[]}`): se vier algo, é regressão do servidor e a linha é descartada.
+ */
+export const CAMPOS_PROIBIDOS_POR_VERBO: Partial<Record<ScopeQueryVerb, readonly string[]>> = {
+  "desempenho.get": ["anotacaoReservada", "linhas"],
+};
 
 export interface ScopeQueryResponse<T> {
   items: T[];
