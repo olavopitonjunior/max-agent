@@ -51,7 +51,7 @@ import {
   type TipoDeEnvio,
 } from "./documentos";
 import { lerCobranca, renderCobrancas, type CobrancaItem } from "./cobranca";
-import { lerDesempenho, renderDesempenho, SEM_DESEMPENHO } from "./desempenho";
+import { lerDesempenho, renderDesempenho, semDesempenho } from "./desempenho";
 import { filtrarPorBusca, lerBusca } from "./busca";
 import { pedeEmAberto, propostaEncerrada } from "./estado-proposta";
 import { nomeDeNegocioCitado, resolverNegocioPorNome, type ResolucaoPorNome } from "./negocio-por-nome";
@@ -832,6 +832,7 @@ export async function despacharLeituras(params: {
     // Vazio (negado, módulo desligado, sem permissão e fora da janela chegam iguais) vira a frase única.
     if (entrada.verb === "desempenho.get") {
       const lido = r.items.length === 1 ? lerDesempenho(r.items[0]) : null;
+      const pedido = lerArgsDeDesempenho(chamada.args);
       if (r.items.length > 1 || (r.items.length === 1 && !lido) || (r.descartados ?? 0) > 0) {
         // Sem o conteúdo do item no log: é dado da pessoa e de colegas.
         console.error(`[despachante] desempenho.get fora do contrato na org ${params.identity.orgId}`);
@@ -840,7 +841,7 @@ export async function despacharLeituras(params: {
         continue;
       }
       // Metas, combinados e nomes do time são texto de terceiros (a org define os indicadores; o gestor escreve o combinado).
-      resultados.push({ tool: chamada.name, items: [lido ? { resumo: renderDesempenho(lido), _untrusted: true } : { resumo: SEM_DESEMPENHO }], truncated: false });
+      resultados.push({ tool: chamada.name, items: [lido ? { resumo: renderDesempenho(lido, pedido), _untrusted: true } : { resumo: semDesempenho(pedido) }], truncated: false });
       trilha.push({ name: chamada.name, args: chamada.args, outcome: "ok" });
       continue;
     }
