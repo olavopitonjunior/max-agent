@@ -369,6 +369,30 @@ const FAMILIAS = {
 };
 
 /**
+ * Avisos do check-in semanal do Desempenho (valores literais de
+ * `lib/desempenho/checkin/tipos.ts` do ContractMaker): a semana abriu, o
+ * lembrete do check-in sem resposta e o lembrete do gestor ao liderado.
+ */
+export const KINDS_DE_CHECKIN: readonly string[] = [
+  "desempenho_checkin_aberto",
+  "desempenho_checkin_lembrete",
+  "desempenho_checkin_cobranca",
+];
+
+/**
+ * Kinds que só podem ir para usuário da plataforma (corretor/gestor): o agente
+ * NUNCA dispara estes avisos para cliente nem para parte do negócio. O `/notify`
+ * recusa (403) e o `enqueue` lança, antes de qualquer gravação.
+ */
+export const KINDS_SO_PARA_USUARIO_DA_PLATAFORMA: readonly string[] = KINDS_DE_CHECKIN;
+
+/** Este `kind` pode ir para esta audiência? Só os kinds de `KINDS_SO_PARA_USUARIO_DA_PLATAFORMA` restringem. */
+export function audienciaPermitidaParaKind(kind: string | null | undefined, audience: string): boolean {
+  if (!kind || !KINDS_SO_PARA_USUARIO_DA_PLATAFORMA.includes(kind)) return true;
+  return audience === "platform_user";
+}
+
+/**
  * `kind` → template. O que não está aqui é FORA DA RÉGUA (ver o topo).
  *
  * Mesma convenção do contractmaker: a versão da PARTE leva `_parte`. Pesquisa
@@ -583,6 +607,13 @@ for (const kind of [
   "external_collaboration_action",
 ])
   CATALOGO[kind] = FAMILIAS.negocio;
+// Avisos do check-in semanal do Desempenho (27/12/2026, fatia 6c): MESMO template
+// já aprovado, nada novo na Meta. O ContractMaker manda `audience: "platform_user"`,
+// o título ("Seu check-in fecha segunda às 12h") em {{3}} e `params: { prazo }`, sem
+// `negocio` (o check-in não é de um negócio): {{4}} cai no fallback "em andamento" e o
+// botão "Abrir negócio" leva ao `linkUrl` (a página do check-in). Sem V5: não há `aviso`.
+// Só vão para usuário da plataforma (`KINDS_SO_PARA_USUARIO_DA_PLATAFORMA`).
+for (const kind of KINDS_DE_CHECKIN) CATALOGO[kind] = FAMILIAS.negocio;
 CATALOGO.participant_completed = FAMILIAS.formulario;
 CATALOGO.certidao_problem = FAMILIAS.certidaoAtencao;
 CATALOGO.certidao_batch_complete = FAMILIAS.certidoesConcluidas;
