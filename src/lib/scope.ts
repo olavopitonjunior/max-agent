@@ -7,6 +7,9 @@ import { fetchWithTimeout, imobproBase, IMOBPRO_TIMEOUT_MS, IMOBPRO_DOCUMENT_SEN
 import {
   CAMPOS_PROIBIDOS_AO_BROKER,
   ESTADOS_DE_PROPOSTA,
+  INDICADOR_DO_DESEMPENHO_MAX,
+  MES_DO_DESEMPENHO,
+  SECOES_DO_DESEMPENHO,
   type ScopeQueryVerb,
   type ScopeSubject,
 } from "@/graph/scope-contract";
@@ -182,6 +185,21 @@ export function limparArgs(
     if (chave === "busca") {
       const termo = lerBusca(valor);
       if (termo && (!verb || verb === "deal.list")) limpos[chave] = termo;
+      continue;
+    }
+    // `desempenho.get`: o zod da rota recusa (400) seção fora do enum e mês que não é `YYYY-MM`, e derrubaria a consulta
+    // inteira; o que não está no contrato some e o servidor assume o padrão (metas, check-in e combinados do mês corrente).
+    if (chave === "secao") {
+      if (typeof valor === "string" && (SECOES_DO_DESEMPENHO as readonly string[]).includes(valor.trim())) limpos[chave] = valor.trim();
+      continue;
+    }
+    if (chave === "mes") {
+      if (typeof valor === "string" && MES_DO_DESEMPENHO.test(valor.trim())) limpos[chave] = valor.trim();
+      continue;
+    }
+    if (chave === "indicador") {
+      const t = typeof valor === "string" ? valor.trim().slice(0, INDICADOR_DO_DESEMPENHO_MAX).trim() : "";
+      if (t) limpos[chave] = t;
       continue;
     }
     if (typeof valor === "string") {

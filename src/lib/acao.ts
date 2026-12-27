@@ -100,8 +100,24 @@ export const VERBOS_DE_ACAO = [
   // Escritas: levam `x-idempotency-key` (a `messageId` do toque).
   "form.remind",
   "activity.postpone",
+  // Desempenho pelo WhatsApp (fatia 6c, par do contractmaker `VERBOS_DE_DESEMPENHO`, max.md §18.15): quatro ESCRITAS,
+  // cada uma com a capability de MESMO NOME (OFF por padrão, só usuário), `x-idempotency-key` = a `messageId` do "SIM".
+  // Só declaradas aqui; a conversa que resume o que vai gravar e espera o "SIM" é das tarefas seguintes.
+  "desempenho.checkin.responder",
+  "desempenho.checkin.lembrar",
+  "desempenho.um_a_um.agendar",
+  "desempenho.combinado.concluir",
 ] as const;
 export type VerboDeAcao = (typeof VERBOS_DE_ACAO)[number];
+
+/** Os quatro verbos de escrita do Desempenho (capability de mesmo nome cada). Espelha `VERBOS_DE_DESEMPENHO` do CM. */
+export const VERBOS_DE_DESEMPENHO = [
+  "desempenho.checkin.responder",
+  "desempenho.checkin.lembrar",
+  "desempenho.um_a_um.agendar",
+  "desempenho.combinado.concluir",
+] as const satisfies readonly VerboDeAcao[];
+export type VerboDeDesempenho = (typeof VERBOS_DE_DESEMPENHO)[number];
 
 /** Envio de proposta, de análise de crédito e de captação esperam mais; o resto, o teto comum. */
 export function timeoutDoVerbo(verb: VerboDeAcao): number {

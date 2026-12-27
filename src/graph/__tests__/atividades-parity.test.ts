@@ -32,6 +32,8 @@ const MAX_CAPABILITIES_DO_CM = [
   "document.read",
   "document.text.edit",
   "document.send",
+  // Desempenho pelo WhatsApp (fatia 6c): posições 40 a 44, FIXAS, ao FIM, nesta ordem.
+  "desempenho.get", "desempenho.checkin.responder", "desempenho.checkin.lembrar", "desempenho.um_a_um.agendar", "desempenho.combinado.concluir",
 ];
 
 const gerente = { orgId: "org1", orgName: "Imob", kind: "user" as const, userId: "u1", userName: "Marcia" };
@@ -39,7 +41,7 @@ const gerente = { orgId: "org1", orgName: "Imob", kind: "user" as const, userId:
 describe("paridade de atividades com o contractmaker", () => {
   it("a lista de capabilities é a do CM, literal a literal: activity.write no 26, template.decisions no 27, pending.summary no 28 e prefs.self no 29", () => {
     expect([...CAPABILITIES]).toEqual(MAX_CAPABILITIES_DO_CM);
-    expect(CAPABILITIES).toHaveLength(40);
+    expect(CAPABILITIES).toHaveLength(45);
     expect(CAPABILITIES.indexOf("activity.write")).toBe(26);
     expect(CAPABILITIES.indexOf("template.decisions")).toBe(27);
     expect(CAPABILITIES.indexOf("pending.summary")).toBe(28);
@@ -61,9 +63,10 @@ describe("paridade de atividades com o contractmaker", () => {
     expect(VERBOS_DE_LEITURA as readonly string[]).toContain("activity.list");
   });
 
-  it("activity.options é o ÚLTIMO verbo de leitura, pede activity.write e lê o vetor do CM", () => {
-    expect(VERBOS_DE_LEITURA.at(-1)).toBe("activity.options");
-    expect(VERBOS_DE_LEITURA.at(-2)).toBe("document.send");
+  it("activity.options é o PENÚLTIMO verbo de leitura (o último é desempenho.get), pede activity.write e lê o vetor do CM", () => {
+    expect(VERBOS_DE_LEITURA.at(-1)).toBe("desempenho.get");
+    expect(VERBOS_DE_LEITURA.at(-2)).toBe("activity.options");
+    expect(VERBOS_DE_LEITURA.at(-3)).toBe("document.send");
     expect(catalog("org1").tools.find((t) => t.id === "activity.options")).toMatchObject({
       permission: "activity.write", effect: "read", executor: "scope-query", enabled: true,
     });
