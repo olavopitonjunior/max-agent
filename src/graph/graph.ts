@@ -21,6 +21,8 @@ import { payloadDoNumero } from "@/lib/aviso/numero";
 import { comFocoDoAviso, focoDoContratoPronto, textoCitaOutroNegocio, type FocoDoAviso } from "@/lib/aviso/foco";
 import { iniciarAtividade, lerPedidoDeVinculos, precisaDeOpcoes, resolverVinculos, textoDeOcupado, textoAtividadeNaoLiberada, type OperacaoDeAtividade } from "./atividades";
 import { iniciarPreferencias, preferenciasPermitidas, TEXTO_PREFS_NAO_LIBERADO } from "./preferencias";
+import { iniciarDesempenho, pedidoDeEscritaDeDesempenho, textoDesempenhoNaoLiberado } from "./desempenho-fluxo";
+import { buscarDesempenho } from "./desempenho";
 import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
 import { codigoDeNegocioNoTexto, codigoDoNegocioDaAtividade, comecaPeloItemDaLista, indicioDeEtapa, itensComOCodigo, negocioDoMapaParaOPedido, pedeDocumentoDoNegocio, pedeSoABuscaDoNegocio } from "./negocio-do-turno";
 import { escolhaDoNegocioDaPergunta, pedeSoOContrato, respostaAoEnvioEmAberto, type NegociosDaPergunta } from "./ancora-do-envio";
@@ -1129,6 +1131,14 @@ function depsDoFluxo(state: MaxStateType, usage: LlmUsage[]): DepsDoFluxo {
       atualizar: async (patch) =>
         state.identity.kind === "user" ? atualizarPreferencias({ orgId, rawPhone: state.inbound.fromPhone, patch }) : null,
     },
+    // Desempenho (6c): SEMPRE da própria pessoa (telefone do turn); só usuário da plataforma tem Desempenho.
+    desempenho: {
+      ler: async (args) => {
+        const identity = state.identity;
+        if (identity.kind !== "user") return { ok: false };
+        return buscarDesempenho({ orgId, rawPhone: state.inbound.fromPhone, userId: identity.userId, args });
+      },
+    },
   };
 }
 
@@ -1182,7 +1192,7 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
   // Expira a CONFIRMAÇÃO, não a referência ao negócio nem a chave de retry.
   // Vencida, a gestão só sobrevive com escrita incerta (a chave): seleção ou
   // resumo velhos não podem capturar um "2" dias depois (review 09/10).
-  const sobrevive = state.fluxo?.kind === "continuidade" || (state.fluxo?.kind === "gestao" && !!state.fluxo.chave) || (state.fluxo?.kind === "assinatura" && !!state.fluxo.chave) || (state.fluxo?.kind === "captacao" && !!state.fluxo.chave) || (state.fluxo?.kind === "atividade" && !!state.fluxo.chave);
+  const sobrevive = state.fluxo?.kind === "continuidade" || (state.fluxo?.kind === "gestao" && !!state.fluxo.chave) || (state.fluxo?.kind === "assinatura" && !!state.fluxo.chave) || (state.fluxo?.kind === "captacao" && !!state.fluxo.chave) || (state.fluxo?.kind === "atividade" && !!state.fluxo.chave) || (state.fluxo?.kind === "desempenho" && !!state.fluxo.chave);
   const atual = vencido ? (sobrevive ? rebaixarFluxo(state.fluxo) : null) : state.fluxo;
   const escritaEmAberto = !!(atual && "chave" in atual && atual.chave);
 
@@ -1190,7 +1200,7 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
   // sistema, nunca do modelo (prod 09/10). O fluxo em curso fica como está.
   // Nunca no meio de uma coleta: "forma de pagamento: boleto" é dado da proposta.
   const coletando = atual?.kind === "proposta" || atual?.kind === "negocio" || atual?.kind === "escolha" || atual?.kind === "credito" ||
-    atual?.kind === "captacao" || atual?.kind === "atividade" || atual?.kind === "preferencias";
+    atual?.kind === "captacao" || atual?.kind === "atividade" || atual?.kind === "preferencias" || atual?.kind === "desempenho";
   // Continuidade e gestão vêm antes: "converte a proposta… pra gerar o contrato" é conversão.
   // Rascunho aberto para ajuste (sem escrita pendente) não prende o turno: pedido
   // sobre OUTRA proposta ("muda o valor da proposta do João…"), consulta ou
@@ -2503,6 +2513,31 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
         if (!r.ok) return responder(r.texto, r.evento);
         passo = iniciarAtividade({ ...pedido, vinculos: r.vinculos }, ctxDaAtividade);
       }
+      return responder(passo.reply, passo.evento, passo.fluxo);
+    }
+
+    // Desempenho (6c): fluxo próprio, determinístico (`desempenho-fluxo.ts`). O modelo só nomeia o indicador, a pessoa
+    // ou o combinado; a leitura, o casamento com o item, o resumo e a chamada do verbo (só depois do "SIM") são código.
+    const pedidoDeDesempenho = pedidoDeEscritaDeDesempenho(chamada.name, chamada.args);
+    if (pedidoDeDesempenho) {
+      const responder = (texto: string, outcome: string, fluxo?: Fluxo | null): MaxUpdate => ({
+        ...daOferta,
+        ...(fluxo !== undefined ? { fluxo } : {}),
+        messages: [{ role: "user", content: userText }, { role: "assistant", content: texto }],
+        reply: texto,
+        usage: usageDoTurn,
+        toolLog: [...trilha, { name: chamada.name, args: { verbo: pedidoDeDesempenho.verbo }, outcome }],
+        piiMap: mapaTurno,
+      });
+      if (!auth.ok) return responder(textoDesempenhoNaoLiberado(), auth.motivo);
+      if (state.fluxo) return responder(textoDeOcupado(state.fluxo), "fluxo_em_andamento");
+      const passo = await iniciarDesempenho(
+        pedidoDeDesempenho,
+        { texto: userText, messageId: state.inbound.messageId, policy: state.policy,
+          politicaIndisponivel: state.politicaIndisponivel, agora: Date.now(), orgName: state.identity.orgName,
+          thread: threadIdFor(state.identity.orgId, state.inbound.fromPhone) },
+        depsDoFluxo(state, usageDoTurn)
+      );
       return responder(passo.reply, passo.evento, passo.fluxo);
     }
 

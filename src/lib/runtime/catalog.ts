@@ -25,7 +25,9 @@ export function isWriteVerb(verb:string):boolean {return !READ_ACTIONS.has(verb)
  * oferecem nada (o teste `capabilities-reservadas` tranca).
  */
 export const CAPABILITIES_RESERVADAS: readonly Capability[] = ['document.read','document.text.edit'];
-export const NEW_QUERIES=['notification.list','activity.list','activity.get','metrics.get','property.list','property.detail','contract.status','template.decisions','certidao.status','document.list','charge.status','document.send'];
+// Fatia 6c: `desempenho.get` e os quatro verbos de escrita do Desempenho entram aqui de propósito: ficam sob a flag `queries` da org
+// (sem ela, `executableTool` é falso e `executarAcao` devolve 403 `capability_disabled`), além de a capability estar OFF na política.
+export const NEW_QUERIES=['notification.list','activity.list','activity.get','metrics.get','property.list','property.detail','contract.status','template.decisions','certidao.status','document.list','charge.status','document.send','desempenho.get','desempenho.checkin.responder','desempenho.checkin.lembrar','desempenho.um_a_um.agendar','desempenho.combinado.concluir'];
 export interface CatalogTool {
  id:string;version:string;status:'current'|'disabled'|'planned';installed:boolean;enabled:boolean;executor:'scope-action'|'scope-query'|'graph'|null;effect:'read'|'write'|'paid';flag?:string;recoveryOnly?:boolean;
  schema:Record<string,unknown>;permission:Capability|null;policyCapability:Capability|null;domainScope:string;projection:string;dataClass:string;timeoutMs:number;retry:string;reconciliation:string;confirmation:boolean;evaluationCases:string[];provenance:string;

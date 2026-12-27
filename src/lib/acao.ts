@@ -100,14 +100,32 @@ export const VERBOS_DE_ACAO = [
   // Escritas: levam `x-idempotency-key` (a `messageId` do toque).
   "form.remind",
   "activity.postpone",
+  // Desempenho pelo WhatsApp (fatia 6c, par do contractmaker `VERBOS_DE_DESEMPENHO`, max.md §18.15): quatro ESCRITAS,
+  // cada uma com a capability de MESMO NOME (OFF por padrão, só usuário), `x-idempotency-key` = a `messageId` do "SIM".
+  // Só declaradas aqui; a conversa que resume o que vai gravar e espera o "SIM" é das tarefas seguintes.
+  "desempenho.checkin.responder",
+  "desempenho.checkin.lembrar",
+  "desempenho.um_a_um.agendar",
+  "desempenho.combinado.concluir",
 ] as const;
 export type VerboDeAcao = (typeof VERBOS_DE_ACAO)[number];
+
+/** Os quatro verbos de escrita do Desempenho (capability de mesmo nome cada). Espelha `VERBOS_DE_DESEMPENHO` do CM. */
+export const VERBOS_DE_DESEMPENHO = [
+  "desempenho.checkin.responder",
+  "desempenho.checkin.lembrar",
+  "desempenho.um_a_um.agendar",
+  "desempenho.combinado.concluir",
+] as const satisfies readonly VerboDeAcao[];
+export type VerboDeDesempenho = (typeof VERBOS_DE_DESEMPENHO)[number];
 
 /** Envio de proposta, de análise de crédito e de captação esperam mais; o resto, o teto comum. */
 export function timeoutDoVerbo(verb: VerboDeAcao): number {
   // `proposal.remind` notifica cada signatário na ClickSign: espera como o envio.
   // `proposal.send_owner` cria envelope/libera a assinatura na ClickSign: espera como o envio.
   if (verb === "proposal.send" || verb === "proposal.remind" || verb === "proposal.send_owner") return IMOBPRO_PROPOSAL_SEND_TIMEOUT_MS;
+  // `desempenho.checkin.lembrar` entrega o aviso em até 3 canais (sistema, e-mail, WhatsApp): espera como o envio.
+  if (verb === "desempenho.checkin.lembrar") return IMOBPRO_PROPOSAL_SEND_TIMEOUT_MS;
   if (verb === "captacao.send") return captacaoSendTimeoutMs();
   if (verb === "marketing.draft_render") return IMOBPRO_ESTUDIO_RENDER_TIMEOUT_MS;
   if (verb === "marketing.draft_proposals" || verb === "marketing.draft_adjust") return IMOBPRO_ESTUDIO_IA_TIMEOUT_MS;
@@ -168,6 +186,9 @@ async function executarAcaoDireta(params: {
     // recusa fica no cache de idempotência da chave e o replay devolve o mesmo 5xx.
     const erroDoCorpo = body && typeof body === "object" ? (body as Record<string, unknown>).error : undefined;
     const recusaCanonica = (params.verb === "proposal.remind" && erroDoCorpo === "lembrete_recusado") ||
+      // `desempenho.checkin.lembrar` 502 `falha_na_entrega`: nenhum canal entregou e o servidor LIBERA a reserva.
+      // É desfecho final ("não consegui entregar"); tratá-lo como incerto faria cada SIM reenviar e falhar de novo.
+      (params.verb === "desempenho.checkin.lembrar" && erroDoCorpo === "falha_na_entrega") ||
       (params.verb === "proposal.cancel" && erroDoCorpo === "cancelamento_falhou");
     if (res.status >= 500 && !naoConfigurado && !falhaDeEnvio && !recusaCanonica) {
       console.warn(`[acao] ${params.verb} ${res.status} na org ${params.orgId}`);

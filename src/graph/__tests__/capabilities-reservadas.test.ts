@@ -54,7 +54,7 @@ const corretor = {
 
 describe("capabilities reservadas do PR-O4cat (inertes)", () => {
   it("estão no catálogo, ao FIM e nesta ordem: posições 34, 35 e 36 (0-based)", () => {
-    expect(CAPABILITIES).toHaveLength(40);
+    expect(CAPABILITIES).toHaveLength(45);
     expect(CAPABILITIES.slice(34, 37)).toEqual([...CATALOGO_34_A_36]);
     CATALOGO_34_A_36.forEach((c, i) => expect(CAPABILITIES.indexOf(c)).toBe(34 + i));
   });

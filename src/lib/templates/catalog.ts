@@ -27,6 +27,11 @@
  * Desde 08/12/2026 (aprovado pelo Olavo), a autorização do iList
  * (`ilist_autorizacao_pendente`): o pedido para a pessoa decidir uma
  * atualização do anúncio do negócio.
+ * Atrás da chave `MAX_CHECKIN_TEMPLATE` (DESLIGADA por padrão, só `true` liga), os
+ * três avisos do check-in do Desempenho (`desempenho_checkin_aberto`,
+ * `desempenho_checkin_lembrete`, `desempenho_checkin_cobranca`, só para usuário da
+ * plataforma) saem pelo `max_negocio_andamento` já aprovado; desligada, ficam FORA
+ * DA RÉGUA, como antes. A escolha do template é do dono do produto.
  * Nenhum texto cita o nome do sistema. Tudo o mais é FORA DA RÉGUA: sai como texto livre dentro da
  * janela de 24h e, fora dela, não sai pelo WhatsApp (`templateDoKind` devolve
  * `null` e o outbox desiste). Não existe mais template genérico — ele fazia
@@ -369,6 +374,42 @@ const FAMILIAS = {
 };
 
 /**
+ * Avisos do check-in semanal do Desempenho (valores literais de
+ * `lib/desempenho/checkin/tipos.ts` do ContractMaker): a semana abriu, o
+ * lembrete do check-in sem resposta e o lembrete do gestor ao liderado.
+ */
+export const KINDS_DE_CHECKIN: readonly string[] = [
+  "desempenho_checkin_aberto",
+  "desempenho_checkin_lembrete",
+  "desempenho_checkin_cobranca",
+];
+
+/**
+ * Kinds que só podem ir para usuário da plataforma (corretor/gestor): o agente
+ * NUNCA dispara estes avisos para cliente nem para parte do negócio. O `/notify`
+ * recusa (403) e o `enqueue` lança, antes de qualquer gravação.
+ */
+export const KINDS_SO_PARA_USUARIO_DA_PLATAFORMA: readonly string[] = KINDS_DE_CHECKIN;
+
+/** Este `kind` pode ir para esta audiência? Só os kinds de `KINDS_SO_PARA_USUARIO_DA_PLATAFORMA` restringem. */
+export function audienciaPermitidaParaKind(kind: string | null | undefined, audience: string): boolean {
+  if (!kind || !KINDS_SO_PARA_USUARIO_DA_PLATAFORMA.includes(kind)) return true;
+  return audience === "platform_user";
+}
+
+/**
+ * Chave do mapeamento dos avisos do check-in para o template de negócio.
+ * DESLIGADA por padrão: só o valor exato `true` liga (mesma leitura de
+ * `MAX_EXTENDED_QUERIES`, por env, a cada chamada). A escolha do template é do
+ * dono do produto e ainda não foi feita.
+ */
+export const CHAVE_CHECKIN_TEMPLATE = "MAX_CHECKIN_TEMPLATE";
+
+export function templateDoCheckinLigado(): boolean {
+  return process.env[CHAVE_CHECKIN_TEMPLATE] === "true";
+}
+
+/**
  * `kind` → template. O que não está aqui é FORA DA RÉGUA (ver o topo).
  *
  * Mesma convenção do contractmaker: a versão da PARTE leva `_parte`. Pesquisa
@@ -586,6 +627,24 @@ for (const kind of [
 CATALOGO.participant_completed = FAMILIAS.formulario;
 CATALOGO.certidao_problem = FAMILIAS.certidaoAtencao;
 CATALOGO.certidao_batch_complete = FAMILIAS.certidoesConcluidas;
+
+/**
+ * Avisos do check-in semanal do Desempenho (27/12/2026, fatia 6c): FORA do
+ * `CATALOGO` de propósito, porque só valem com `MAX_CHECKIN_TEMPLATE=true`
+ * (`defDoKind`). Ligada, é o MESMO template já aprovado, nada novo na Meta: o
+ * ContractMaker manda `audience: "platform_user"`, o título ("Seu check-in fecha
+ * segunda às 12h") em {{3}} e `params: { prazo }`, sem `negocio` (o check-in não é
+ * de um negócio): {{4}} cai no fallback "em andamento" e o botão "Abrir negócio"
+ * leva ao `linkUrl`. Sem V5: não há `aviso`.
+ */
+const CATALOGO_DO_CHECKIN: Record<string, TemplateDef> = Object.fromEntries(
+  KINDS_DE_CHECKIN.map((kind) => [kind, FAMILIAS.negocio])
+);
+
+/** A definição v1 do `kind`: a do `CATALOGO` ou, com a chave ligada, a do check-in. */
+function defDoKind(kind: string): TemplateDef | undefined {
+  return CATALOGO[kind] ?? (templateDoCheckinLigado() ? CATALOGO_DO_CHECKIN[kind] : undefined);
+}
 
 // Sem vendedor cadastrado, a assinatura do proponente NÃO significa que
 // todos assinaram. O mesmo fato usa o template parcial, nunca completed.
@@ -1002,8 +1061,9 @@ export function todosOsTemplates(): TemplateDef[] {
  * não MARKETING (`outbox.ts`).
  */
 export function templatesDoKind(kind: string | null | undefined): TemplateDef[] {
-  if (!kind || !CATALOGO[kind]) return [];
-  return [V5[kind], V4[kind], V3[kind], V2[kind], CATALOGO[kind]].filter((d): d is TemplateDef => !!d);
+  const v1 = kind ? defDoKind(kind) : undefined;
+  if (!kind || !v1) return [];
+  return [V5[kind], V4[kind], V3[kind], V2[kind], v1].filter((d): d is TemplateDef => !!d);
 }
 
 /** O template preferido do `kind`, ou `null` quando o tipo está FORA DA RÉGUA. */

@@ -4,8 +4,12 @@ import { consultarEscopo, descartarSeVazou, subjectDe } from "@/lib/scope";
 import { lerPreferencias } from "@/lib/cm";
 import {
   lerDealDetalhado,
+  INDICADOR_DO_DESEMPENHO_MAX,
+  MES_DO_DESEMPENHO,
   PERIODOS_DE_METRICA,
   QUEBRAS_DE_METRICA,
+  SECOES_DO_DESEMPENHO,
+  type SecaoDoDesempenho,
   type DealDetalhadoBroker,
   type DealDetalhadoUser,
 } from "./scope-contract";
@@ -47,6 +51,7 @@ import {
   type TipoDeEnvio,
 } from "./documentos";
 import { lerCobranca, renderCobrancas, type CobrancaItem } from "./cobranca";
+import { lerDesempenho, renderDesempenho, semDesempenho } from "./desempenho";
 import { filtrarPorBusca, lerBusca } from "./busca";
 import { pedeEmAberto, propostaEncerrada } from "./estado-proposta";
 import { nomeDeNegocioCitado, resolverNegocioPorNome, type ResolucaoPorNome } from "./negocio-por-nome";
@@ -639,6 +644,10 @@ export async function despacharLeituras(params: {
       // Só `periodo` e `quebra`, ambos dentro do enum: `estado`, `numero`, `mais` e o resto do modelo somem.
       args = lerArgsDeMetrica(args);
     }
+    if (entrada.verb === "desempenho.get") {
+      // Só `secao`, `mes` e `indicador`, cada um dentro do contrato: o resto do modelo (cursor, filtro, ids) some.
+      args = lerArgsDeDesempenho(args);
+    }
     // Busca de negócio por nome: só o USUÁRIO manda o termo (o corretor comissionado nunca; a projeção dele
     // não tem título nem cliente). Aparado e cortado em 80; vazio some. O mesmo termo refiltra a resposta abaixo.
     let buscaLocal: string | null = null;
@@ -814,6 +823,25 @@ export async function despacharLeituras(params: {
       }
       const resumo = renderCobrancas(lidos as CobrancaItem[], r.truncated);
       resultados.push({ tool: chamada.name, items: [{ resumo, _untrusted: true }], truncated: r.truncated });
+      trilha.push({ name: chamada.name, args: chamada.args, outcome: "ok" });
+      continue;
+    }
+
+    // Desempenho da própria pessoa: o item é LIDO pelo contrato (campo proibido ou forma errada derruba a resposta
+    // inteira) e vira UM resumo montado por código; o modelo nunca vê o JSON do servidor, nem chave, nem ref.
+    // Vazio (negado, módulo desligado, sem permissão e fora da janela chegam iguais) vira a frase única.
+    if (entrada.verb === "desempenho.get") {
+      const lido = r.items.length === 1 ? lerDesempenho(r.items[0]) : null;
+      const pedido = lerArgsDeDesempenho(chamada.args);
+      if (r.items.length > 1 || (r.items.length === 1 && !lido) || (r.descartados ?? 0) > 0) {
+        // Sem o conteúdo do item no log: é dado da pessoa e de colegas.
+        console.error(`[despachante] desempenho.get fora do contrato na org ${params.identity.orgId}`);
+        resultados.push({ tool: chamada.name, items: null, truncated: false });
+        trilha.push({ name: chamada.name, args: chamada.args, outcome: "falha_na_consulta" });
+        continue;
+      }
+      // Metas, combinados e nomes do time são texto de terceiros (a org define os indicadores; o gestor escreve o combinado).
+      resultados.push({ tool: chamada.name, items: [lido ? { resumo: renderDesempenho(lido, pedido), _untrusted: true } : { resumo: semDesempenho(pedido) }], truncated: false });
       trilha.push({ name: chamada.name, args: chamada.args, outcome: "ok" });
       continue;
     }
@@ -1098,6 +1126,18 @@ export function lerArgsDeMetrica(args: Record<string, unknown> | undefined): { p
   return { ...(periodo ? { periodo } : {}), ...(quebra ? { quebra } : {}) };
 }
 
+/**
+ * Os argumentos que o servidor entende em `desempenho.get`: `secao` (enum do contrato), `mes` (`YYYY-MM` real) e
+ * `indicador` (texto de 1 a 80). Valor fora do contrato (ou outra chave) some e o servidor assume o padrão (metas,
+ * check-in e combinados do mês corrente). A mesma regra de `limparArgs`, aqui para o despachante dizer o que sai.
+ */
+export function lerArgsDeDesempenho(args: Record<string, unknown> | undefined): { secao?: SecaoDoDesempenho; mes?: string; indicador?: string } {
+  const secao = typeof args?.secao === "string" ? SECOES_DO_DESEMPENHO.find((s) => s === (args.secao as string).trim()) : undefined;
+  const mes = typeof args?.mes === "string" && MES_DO_DESEMPENHO.test(args.mes.trim()) ? args.mes.trim() : undefined;
+  const indicador = typeof args?.indicador === "string" ? args.indicador.trim().slice(0, INDICADOR_DO_DESEMPENHO_MAX).trim() : "";
+  return { ...(secao ? { secao } : {}), ...(mes ? { mes } : {}), ...(indicador ? { indicador } : {}) };
+}
+
 /** O item de `pending.summary` é o resumo (objeto), e não o `null` de "sem permissão". */
 function ehResumoDePendencias(v: unknown): boolean {
   return !!v && typeof v === "object" && !Array.isArray(v);
@@ -1132,7 +1172,7 @@ async function executarLeitura(params: {
   });
   if (!r) return null;
   // Rede de segurança da regra 5 — a projeção que VALE é a do servidor.
-  const seguros = descartarSeVazou(r.items, params.identity.kind);
+  const seguros = descartarSeVazou(r.items, params.identity.kind, params.entrada.verb);
   // `descartados`: quantos itens a rede removeu. Só o `deal.detail` lê (vazio por vazamento é FALHA, não "sem acesso").
   return { items: seguros, descartados: r.items.length - seguros.length, truncated: r.truncated, nextCursor: r.nextCursor, ...(r.clarification ? { clarification: r.clarification } : {}), ...(r.naoMedidos !== undefined ? { naoMedidos: r.naoMedidos } : {}), ...(r.motivo !== undefined ? { motivo: r.motivo } : {}) };
 }

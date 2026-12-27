@@ -5,7 +5,7 @@ import { deployProfile } from "@/lib/deploy-profile";
 import { enqueue } from "@/lib/outbox";
 import { toE164NoPlus } from "@/lib/phone";
 import { isOrgKnown } from "@/lib/orgs";
-import { parametroCurto, textoDoAvisoDeCredito } from "@/lib/templates/catalog";
+import { audienciaPermitidaParaKind, parametroCurto, textoDoAvisoDeCredito } from "@/lib/templates/catalog";
 import { avisoSchema, avisoParaAudiencia } from "@/lib/aviso/schema";
 
 export const dynamic = "force-dynamic";
@@ -99,6 +99,12 @@ export async function POST(req: NextRequest) {
   // O Newton só fala com usuário interno: aviso a parte do negócio é recusado
   // aqui, antes da fila (o `enqueue` repete a trava).
   if (p.audience === "deal_party" && deployProfile().agentKey === "newton") {
+    return NextResponse.json({ error: "audience_not_allowed" }, { status: 403 });
+  }
+
+  // Avisos do check-in do Desempenho: só para usuário da plataforma. O agente
+  // nunca dispara estes para cliente nem para parte do negócio.
+  if (!audienciaPermitidaParaKind(p.kind, p.audience)) {
     return NextResponse.json({ error: "audience_not_allowed" }, { status: 403 });
   }
 

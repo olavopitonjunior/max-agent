@@ -334,6 +334,13 @@ const CATALOGO_DO_IMOBPRO = [
   // Envio de documento ao WhatsApp de quem pede (PR3, par do contractmaker §19.5.1): posição 39, FIXA.
   // Nasce desligada, fora do padrão e NUNCA vai ao comissionado.
   "document.send",
+  // Desempenho pelo WhatsApp (fatia 6c, 27/12/2026, par do contractmaker §11.9 e §18.15): posições 40 a 44, FIXAS,
+  // ao FIM, nesta ordem. Nascem desligadas, fora do padrão e NUNCA vão ao comissionado.
+  "desempenho.get",
+  "desempenho.checkin.responder",
+  "desempenho.checkin.lembrar",
+  "desempenho.um_a_um.agendar",
+  "desempenho.combinado.concluir",
 ];
 
 describe("paridade do catálogo de capabilities", () => {
@@ -393,7 +400,7 @@ describe("paridade do catálogo de capabilities", () => {
   it("document.text.edit é a posição 38 do catálogo, logo depois de document.read (37)", () => {
     expect(CAPABILITIES[38]).toBe("document.text.edit");
     expect(CAPABILITIES[37]).toBe("document.read");
-    expect(CAPABILITIES).toHaveLength(40);
+    expect(CAPABILITIES).toHaveLength(45);
     expect([...CAPABILITIES]).toEqual(CATALOGO_DO_IMOBPRO);
   });
 
