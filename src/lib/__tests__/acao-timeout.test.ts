@@ -177,3 +177,28 @@ describe("proposal.remind / proposal.cancel: recusa canônica 5xx chega ao fluxo
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("desempenho.checkin.lembrar (Tarefa 10, rodada 1): entrega em 3 canais", () => {
+  beforeEach(() => { vi.stubEnv("MAX_EXTENDED_QUERIES", "true"); vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ org1: ["queries"] })); });
+  afterEach(() => { vi.unstubAllEnvs(); });
+  const responde = (status: number, body: Record<string, unknown>) =>
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status })));
+
+  it("falha_na_entrega 502 é desfecho FINAL (o servidor libera a reserva), não resultado incerto", async () => {
+    responde(502, { error: "falha_na_entrega" });
+    expect(await request("desempenho.checkin.lembrar")).toEqual({ status: 502, body: { error: "falha_na_entrega" } });
+  });
+  it("outro 5xx do lembrar segue incerto, e falha_na_entrega só vale no lembrar", async () => {
+    responde(500, { error: "boom" });
+    expect(await request("desempenho.checkin.lembrar")).toBeNull();
+    responde(502, { error: "falha_na_entrega" });
+    expect(await request("desempenho.um_a_um.agendar")).toBeNull();
+  });
+  it("o lembrar usa o orçamento de envio (25s não corta aos 8s)", async () => {
+    const fetch = upstream(25_000);
+    const result = request("desempenho.checkin.lembrar");
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(await result).toEqual({ status: 200, body: { enviada: true } });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
