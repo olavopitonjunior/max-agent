@@ -387,6 +387,16 @@ export const CAMPOS_PROIBIDOS_AO_BROKER = [
   // resposta viraria falha para o corretor sem proteger nada a mais.
 ] as const;
 
+/**
+ * Campos que a projeção do broker nunca pode conter, ALÉM da lista acima, por verbo (a lista geral é de dado de
+ * cliente; esta é de dado de colega e de gestor). `desempenho.get`: `anotacaoReservada` (nota do gestor) e `linhas`
+ * (ranking e lista de colegas; o servidor só manda a posição, o total e o número da própria pessoa). O broker nem
+ * recebe o verbo (`{items:[]}`): se vier algo, é regressão do servidor e a linha é descartada.
+ */
+export const CAMPOS_PROIBIDOS_POR_VERBO: Partial<Record<ScopeQueryVerb, readonly string[]>> = {
+  "desempenho.get": ["anotacaoReservada", "linhas"],
+};
+
 export interface ScopeQueryResponse<T> {
   items: T[];
   truncated?: boolean;

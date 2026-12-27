@@ -6,6 +6,7 @@ import { normalizeBrPhone } from "./phone";
 import { fetchWithTimeout, imobproBase, IMOBPRO_TIMEOUT_MS, IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS } from "./http";
 import {
   CAMPOS_PROIBIDOS_AO_BROKER,
+  CAMPOS_PROIBIDOS_POR_VERBO,
   ESTADOS_DE_PROPOSTA,
   INDICADOR_DO_DESEMPENHO_MAX,
   MES_DO_DESEMPENHO,
@@ -129,7 +130,7 @@ export async function consultarEscopo(params: {
     // `document.send`: `motivo` ausente OU string; qualquer outro tipo (null, número) é resposta fora do contrato.
     if (params.verb === "document.send" && r.motivo !== undefined && typeof r.motivo !== "string") return null;
     runEvent("tool.completed", params.verb, { count: r.items.length, truncated: r.truncated === true });
-    return { items: descartarSeVazou(r.items, params.subject.kind), truncated: r.truncated === true, ...(typeof r.nextCursor === "string" ? { nextCursor: r.nextCursor } : {}), ...(Number.isInteger(r.naoMedidos) && (r.naoMedidos as number) >= 0 ? { naoMedidos: r.naoMedidos as number } : {}), ...(params.verb === "document.send" && typeof r.motivo === "string" ? { motivo: r.motivo } : {}) };
+    return { items: descartarSeVazou(r.items, params.subject.kind, params.verb), truncated: r.truncated === true, ...(typeof r.nextCursor === "string" ? { nextCursor: r.nextCursor } : {}), ...(Number.isInteger(r.naoMedidos) && (r.naoMedidos as number) >= 0 ? { naoMedidos: r.naoMedidos as number } : {}), ...(params.verb === "document.send" && typeof r.motivo === "string" ? { motivo: r.motivo } : {}) };
   } catch (err) {
     console.warn(
       `[scope] ${params.verb} falhou na org ${params.orgId}:`,
@@ -155,10 +156,18 @@ export async function consultarEscopo(params: {
  * lista, o filtro some e a pessoa recebe todas. O `estado` de negócio é nome
  * de etapa (texto livre por org) e segue intocado.
  */
-/** Chaves que cada verbo de proposta aceita do modelo/despachante. Verbo fora daqui: sem lista (comportamento antigo). */
-const ARGS_DE_PROPOSTA: Partial<Record<ScopeQueryVerb, readonly string[]>> = {
+/**
+ * Chaves que cada verbo de lista fechada aceita do modelo/despachante (verbos de proposta e `desempenho.get`). Verbo
+ * fora daqui: sem lista (comportamento antigo).
+ *
+ * `desempenho.get`: o zod da rota do ContractMaker não é estrito e descarta em silêncio o que não conhece (a
+ * consulta voltaria vazia, lida como "não tenho metas"), e valor de chave que ele conhece fora da forma é 400. Só
+ * `secao`, `mes` e `indicador` seguem; `filtro`, `cursor`, `limite`, `mais`, `corretorId` e o resto somem.
+ */
+const ARGS_POR_VERBO: Partial<Record<ScopeQueryVerb, readonly string[]>> = {
   "proposal.list": ["estado", "limite"],
   "proposal.detail": ["proposta_id"],
+  "desempenho.get": ["secao", "mes", "indicador"],
 };
 
 export function limparArgs(
@@ -171,7 +180,7 @@ export function limparArgs(
   // recusa (400) valor fora da forma em chaves que ele conhece (`filtro` fora do
   // enum, `cursor` > 512, `blocos`...): um campo "por preencher" do modelo derrubava a
   // consulta inteira, que voltava como `falha_na_consulta`.
-  const permitidas = verb ? ARGS_DE_PROPOSTA[verb] : undefined;
+  const permitidas = verb ? ARGS_POR_VERBO[verb] : undefined;
   for (const [chave, valor] of Object.entries(args ?? {})) {
     if (permitidas && !permitidas.includes(chave)) continue;
     if (valor === null || valor === undefined) continue;
@@ -255,9 +264,12 @@ export function subjectDe(identity: Candidate): ScopeSubject {
  */
 export function descartarSeVazou(
   items: unknown[],
-  kind: "user" | "broker"
+  kind: "user" | "broker",
+  /** O verbo da consulta: acrescenta os campos proibidos DELE (`CAMPOS_PROIBIDOS_POR_VERBO`). Sem verbo, só a lista geral. */
+  verb?: ScopeQueryVerb
 ): unknown[] {
   if (kind !== "broker") return items;
+  const proibidos: readonly string[] = [...CAMPOS_PROIBIDOS_AO_BROKER, ...((verb && CAMPOS_PROIBIDOS_POR_VERBO[verb]) || [])];
   /**
    * Varre em PROFUNDIDADE, não só o topo.
    *
@@ -270,7 +282,7 @@ export function descartarSeVazou(
   const achaProibido = (v: unknown): string[] => {
     if (!v || typeof v !== "object") return [];
     if (Array.isArray(v)) return v.flatMap(achaProibido);
-    const aqui = CAMPOS_PROIBIDOS_AO_BROKER.filter((c) => Object.hasOwn(v, c));
+    const aqui = proibidos.filter((c) => Object.hasOwn(v, c));
     return [...aqui, ...Object.values(v).flatMap(achaProibido)];
   };
 
