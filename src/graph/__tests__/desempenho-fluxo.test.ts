@@ -613,6 +613,7 @@ describe("(g) erros do servidor viram frase, sem código nem id", () => {
     ["desempenho.um_a_um.agendar", 404, { error: "nao_encontrado" }, /Não encontrei essa pessoa/],
     ["desempenho.combinado.concluir", 404, { error: "nao_encontrado" }, /combinado não está mais disponível/],
     ["desempenho.checkin.lembrar", 409, { error: "canais_desligados" }, /canais de aviso dessa pessoa estão desligados/],
+    ["desempenho.checkin.lembrar", 502, { error: "falha_na_entrega" }, /Não consegui entregar o lembrete agora\. Tente de novo mais tarde\./],
     ["desempenho.combinado.concluir", 409, { error: "cancelado" }, /combinado foi cancelado/],
     ["desempenho.combinado.concluir", 409, { error: "ja_concluido" }, /já estava marcado como feito/],
     ["desempenho.um_a_um.agendar", 400, { error: "data_invalida" }, /não aceitou essa data/],
@@ -648,7 +649,7 @@ describe("(g) erros do servidor viram frase, sem código nem id", () => {
     for (const [verbo, status, body] of CASOS) {
       const t = textoDoErroDeDesempenho(verbo, status, body);
       expect(t.toLowerCase()).not.toContain("cobran");
-      expect(t).not.toMatch(/checkin_fechado|fora_do_escopo|sem_checkin|nao_encontrado|canais_desligados|pergunta_invalida|kd-\d/);
+      expect(t).not.toMatch(/checkin_fechado|fora_do_escopo|sem_checkin|nao_encontrado|canais_desligados|pergunta_invalida|falha_na_entrega|kd-\d/);
     }
   });
 
@@ -721,5 +722,157 @@ describe("pedidoDeEscritaDeDesempenho", () => {
     expect(pedidoDeEscritaDeDesempenho("criar_atividade", {})).toBeNull();
     expect(pedidoDeEscritaDeDesempenho("constructor", {})).toBeNull();
     expect(pedidoDeEscritaDeDesempenho("toString", {})).toBeNull();
+  });
+});
+
+// ─── Rodada 1 da revisão ──────────────────────────────────────────────────
+
+const FECHA_EM = Date.parse("2026-12-28T15:00:00.000Z"); // o `fechaEm` da fixture do check-in
+
+describe("R1-1: falha_na_entrega do lembrar é desfecho FINAL (o servidor libera a reserva)", () => {
+  const FALHA = { status: 502, body: { error: "falha_na_entrega" } };
+
+  it("o SIM que recebe falha_na_entrega limpa o fluxo, diz que não entregou e não expõe o código", async () => {
+    const d = deps({ leitura: { ok: true, desempenho: doTime() }, acao: FALHA });
+    const f = await abrir(LEMBRAR("Ana Souza"), d);
+    const r = await conduzirDesempenho(f, ctx("sim", { messageId: "wamid.S1" }), d);
+    expect(r).toMatchObject({ fluxo: null, reply: "Não consegui entregar o lembrete agora. Tente de novo mais tarde." });
+    expect((r as { reply: string }).reply).not.toMatch(/falha_na_entrega|502/);
+    expect(d.acao).toHaveBeenCalledTimes(1);
+  });
+
+  it("só falha_na_entrega do lembrar é final: 502 sem esse código, ou em outro verbo, segue incerto com a chave", async () => {
+    const outro = deps({ leitura: { ok: true, desempenho: doTime() }, acao: { status: 502, body: { error: "outra" } } });
+    const f = await abrir(LEMBRAR("Ana Souza"), outro);
+    expect(((await conduzirDesempenho(f, ctx("sim"), outro)) as { fluxo: FluxoDesempenho }).fluxo.chave).toBeDefined();
+    const agendar = deps({ leitura: { ok: true, desempenho: doTime() }, acao: FALHA });
+    const g = await abrir(AGENDAR("Ana Souza", "2026-12-30"), agendar);
+    expect(((await conduzirDesempenho(g, ctx("sim"), agendar)) as { fluxo: FluxoDesempenho }).fluxo.chave).toBeDefined();
+  });
+});
+
+describe("R1-2: responder não grava na semana seguinte (fechaEm do check-in lido)", () => {
+  const checkin = () => deps({ leitura: { ok: true, desempenho: doCheckin() }, acao: { status: 200, body: { ok: true } } });
+  const PEDIDO = RESPONDER([{ indicador: "Ligações", valor: 4 }]);
+  const FECHOU = /A janela desta semana já fechou/;
+
+  it("o fluxo guarda o fechaEm do check-in lido, e só o responder o guarda", async () => {
+    const f = await abrir(PEDIDO, checkin());
+    expect(f.fechaEm).toBe(FECHA_EM);
+    const l = await abrir(LEMBRAR("Ana Souza"), deps({ leitura: { ok: true, desempenho: doTime() } }));
+    expect(l.fechaEm).toBeUndefined();
+  });
+
+  it("SIM antes do fechamento chama o verbo", async () => {
+    const d = checkin();
+    const f = await abrir(PEDIDO, d);
+    await conduzirDesempenho(f, ctx("sim", { agora: FECHA_EM - 1 }), d);
+    expect(d.acao).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([0, 1, 3_600_000])("SIM no fechamento ou depois (+%i ms) NÃO chama o verbo, limpa o fluxo e diz que a janela fechou", async (depois) => {
+    const d = checkin();
+    const f = await abrir(PEDIDO, d);
+    const r = await conduzirDesempenho(f, ctx("sim", { agora: FECHA_EM + depois }), d);
+    expect(r).toMatchObject({ fluxo: null });
+    expect((r as { reply: string }).reply).toMatch(FECHOU);
+    expect(d.acao).not.toHaveBeenCalled();
+  });
+
+  it("retry após resposta incerta, já depois do fechamento, NÃO chama o verbo e limpa o fluxo", async () => {
+    const d = deps({ leitura: { ok: true, desempenho: doCheckin() }, acao: null as never });
+    const f = await abrir(PEDIDO, d);
+    const incerto = await conduzirDesempenho(f, ctx("sim", { agora: FECHA_EM - 1000, messageId: "wamid.S1" }), d);
+    expect(d.acao).toHaveBeenCalledTimes(1);
+    const guardado = (incerto as { fluxo: FluxoDesempenho }).fluxo;
+    expect(guardado.chave?.valor).toBe("wamid.S1");
+    const r = await conduzirDesempenho(guardado, ctx("sim", { agora: FECHA_EM + 1000, messageId: "wamid.S2" }), d);
+    expect(r).toMatchObject({ fluxo: null });
+    expect((r as { reply: string }).reply).toMatch(FECHOU);
+    expect(d.acao).toHaveBeenCalledTimes(1);
+  });
+
+  it("SIM depois do fechamento num resumo rebaixado também não reapresenta nem escreve", async () => {
+    const d = checkin();
+    const f = rebaixarDesempenho(await abrir(PEDIDO, d));
+    const r = await conduzirDesempenho(f, ctx("sim", { agora: FECHA_EM + 1 }), d);
+    expect(r).toMatchObject({ fluxo: null });
+    expect(d.acao).not.toHaveBeenCalled();
+  });
+
+  it("sem fechaEm na leitura não há check-in aberto: nada de resumo", async () => {
+    const d = deps({ leitura: { ok: true, desempenho: doCheckin({ fechaEm: null }) } });
+    const r = await iniciarDesempenho(PEDIDO, ctx("x"), d);
+    expect(r.fluxo).toBeNull();
+    expect(r.reply).not.toContain("Confirma");
+    expect(r.reply).toMatch(/check-in aberto|janela/);
+    expect(d.acao).not.toHaveBeenCalled();
+  });
+
+  it("o fechaEm já passado na leitura também não gera resumo", async () => {
+    const d = checkin();
+    const r = await iniciarDesempenho(PEDIDO, ctx("x", { agora: FECHA_EM + 1 }), d);
+    expect(r.fluxo).toBeNull();
+    expect(r.reply).toMatch(/janela do check-in desta semana já fechou/);
+  });
+});
+
+describe("R1-3: nome exato não vence sem perguntar quando há outros candidatos", () => {
+  const COM_ANA = doTime([
+    { ref: "u-1", nome: "Ana", checkinAberto: true, podeLembrar: true },
+    { ref: "u-2", nome: "Ana Souza", checkinAberto: true, podeLembrar: true },
+  ]);
+
+  it.each([
+    ["lembrar", LEMBRAR("Ana")],
+    ["agendar", AGENDAR("Ana", "2026-12-30")],
+  ])("%s: 'Ana' existe e 'Ana Souza' também: pergunta qual, listando as duas", async (_n, pedido) => {
+    const d = deps({ leitura: { ok: true, desempenho: COM_ANA } });
+    const r = await iniciarDesempenho(pedido, ctx("x"), d);
+    expect(r.fluxo).toBeNull();
+    expect(r.reply).toBe("Qual delas: Ana ou Ana Souza? Responda com o nome completo.");
+  });
+
+  it("o nome completo digitado inteiro ('Ana Souza') escolhe essa pessoa, sem pergunta em laço", async () => {
+    const d = deps({ leitura: { ok: true, desempenho: COM_ANA } });
+    const r = await iniciarDesempenho(LEMBRAR("Ana Souza"), ctx("x"), d);
+    expect((r.fluxo as FluxoDesempenho).args).toEqual({ corretorId: "u-2" });
+  });
+
+  it("nome único de uma palavra sem outro candidato continua escolhendo sem perguntar", async () => {
+    const d = deps({ leitura: { ok: true, desempenho: doTime([{ ref: "u-1", nome: "Ana", checkinAberto: true, podeLembrar: true }, { ref: "u-5", nome: "Bruno Dias", checkinAberto: true, podeLembrar: true }]) } });
+    expect(((await iniciarDesempenho(LEMBRAR("Ana"), ctx("x"), d)).fluxo as FluxoDesempenho).args).toEqual({ corretorId: "u-1" });
+  });
+});
+
+describe("R1-4: o resumo mostra a observação INTEIRA que será gravada", () => {
+  it("observação de 480 caracteres aparece inteira no resumo e é a mesma dos args", async () => {
+    const obs = `${"semana boa ".repeat(45)}fim`.slice(0, 480); // acima dos 280 do `texto()` genérico e dos 120 de antes
+    const d = deps({ leitura: { ok: true, desempenho: doCheckin() } });
+    const r = await iniciarDesempenho(RESPONDER([{ indicador: "Ligações", valor: 4 }], obs), ctx("x"), d);
+    expect(r.reply).toContain(`«${obs.trim()}»`);
+    expect((r.fluxo as FluxoDesempenho).args.observacao).toBe(obs.trim());
+  });
+
+  it("o que o resumo mostra é o que grava: formatação forjada sai dos dois", async () => {
+    const d = deps({ leitura: { ok: true, desempenho: doCheckin() } });
+    const r = await iniciarDesempenho(RESPONDER([{ indicador: "Ligações", valor: 4 }], "*bom*\nmês"), ctx("x"), d);
+    expect(r.reply).toContain("«bom mês»");
+    expect((r.fluxo as FluxoDesempenho).args.observacao).toBe("bom mês");
+  });
+});
+
+describe("R1-5: nome de indicador que normaliza para vazio nunca casa", () => {
+  const comVazio = () => deps({ leitura: { ok: true, desempenho: doCheckin({ perguntas: [...PERGUNTAS, { chave: "kd-9", nome: "***", pergunta: "?", valor: null }] }) } });
+
+  it("'reuniões' não casa com o indicador '***' (nome vazio depois de normalizado)", async () => {
+    const r = await iniciarDesempenho(RESPONDER([{ indicador: "reuniões", valor: 3 }]), ctx("x"), comVazio());
+    expect(r.fluxo).toBeNull();
+    expect(r.reply).toMatch(/Não achei o indicador/);
+  });
+
+  it("e não atrapalha um nome verdadeiro: 'Visitas' continua achando só Visitas", async () => {
+    const r = await iniciarDesempenho(RESPONDER([{ indicador: "Visitas", valor: 3 }]), ctx("x"), comVazio());
+    expect((r.fluxo as FluxoDesempenho).args).toEqual({ respostas: [{ chave: "kd-2", valor: 3 }] });
   });
 });
