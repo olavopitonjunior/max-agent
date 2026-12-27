@@ -66,6 +66,9 @@ export const TEXTO_DESEMPENHO_CONFERIR =
   "Responda SIM para eu conferir o pedido anterior antes de começar outro. Ele pode já ter sido registrado; não vou repetir a escrita.";
 export const TEXTO_DESEMPENHO_INCERTO = "Ainda não confirmei o resultado. Responda SIM para verificar o mesmo pedido, sem repeti-lo.";
 export const TEXTO_DESEMPENHO_CANCELADO = "Cancelei: nada foi alterado. Se ainda quiser, é só pedir de novo.";
+/** O SIM chegou depois do fechamento e havia tentativa anterior sem resposta: pode ter gravado. */
+export const TEXTO_DESEMPENHO_FECHOU_SEM_CONFIRMAR =
+  "A janela desta semana já fechou e não consegui confirmar se a sua resposta anterior foi registrada. Confira no sistema.";
 /** Nenhum canal entregou o lembrete (502 `falha_na_entrega`): desfecho final, o servidor libera a reserva. */
 export const TEXTO_DESEMPENHO_LEMBRETE_NAO_ENTREGUE = "Não consegui entregar o lembrete agora. Tente de novo mais tarde.";
 /** Falha genérica: nunca expõe código de erro nem id. */
@@ -321,7 +324,13 @@ function acharLiderado(consulta: unknown, time: LiderLido[], acao: string): Acha
     if (iguais) {
       return { ok: false, reply: "Há mais de uma pessoa com esse mesmo nome no seu time, e não consigo distinguir por aqui. Faça pela tela do sistema; nada foi alterado." };
     }
-    return { ok: false, reply: `Qual delas: ${listar(candidatos.map((p) => curto(p.nome, 60)))}? Responda com o nome completo.` };
+    const pergunta = `Qual delas: ${listar(candidatos.map((p) => curto(p.nome, 60)))}? Responda com o nome completo.`;
+    // O nome digitado é idêntico ao de uma pessoa E prefixo de outras: quem procura a de nome idêntico não tem como
+    // desempatar por aqui (repetir o mesmo nome volta à pergunta), então a saída é a tela.
+    if (exatos.length > 0) {
+      return { ok: false, reply: `${pergunta} Se for a pessoa cadastrada só como "${curto(texto(consulta), 40)}", faça pela tela do sistema: por aqui não consigo distingui-la da outra. Nada foi alterado.` };
+    }
+    return { ok: false, reply: pergunta };
   }
   return { ok: true, item: candidatos[0]! };
 }
@@ -424,8 +433,9 @@ function objetos(v: unknown): Array<Record<string, unknown>> {
 
 /**
  * Recusas do servidor → frase fixa. Nada aqui afirma que a operação aconteceu, nenhuma frase expõe código de erro nem
- * id, e código desconhecido cai na frase genérica de falha. 5xx/timeout nunca chegam aqui: `acao.ts` os devolve como
- * `null` (escrita incerta, tratada em `conduzirDesempenho`).
+ * id, e código desconhecido cai na frase genérica de falha. 5xx/timeout em geral não chegam aqui: `acao.ts` os devolve
+ * como `null` (escrita incerta, tratada em `conduzirDesempenho`). Exceção: o 502 `falha_na_entrega` do `lembrar` é
+ * desfecho final e chega com o corpo, por isso tem frase própria abaixo.
  */
 export function textoDoErroDeDesempenho(verbo: VerboDeDesempenho, status: number, body: Record<string, unknown>): string {
   const erro = String(body.error ?? "");
@@ -524,8 +534,12 @@ export async function conduzirDesempenho(f: FluxoDesempenho, ctx: ContextoDoTurn
 
   // O `responder` não leva a semana nos args: o servidor usa o check-in vigente NO MOMENTO do SIM. Em todo SIM
   // (primeiro ou repetido) a janela lida precisa ainda estar aberta; senão o registro cairia na semana seguinte.
+  // NUNCA reenvia depois do fechamento: sem a resposta guardada o servidor pegaria o check-in da semana NOVA. Se
+  // havia tentativa incerta (chave), ela pode ter gravado: a frase não afirma nem que gravou nem que não gravou.
   if (f.verbo === "desempenho.checkin.responder" && f.fechaEm !== undefined && ctx.agora >= f.fechaEm) {
-    return resposta(null, textoDoErroDeDesempenho(f.verbo, 409, { error: "checkin_fechado" }), "desempenho_erro_409");
+    return f.chave
+      ? resposta(null, TEXTO_DESEMPENHO_FECHOU_SEM_CONFIRMAR, "desempenho_checkin_fechado_incerto")
+      : resposta(null, textoDoErroDeDesempenho(f.verbo, 409, { error: "checkin_fechado" }), "desempenho_erro_409");
   }
 
   // `resumo` (rebaixado por interrupção): o SIM só reapresenta, nunca escreve. Com a chave em mãos (escrita incerta)
