@@ -227,9 +227,24 @@ export const CAPABILITIES = [
    * escopo e permissão da tela, e devolve um link assinado de 10 minutos; o arquivo só sai para a
    * PRÓPRIA pessoa que pediu. Nasce DESLIGADA e FORA do `POLITICA_PADRAO` do ImobPro, e só para
    * `kind: "user"` (`SO_USUARIO`): o corretor comissionado nunca a recebe, nem por `brokerDefault`
-   * nem por `byRecipient.allow`. Posição 39 (0-based), FIXA, a última deste lado.
+   * nem por `byRecipient.allow`. Posição 39 (0-based), FIXA.
    */
   "document.send",
+  /**
+   * Desempenho pelo WhatsApp (fatia 6c, 27/12/2026, par do contractmaker `MAX_CAPABILITIES`, max.md
+   * §11.9 e §18.15): `desempenho.get` é a leitura das próprias metas, check-ins, combinados do 1:1 e
+   * posição no ranking (a lista do time só para quem lidera); as outras quatro são ESCRITAS (responder
+   * o check-in, lembrar o check-in de um liderado, agendar 1:1 e marcar combinado como feito), sempre
+   * proposta + confirmação humana. Todas nascem DESLIGADAS: FORA do `POLITICA_PADRAO` do ImobPro e do
+   * `brokerDefault`, a org liga uma a uma em `/admin/max`, e só para `kind: "user"` (`SO_USUARIO`): o
+   * corretor comissionado nunca as recebe. Posições 40, 41, 42, 43 e 44 (0-based), FIXAS, ao FIM,
+   * nesta ordem: NUNCA reordenar nem inserir antes.
+   */
+  "desempenho.get",
+  "desempenho.checkin.responder",
+  "desempenho.checkin.lembrar",
+  "desempenho.um_a_um.agendar",
+  "desempenho.combinado.concluir",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -269,7 +284,16 @@ export interface MaxPolicy {
  * de um override ou o `brokerDefault` as listarem não as concede a ele. O
  * servidor também recusa; esta é a segunda trava, do lado que oferece.
  */
-const SO_USUARIO: ReadonlySet<Capability> = new Set<Capability>(["document.read", "document.text.edit", "document.send"]);
+const SO_USUARIO: ReadonlySet<Capability> = new Set<Capability>([
+  "document.read",
+  "document.text.edit",
+  "document.send",
+  "desempenho.get",
+  "desempenho.checkin.responder",
+  "desempenho.checkin.lembrar",
+  "desempenho.um_a_um.agendar",
+  "desempenho.combinado.concluir",
+]);
 
 /**
  * Capability desconhecida é IGNORADA, não é erro.
