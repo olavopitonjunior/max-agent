@@ -1655,6 +1655,9 @@ export function ferramentasDoTurno(params: {
     (e): e is EntradaDeEscrita =>
       e.tipo === "escrita" &&
       escritaPermitida(e, params.identity, params.policy) &&
+      // As escritas do Desempenho só são oferecidas onde a LEITURA do Desempenho é (`queries`: flag global + org
+      // selecionada): sem isto a pessoa pediria a escrita, o modelo a chamaria e ouviria uma frase de erro.
+      (!TOOLS_DE_DESEMPENHO_ESCRITA.includes(e) || featureEnabled("queries", params.identity.orgId)) &&
       (e.combina(params.texto) || (!!params.textoAnterior && e.combina(params.textoAnterior)))
   );
   const leiturasDosPacks = registro.filter(
