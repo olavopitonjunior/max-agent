@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CATALOGO,
   KINDS_ATIVIDADE,
@@ -90,9 +90,6 @@ describe("a régua do Olavo (01/10/2026)", () => {
         "deal_form_reminder",
         "deal_portal_comment",
         "deal_stage_change",
-        "desempenho_checkin_aberto",
-        "desempenho_checkin_cobranca",
-        "desempenho_checkin_lembrete",
         "envelope_email_failed",
         "envelope_refused",
         "envelope_signed",
@@ -890,22 +887,47 @@ describe("famílias de avisos da equipe (fora_da_regua, 25/10/2026)", () => {
     expect(parametrosDoCorpo(def, { ...linha, params: null })[3]).toBe("em andamento");
   });
 
-  it("avisos do check-in do Desempenho reusam max_negocio_andamento (nenhum template novo para a Meta): título em {{3}}, `em andamento` em {{4}}, botão no linkUrl", () => {
+  describe("avisos do check-in do Desempenho (chave MAX_CHECKIN_TEMPLATE, desligada por padrão)", () => {
     const kinds = ["desempenho_checkin_aberto", "desempenho_checkin_lembrete", "desempenho_checkin_cobranca"];
-    for (const k of kinds) {
-      const def = templateDoKind(k)!;
-      expect(def, k).toBe(templateDoKind("stage_change"));
-      expect(templatesDoKind(k).map((d) => d.name), k).toEqual(["max_negocio_andamento"]);
-      // Só o V5 (que exige `aviso` v1, que o ContractMaker não manda aqui) ficaria à frente: não existe para estes kinds.
-      expect(templatesDoKindComV5(k).map((d) => d.name), k).toEqual(["max_negocio_andamento"]);
-      // Corpo do ContractMaker: `params: { prazo }`, sem `negocio` (o check-in não é de um negócio).
-      const linha = { ...base, title: "Seu check-in fecha segunda às 12h", params: { prazo: "segunda às 12h" } };
-      expect(templateUsavel(def, linha), k).toBe(true);
-      const ps = parametrosDoCorpo(def, linha);
-      expect(ps[2], k).toBe("Seu check-in fecha segunda às 12h");
-      expect(ps[3], k).toBe("em andamento");
-      expect(botoesDaLinha(def, "r1"), k).toEqual([{ tipo: "url", param: "r1" }]);
-    }
+    afterEach(() => vi.unstubAllEnvs());
+
+    it.each([["ausente", undefined], ["vazia", ""], ["false", "false"], ["1", "1"], ["TRUE", "TRUE"]])(
+      "chave %s: FORA DA RÉGUA, como antes (sem template, nem em `CATALOGO`)",
+      (_n, valor) => {
+        if (valor === undefined) vi.stubEnv("MAX_CHECKIN_TEMPLATE", undefined as unknown as string);
+        else vi.stubEnv("MAX_CHECKIN_TEMPLATE", valor);
+        for (const k of kinds) {
+          expect(templateDoKind(k), k).toBeNull();
+          expect(templatesDoKind(k), k).toEqual([]);
+          expect(templatesDoKindComV5(k), k).toEqual([]);
+          expect(CATALOGO[k], k).toBeUndefined();
+        }
+      }
+    );
+
+    it("chave ligada (true): reusam max_negocio_andamento (nenhum template novo para a Meta): título em {{3}}, `em andamento` em {{4}}, botão no linkUrl", () => {
+      vi.stubEnv("MAX_CHECKIN_TEMPLATE", "true");
+      for (const k of kinds) {
+        const def = templateDoKind(k)!;
+        expect(def, k).toBe(templateDoKind("stage_change"));
+        expect(templatesDoKind(k).map((d) => d.name), k).toEqual(["max_negocio_andamento"]);
+        // Só o V5 (que exige `aviso` v1, que o ContractMaker não manda aqui) ficaria à frente: não existe para estes kinds.
+        expect(templatesDoKindComV5(k).map((d) => d.name), k).toEqual(["max_negocio_andamento"]);
+        // Corpo do ContractMaker: `params: { prazo }`, sem `negocio` (o check-in não é de um negócio).
+        const linha = { ...base, title: "Seu check-in fecha segunda às 12h", params: { prazo: "segunda às 12h" } };
+        expect(templateUsavel(def, linha), k).toBe(true);
+        const ps = parametrosDoCorpo(def, linha);
+        expect(ps[2], k).toBe("Seu check-in fecha segunda às 12h");
+        expect(ps[3], k).toBe("em andamento");
+        expect(botoesDaLinha(def, "r1"), k).toEqual([{ tipo: "url", param: "r1" }]);
+      }
+    });
+
+    it("ligar a chave não muda o template dos outros kinds nem a lista de templates a submeter", () => {
+      const antes = todosOsTemplates().map((t) => t.name).sort();
+      vi.stubEnv("MAX_CHECKIN_TEMPLATE", "true");
+      expect(todosOsTemplates().map((t) => t.name).sort()).toEqual(antes);
+    });
   });
 
   it("nenhum kind de parte (`*_parte`) usa template de família: família é só para a equipe", () => {

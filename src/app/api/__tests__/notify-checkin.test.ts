@@ -35,6 +35,9 @@ const TIPO_CHECKIN_LEMBRETE = "desempenho_checkin_lembrete";
 const TIPO_CHECKIN_COBRANCA = "desempenho_checkin_cobranca";
 const KINDS = [TIPO_CHECKIN_ABERTO, TIPO_CHECKIN_LEMBRETE, TIPO_CHECKIN_COBRANCA] as const;
 
+/** `absoluteNotificationLink("/desempenho?aba=checkin", { orgId })` do ContractMaker: `/abrir?org=…&to=…` com o `to` codificado por `encodeURIComponent`. */
+const LINK_DO_CHECKIN = `https://trio.imobpro.ia.br/abrir?org=org1&to=${encodeURIComponent("/desempenho?aba=checkin")}`;
+
 /** O corpo que `dispatchWhatsappNotify("max", …)` do ContractMaker manda: sem `aviso`, com `params: { prazo }`, sem negócio. */
 function corpoDoContractMaker(kind: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -44,7 +47,7 @@ function corpoDoContractMaker(kind: string, extra: Record<string, unknown> = {})
     recipientName: "Ana Corretora",
     title: "Seu check-in fecha segunda às 12h",
     body: "Ainda dá tempo de responder as 3 perguntas da semana.",
-    linkUrl: "https://trio.imobpro.ia.br/desempenho/checkin",
+    linkUrl: LINK_DO_CHECKIN,
     dealId: null,
     orgName: "RE/MAX Trio",
     dedupeKey: `checkin:chk1:${kind}`,
@@ -112,6 +115,21 @@ describe("POST /api/notify × avisos do check-in", () => {
     expect(res.status).toBe(403);
     expect(enfileira).not.toHaveBeenCalled();
   });
+
+  it.each([["desligada", "false"], ["ligada", "true"]])(
+    "a trava de audiência não depende de MAX_CHECKIN_TEMPLATE (%s)",
+    async (_n, valor) => {
+      vi.stubEnv("MAX_CHECKIN_TEMPLATE", valor);
+      const ok = await postar(corpoDoContractMaker(TIPO_CHECKIN_ABERTO));
+      expect(ok.status).toBe(202);
+      enfileira.mockClear();
+      for (const audience of ["deal_party", "deal_broker"]) {
+        const res = await postar(corpoDoContractMaker(TIPO_CHECKIN_ABERTO, { audience }));
+        expect(res.status).toBe(403);
+      }
+      expect(enfileira).not.toHaveBeenCalled();
+    }
+  );
 
   it("a trava é só dos kinds do check-in: deal_party segue valendo para os demais kinds", async () => {
     const res = await postar(corpoDoContractMaker("form_completed_parte", { audience: "deal_party", dealId: "cmx1" }));

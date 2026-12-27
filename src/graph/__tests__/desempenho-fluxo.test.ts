@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import type { Capability } from "../policy";
 import { VERBOS_DE_DESEMPENHO, type VerboDeDesempenho } from "@/lib/acao";
 import { autorizarChamada } from "../despachante";
@@ -107,9 +107,29 @@ describe("sem a capability do verbo nada é oferecido, resumido nem chamado", ()
     expect(entradas.map((e) => e.nome)).not.toContain(nome);
   });
 
-  it.each(Object.keys(FRASES))("%s é oferecida a usuário com a capability do próprio verbo", (nome) => {
-    const { entradas } = ferramentasDoTurno({ policy: POLITICA, texto: FRASES[nome]!, identity: usuario });
-    expect(entradas.map((e) => e.nome)).toContain(nome);
+  describe("com o rollout `queries` (as mesmas três travas da leitura: política, identidade de usuário e rollout)", () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it.each(Object.keys(FRASES))("%s é oferecida a usuário com a capability do próprio verbo e o rollout ligado", (nome) => {
+      vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ org1: ["queries"] }));
+      vi.stubEnv("MAX_EXTENDED_QUERIES", "true");
+      const { entradas } = ferramentasDoTurno({ policy: POLITICA, texto: FRASES[nome]!, identity: usuario });
+      expect(entradas.map((e) => e.nome)).toContain(nome);
+    });
+
+    it.each(Object.keys(FRASES))("NEGADO: %s com a capability na política e o rollout desligado não é oferecida", (nome) => {
+      const { entradas } = ferramentasDoTurno({ policy: POLITICA, texto: FRASES[nome]!, identity: usuario });
+      expect(entradas.map((e) => e.nome)).not.toContain(nome);
+    });
+
+    it.each(Object.keys(FRASES))("NEGADO: %s com a flag global ligada mas a org fora da seleção (ou só a seleção sem a flag) não é oferecida", (nome) => {
+      vi.stubEnv("MAX_EXTENDED_QUERIES", "true");
+      vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ outra: ["queries"] }));
+      expect(ferramentasDoTurno({ policy: POLITICA, texto: FRASES[nome]!, identity: usuario }).entradas.map((e) => e.nome)).not.toContain(nome);
+      vi.stubEnv("MAX_EXTENDED_QUERIES", "false");
+      vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ org1: ["queries"] }));
+      expect(ferramentasDoTurno({ policy: POLITICA, texto: FRASES[nome]!, identity: usuario }).entradas.map((e) => e.nome)).not.toContain(nome);
+    });
   });
 
   it("cada tool pede a capability de MESMO NOME do verbo (nenhuma capability de outro verbo a liberta)", () => {
