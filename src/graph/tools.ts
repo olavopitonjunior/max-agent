@@ -9,6 +9,7 @@ import { TIPOS_DE_ENVIO, REGRA_DO_CODIGO_DE_ENVIO } from "./documentos";
 import { NOMES_DE_ANEXO, pedeSoOContrato } from "./ancora-do-envio";
 import { SUBSTANTIVO_DE_DOCUMENTO, pedeDocumento } from "./pedido-de-documento";
 import type { Candidate } from "@/lib/identity";
+import type { VerboDeDesempenho } from "@/lib/acao";
 import { captacaoLigada } from "./captacao-flags";
 import { normalizarParaIntencao, PEDE_CRIACAO, PEDE_CRIACAO_SEM_VERBO, toleranteNaOrg } from "./formularios/intencao";
 import { packsDoPerfil, type ToolPack } from "@/packs";
@@ -1057,7 +1058,7 @@ const DESEMPENHO_DESCRICAO =
   "Ranking é só a posição, o total e o número da própria pessoa (nunca nome ou valor de colega). " +
   "Seção time só para quem lidera e só se a pessoa pediu o time. " +
   "Nunca some o que a pessoa informou no check-in às metas. Sem resposta no check-in é sem resposta, nunca zero. " +
-  "Esta tool não responde check-in, não lembra ninguém e não agenda nada: se a pessoa pedir isso, diga que por aqui só consulta. " +
+  "Esta tool não responde check-in, não lembra ninguém, não agenda e não marca combinado como feito: isso é das tools responder_checkin, lembrar_checkin, agendar_um_a_um e concluir_combinado, se estiverem oferecidas; sem elas, diga que por aqui só consulta. " +
   "Se não houver metas nem check-in, diga só isso. Para a carteira de negócios e propostas use resumo_carteira.";
 
 /**
@@ -1340,13 +1341,139 @@ export const MUDAR_MINHAS_NOTIFICACOES: EntradaDeEscrita = {
   },
 };
 
+
+// ─── Desempenho pelo WhatsApp: as quatro escritas (fatia 6c, entrega 2) ────────────────────────────────────────
+/**
+ * Responder o check-in, lembrar um liderado, agendar o 1:1 e marcar um combinado como feito. Cada uma exige a
+ * capability de MESMO NOME do verbo (OFF por padrão, só usuário: `podeEscrever`) e confirmação humana. A tool só
+ * REGISTRA o pedido: o fluxo determinístico (`desempenho-fluxo.ts`) lê o Desempenho, casa o que a pessoa disse com
+ * um item da leitura, mostra o resumo, espera o "SIM" e só então chama o verbo, com a `messageId` do "SIM" como
+ * `x-idempotency-key`. O modelo nunca vê chave, ref nem id: aponta pelo NOME (indicador, pessoa, combinado).
+ */
+const CHECKIN_NA_FRASE = /\bcheck-?\s?in\b/;
+const VERBO_DE_REGISTRO = /\b(respond\w*|registr\w*|lanc\w*|anot\w*|preench\w*|mand\w*|envi\w*|inform\w*|atualiz\w*|corrig\w*|fiz|fez|foram|foi|fechei)\b|\d/;
+const VERBO_DE_LEMBRETE = /\b(lembr\w*|avis\w*|cobr\w*|pergunt\w*|notific\w*|cham\w*)\b/;
+const UM_A_UM_NA_FRASE = /(\b1:1\b|\b1 ?a ?1\b|\bum a um\b|\bone ?on ?one\b)/;
+const VERBO_DE_AGENDA = /\b(agend\w*|marc\w*|program\w*|combin\w*|reserv\w*)\b/;
+const COMBINADO_NA_FRASE = /\bcombinad\w*/;
+const VERBO_DE_CONCLUSAO = /\b(conclu\w*|feit\w*|fiz|fez|finaliz\w*|cumpr\w*|marc\w*|realiz\w*|resolv\w*|terminei|terminou)\b/;
+
+export function pedeResponderCheckin(texto: string): boolean {
+  const t = normalizar(texto);
+  return CHECKIN_NA_FRASE.test(t) && VERBO_DE_REGISTRO.test(t);
+}
+export function pedeLembrarCheckin(texto: string): boolean {
+  const t = normalizar(texto);
+  return CHECKIN_NA_FRASE.test(t) && VERBO_DE_LEMBRETE.test(t);
+}
+export function pedeAgendarUmAUm(texto: string): boolean {
+  const t = normalizar(texto);
+  return UM_A_UM_NA_FRASE.test(t) && VERBO_DE_AGENDA.test(t);
+}
+export function pedeConcluirCombinado(texto: string): boolean {
+  const t = normalizar(texto);
+  return COMBINADO_NA_FRASE.test(t) && VERBO_DE_CONCLUSAO.test(t);
+}
+
+function escritaDeDesempenho(
+  verbo: VerboDeDesempenho,
+  nome: string,
+  description: string,
+  properties: Record<string, unknown>,
+  required: string[],
+  prioridade: number,
+  combina: (texto: string) => boolean
+): EntradaDeEscrita {
+  return {
+    nome,
+    tipo: "escrita",
+    capabilities: [verbo],
+    capabilityDaChamada: () => verbo,
+    risco: "nenhum",
+    confirmacao: true,
+    prioridade,
+    combina,
+    def: { name: nome, description, parameters: { type: "object", properties, required, additionalProperties: false } },
+  };
+}
+
+export const RESPONDER_CHECKIN = escritaDeDesempenho(
+  "desempenho.checkin.responder",
+  "responder_checkin",
+  "Propõe registrar as respostas do check-in da semana DESTA pessoa (nunca de outra). Só registra o pedido: ela confirma com 'sim' antes " +
+    "de qualquer coisa ser gravada. Passe só os números que ela disse, cada um com o NOME do indicador como ela falou (ex.: ligações, visitas); " +
+    "nunca invente indicador nem número. Para corrigir, a pessoa responde de novo. Se a pessoa não disse o número, não chame: pergunte.",
+  {
+    respostas: {
+      type: "array",
+      minItems: 1,
+      maxItems: 5,
+      description: "Os indicadores a registrar, cada um com o número que a pessoa disse.",
+      items: {
+        type: "object",
+        properties: {
+          indicador: { type: "string", description: "O nome do indicador, como a pessoa disse (ex.: ligações)." },
+          valor: { type: "integer", minimum: 0, maximum: 9999, description: "O número informado, inteiro de 0 a 9999." },
+        },
+        required: ["indicador", "valor"],
+        additionalProperties: false,
+      },
+    },
+    observacao: { type: "string", maxLength: 500, description: "Observação opcional, só se a pessoa pediu para anotar." },
+  },
+  ["respostas"],
+  6,
+  pedeResponderCheckin
+);
+
+export const LEMBRAR_CHECKIN = escritaDeDesempenho(
+  "desempenho.checkin.lembrar",
+  "lembrar_checkin",
+  "Propõe lembrar UMA pessoa do SEU time de responder o check-in da semana (só para quem lidera). Só registra o pedido: o gestor confirma com 'sim' " +
+    "antes de qualquer lembrete sair. Passe o nome da pessoa como o gestor disse; se houver duas com o mesmo nome, o sistema pergunta qual. " +
+    "Nunca use a palavra cobrança com o gestor nem com a pessoa.",
+  { pessoa: { type: "string", description: "O nome da pessoa do time, como o gestor disse." } },
+  ["pessoa"],
+  7,
+  pedeLembrarCheckin
+);
+
+export const AGENDAR_UM_A_UM = escritaDeDesempenho(
+  "desempenho.um_a_um.agendar",
+  "agendar_um_a_um",
+  "Propõe agendar o 1:1 com UMA pessoa do SEU time (só para quem lidera). Só registra o pedido: o gestor confirma com 'sim' antes de qualquer " +
+    "coisa ser agendada. Passe o nome da pessoa, o dia (AAAA-MM-DD) e, se ele disse, a hora (HH:MM, 24h). Data que já passou é recusada. " +
+    "Se faltar o dia, não chame: pergunte.",
+  {
+    pessoa: { type: "string", description: "O nome da pessoa do time, como o gestor disse." },
+    dia: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "O dia do 1:1, AAAA-MM-DD." },
+    hora: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$", description: "A hora, HH:MM (24h). Opcional: só se o gestor disse." },
+  },
+  ["pessoa", "dia"],
+  8,
+  pedeAgendarUmAUm
+);
+
+export const CONCLUIR_COMBINADO = escritaDeDesempenho(
+  "desempenho.combinado.concluir",
+  "concluir_combinado",
+  "Propõe marcar como feito UM combinado do 1:1 DESTA pessoa. Só registra o pedido: ela confirma com 'sim' antes de qualquer coisa ser marcada. " +
+    "Passe as palavras do combinado como ela disse; se ela não disse qual, deixe vazio e o sistema pergunta. Não desfaz: isso é na tela.",
+  { combinado: { type: "string", description: "O combinado, nas palavras da pessoa. Opcional." } },
+  [],
+  9,
+  pedeConcluirCombinado
+);
+
+export const TOOLS_DE_DESEMPENHO_ESCRITA: EntradaDeEscrita[] = [RESPONDER_CHECKIN, LEMBRAR_CHECKIN, AGENDAR_UM_A_UM, CONCLUIR_COMBINADO];
+
 export const TOOLS_DE_LEITURA: ToolDef[] = [LISTAR_NEGOCIOS, MINHAS_PENDENCIAS, MINHAS_NOTIFICACOES, PENDENCIAS_DO_NEGOCIO, LISTAR_PROPOSTAS, DETALHAR_PROPOSTA, DETALHAR_NEGOCIO, ...TOOLS_EXTENDIDAS];
 
 /**
  * O registro inteiro: a escrita e as leituras. É a ÚNICA lista que o
  * despachante consulta — nome fora daqui é `tool_desconhecida`.
  */
-export const REGISTRO_DE_TOOLS: EntradaDeTool[] = [PROPOR_CRIACAO, ...TOOLS_DE_ATIVIDADE_ESCRITA, MUDAR_MINHAS_NOTIFICACOES, ...TOOLS_DE_LEITURA];
+export const REGISTRO_DE_TOOLS: EntradaDeTool[] = [PROPOR_CRIACAO, ...TOOLS_DE_ATIVIDADE_ESCRITA, MUDAR_MINHAS_NOTIFICACOES, ...TOOLS_DE_DESEMPENHO_ESCRITA, ...TOOLS_DE_LEITURA];
 
 /** O registro deste deploy: o núcleo mais as entradas dos packs do perfil (`src/packs`). */
 export function entradasDoDeploy(packs: readonly ToolPack[] = packsDoPerfil()): EntradaDeTool[] {
@@ -1456,6 +1583,18 @@ export function dataDeHojeEmSaoPaulo(agora: number = Date.now()): string {
 
 /** Só `criar_atividade` muda por turno: a descrição do `vencimento` ganha a data de hoje e o fuso. */
 function comDataDeHoje(e: EntradaDeEscrita, agora?: number): EntradaDeEscrita {
+  if (e.nome === "agendar_um_a_um") {
+    const p = e.def.parameters as { properties: Record<string, { description?: string }> };
+    const dia = p.properties.dia;
+    if (!dia) return e;
+    return {
+      ...e,
+      def: { ...e.def, parameters: { ...p, properties: { ...p.properties, dia: {
+        ...dia,
+        description: `${dia.description ?? ""} Hoje é ${dataDeHojeEmSaoPaulo(agora)} (America/Sao_Paulo). Converta "amanhã", "sexta", "dia 30" a partir dessa data.`.trim(),
+      } } } },
+    };
+  }
   if (e.nome !== "criar_atividade") return e;
   const params = e.def.parameters as { properties: Record<string, { description?: string }> };
   const venc = params.properties.vencimento;
