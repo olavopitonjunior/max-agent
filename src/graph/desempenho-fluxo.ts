@@ -4,7 +4,7 @@ import type { ContextoDoTurno, DepsDoFluxo, PassoDoFluxo } from "./fluxos";
 import type { CombinadoLido, DesempenhoLido, LiderLido, PerguntaDeCheckinLida } from "./desempenho";
 import type { SecaoDoDesempenho } from "./scope-contract";
 import { limpo } from "./documentos";
-import { lerConfirmacao } from "./tools";
+import { lerConfirmacao, normalizar } from "./tools";
 
 /**
  * Desempenho pelo WhatsApp, a ESCRITA (fatia 6c, entrega 2, par do contractmaker `docs/max.md` §18.15).
@@ -515,8 +515,16 @@ function textoDeSucesso(f: FluxoDesempenho, body: Record<string, unknown>): stri
 
 // ─── Condução ─────────────────────────────────────────────────────────────
 
+/**
+ * Só estas palavras valem como SIM numa escrita do Desempenho (a lista estreita W46). "ok", "blz", "beleza", "certo",
+ * "👍", "claro" e afins são conversa, não autorização. A `lerConfirmacao` do ramo de produção ainda é a antiga, que
+ * aceita esses vagos como "sim"; por isso a trava fica aqui e não depende de a lista global ser estreitada.
+ */
+const SIM_ESTRITO = /^(sim|s|confirmo|confirmado|pode (criar|mandar|enviar|fazer)|manda|isso( mesmo)?|✅)$/;
+
 export async function conduzirDesempenho(f: FluxoDesempenho, ctx: ContextoDoTurno, deps: DepsDoFluxo): Promise<PassoDoFluxo> {
-  const confirmacao = lerConfirmacao(ctx.texto);
+  const lida = lerConfirmacao(ctx.texto);
+  const confirmacao = lida === "sim" && !SIM_ESTRITO.test(normalizar(ctx.texto)) ? "nenhum" : lida;
 
   // A política é reconferida a cada turn: entre o resumo e o SIM ela pode ter mudado.
   if (!desempenhoPermitido(ctx, f.verbo)) {
