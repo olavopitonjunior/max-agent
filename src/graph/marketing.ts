@@ -1,3 +1,4 @@
+import type { PecaLayout } from './studio-pecas';
 import { studioDraftStep } from './studio-drafts';
 import { dossieStep, dossiePendente, acompanhamentoGuardado, pedidoDeDossie } from './dossie';
 import { featureEnabled } from '@/lib/runtime/rollout';
@@ -5,7 +6,7 @@ import {runEvent} from '@/lib/runtime/context';
 import type {SaidaDoTurno} from '@/lib/transport/saidas';
 interface Property {id:string;tipo?:string;bairro?:string;cidade?:string;dormitorios?:number}
 interface Template {id:string;name:string}
-export interface MarketingPending {briefId:string;confirmationDigest:string;expiresAt:number;summary:string;phase?:'property'|'template'|'approval'|'tracking'|'studio_property'|'studio_proposals'|'studio_review'|'dossie_destinatarios'|'dossie_bairro'|'dossie_confirmacao';properties?:Property[];templates?:Template[];propertyId?:string;modality?:'copy'|'artwork'|'video';cursor?:string;jobId?:string;/** Estúdio pelo WhatsApp (PR-C): o rascunho e, nas propostas, o token de aplicação e o rótulo de cada opção (posição = número). */draftId?:string;tokens?:string[];rotulos?:string[];/** Revisão do estúdio: o corretor tocou em "Ajustar" e a próxima mensagem dele é a instrução (liga ao responder "Diga o que mudar", desliga depois do ajuste). */aguardandoAjuste?:boolean;/** Dossiê do corretor pelo WhatsApp: o que já se sabe (nome, bairro, cidade) e a chave da confirmação, igual em toda retentativa dela. */dossie?:{destinatarios?:string;bairro?:string;cidade?:string;chave?:string;/** A confirmação já explicou uma vez como corrigir: o próximo texto solto sai do dossiê. */avisou?:boolean;/** Acompanhamento de uma peça (`tracking`) que estava aberto quando o dossiê começou: volta quando o dossiê termina, é cancelado ou vence. */retomar?:MarketingPending}}
+export interface MarketingPending {briefId:string;confirmationDigest:string;expiresAt:number;summary:string;phase?:'property'|'template'|'approval'|'tracking'|'studio_property'|'studio_proposals'|'studio_review'|'studio_peca'|'studio_depoimento'|'dossie_destinatarios'|'dossie_bairro'|'dossie_confirmacao';properties?:Property[];templates?:Template[];propertyId?:string;modality?:'copy'|'artwork'|'video';cursor?:string;jobId?:string;/** Estúdio pelo WhatsApp (PR-C): o rascunho e, nas propostas, o token de aplicação e o rótulo de cada opção (posição = número). */draftId?:string;tokens?:string[];rotulos?:string[];/** Peças novas do estúdio (resultados, recrutamento, depoimento; visita aberta e lançamento só chegam aqui como rascunho criado na tela): a peça, o id do depoimento escolhido e os ids da lista de depoimentos (só ids; frase e nome nunca ficam na pendência). */peca?:PecaLayout;testimonialId?:string;depoimentos?:string[];/** Revisão do estúdio: o corretor tocou em "Ajustar" e a próxima mensagem dele é a instrução (liga ao responder "Diga o que mudar", desliga depois do ajuste). */aguardandoAjuste?:boolean;/** Dossiê do corretor pelo WhatsApp: o que já se sabe (nome, bairro, cidade) e a chave da confirmação, igual em toda retentativa dela. */dossie?:{destinatarios?:string;bairro?:string;cidade?:string;chave?:string;/** A confirmação já explicou uma vez como corrigir: o próximo texto solto sai do dossiê. */avisou?:boolean;/** Acompanhamento de uma peça (`tracking`) que estava aberto quando o dossiê começou: volta quando o dossiê termina, é cancelado ou vence. */retomar?:MarketingPending}}
 type Action=(verb:string,args:Record<string,unknown>,key?:string)=>Promise<{status:number;body:Record<string,unknown>}|null>;
 /** `saidas` (opcional): a forma rica do turno (botões com imagem, imagens). `reply` segue sendo o texto dele. */
 interface Step {reply:string;pending:MarketingPending|null;event:string;saidas?:SaidaDoTurno[]}
@@ -55,7 +56,7 @@ export async function marketingStep(p:{orgId:string;text:string;messageId:string
    const draft = await studioDraftStep(p,action);
    if (draft) return draft;
    // A pendência do estúdio nunca cai na confirmação legada abaixo ("Geração descartada").
-   if (previous?.phase==='studio_proposals'||previous?.phase==='studio_review') return null;
+   if (previous?.phase==='studio_proposals'||previous?.phase==='studio_review'||previous?.phase==='studio_peca'||previous?.phase==='studio_depoimento') return null;
  }
  async function prepare(propertyId:string,template:Template,modality:'copy'|'artwork'|'video'):Promise<Step>{
   if(!p.canWrite||!p.policy.includes('marketing.generate'))return {reply:'A geração de marketing não está liberada para você.',pending:null,event:'marketing_denied'};

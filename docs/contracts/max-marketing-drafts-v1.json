@@ -9,5 +9,272 @@
   "get": {"verb":"marketing.draft_get","args":{"draftId":"fixture-draft"}},
   "list":{"verb":"marketing.draft_list","args":{}},
   "calendar":{"verb":"marketing.editorial_list","args":{}},
-  "studio": {"note":"PR-C: propostas, escolha, ajuste e arte final pelo WhatsApp. Imagens: https://<CM>/api/public/max-documento?t=<a.b>, validas por 10 minutos. Erros: status >= 400 com {error:<codigo>} (marketing_limite_edicao_ia 429, edicao_ia_indisponivel 503, propostas_so_no_card_do_imovel).","proposals":{"verb":"marketing.draft_proposals","key":null,"args":{"draftId":"fixture-draft","instruction":"Crie um card do imovel"},"response":{"outcome":"proposals","id":"fixture-draft","version":2,"sheetUrl":null,"recommended":2,"items":[{"n":1,"composition":"price","label":"Preco","reason":"Mostra o valor","token":"fixture-token-1"},{"n":2,"composition":"photo","label":"Foto","reason":"A foto vende","token":"fixture-token-2"},{"n":3,"composition":"headline","label":"Frase","reason":"Chama atencao","token":"fixture-token-3"}],"studioPath":"/marketing?draft=fixture-draft"},"unsupported":{"outcome":"unsupported","message":"Propostas so no card do imovel.","studioPath":"/marketing?draft=fixture-draft"}},"apply":{"verb":"marketing.draft_apply","key":"messageId","args":{"token":"fixture-token-2"},"response":{"id":"fixture-draft","version":3,"format":"card","studioPath":"/marketing?draft=fixture-draft","previewUrl":null}},"adjust":{"verb":"marketing.draft_adjust","key":"messageId","args":{"draftId":"fixture-draft","instruction":"frase mais curta"},"applied":{"outcome":"applied","id":"fixture-draft","version":4,"message":"Deixei a frase mais curta.","previewUrl":null,"studioPath":"/marketing?draft=fixture-draft"},"refused":{"outcome":"refused","message":"Nao consigo mudar isso por aqui."}},"render":{"verb":"marketing.draft_render","key":"messageId","paid":true,"args":{"draftId":"fixture-draft"},"response":{"outcome":"ready","id":"fixture-draft","version":4,"images":[{"kind":"card","n":1,"url":null},{"kind":"story","n":1,"url":null}],"caption":"Legenda","studioPath":"/marketing?draft=fixture-draft"}}}
+  "studio": {"note":"PR-C: propostas, escolha, ajuste e arte final pelo WhatsApp. Imagens: https://<CM>/api/public/max-documento?t=<a.b>, validas por 10 minutos. Erros: status >= 400 com {error:<codigo>} (marketing_limite_edicao_ia 429, edicao_ia_indisponivel 503, propostas_so_no_card_do_imovel).","proposals":{"verb":"marketing.draft_proposals","key":null,"args":{"draftId":"fixture-draft","instruction":"Crie um card do imovel"},"response":{"outcome":"proposals","id":"fixture-draft","version":2,"sheetUrl":null,"recommended":2,"items":[{"n":1,"composition":"price","label":"Preco","reason":"Mostra o valor","token":"fixture-token-1"},{"n":2,"composition":"photo","label":"Foto","reason":"A foto vende","token":"fixture-token-2"},{"n":3,"composition":"headline","label":"Frase","reason":"Chama atencao","token":"fixture-token-3"}],"studioPath":"/marketing?draft=fixture-draft"},"unsupported":{"outcome":"unsupported","message":"Propostas so no card do imovel.","studioPath":"/marketing?draft=fixture-draft"}},"apply":{"verb":"marketing.draft_apply","key":"messageId","args":{"token":"fixture-token-2"},"response":{"id":"fixture-draft","version":3,"format":"card","studioPath":"/marketing?draft=fixture-draft","previewUrl":null}},"adjust":{"verb":"marketing.draft_adjust","key":"messageId","args":{"draftId":"fixture-draft","instruction":"frase mais curta"},"applied":{"outcome":"applied","id":"fixture-draft","version":4,"message":"Deixei a frase mais curta.","previewUrl":null,"studioPath":"/marketing?draft=fixture-draft"},"refused":{"outcome":"refused","message":"Nao consigo mudar isso por aqui."}},"render":{"verb":"marketing.draft_render","key":"messageId","paid":true,"args":{"draftId":"fixture-draft"},"response":{"outcome":"ready","id":"fixture-draft","version":4,"images":[{"kind":"card","n":1,"url":null},{"kind":"story","n":1,"url":null}],"caption":"Legenda","studioPath":"/marketing?draft=fixture-draft"}}},
+  "pecas": {
+   "note": "Cinco pecas que o CM aceita; o Max cria TRES: resultados, recrutamento e depoimento. TODA escrita e proposta + confirmacao (o ultimo turno desses vetores e o \"sim\" que cria; depoimento: escolha o numero da lista, depois \"sim\"). Visita aberta e lancamento NAO sao criados pelo Max: dia, hora, numero do endereco, nome, preco, quartos, entrega, registro e cartorio nunca sao coletados por conversa e nenhum arg visit*/launch*/showNumber/propertyId viaja; o pedido recebe uma frase fixa (\"se cria no estudio\") com o link /marketing, sem escrita e sem pendencia. Rascunho dessas duas pecas criado na tela NAO recebe propostas nem Gerar pelo WhatsApp: pelo link (draft_get) o Max so devolve \"Abra seu rascunho no estudio\" com o link, sem pendencia; nunca ajusta. O Max NUNCA manda recruitPhrase nem tipItems; depoimento so por testimonialId da lista (nunca cadastrado pelo WhatsApp). Pendencia de confirmacao: so um \"sim\" claro cria; \"nao\"/\"cancela\" cancelam; qualquer outra mensagem descarta e segue o fluxo normal; vence em 30 minutos. Data de referencia: 2026-12-27T15:00:00Z. A Dica de visita (tipItems) esta FORA.",
+   "now": "2026-12-27T15:00:00Z",
+   "layouts": [
+    "results-card",
+    "open-house-card",
+    "testimonial-card",
+    "recruit-card",
+    "launch-card"
+   ],
+   "results": {
+    "turnos": [
+     "Crie um card com meus resultados",
+     "sim"
+    ],
+    "create": {
+     "verb": "marketing.draft_create",
+     "key": "messageId",
+     "args": {
+      "brief": "Crie um card com meus resultados",
+      "format": "card",
+      "layout": "results-card"
+     },
+     "response": {
+      "id": "fixture-draft",
+      "version": 1,
+      "format": "card",
+      "studioPath": "/marketing?draft=fixture-draft"
+     },
+     "proposals": {
+      "outcome": "proposals",
+      "id": "fixture-draft",
+      "version": 2,
+      "sheetUrl": null,
+      "recommended": 1,
+      "items": [
+       {
+        "n": 1,
+        "resultsDesign": "portrait",
+        "label": "Numero grande e retrato",
+        "caption": "Legenda",
+        "reason": "Aproxima",
+        "token": "fixture-token-1"
+       },
+       {
+        "n": 2,
+        "resultsDesign": "numbers",
+        "label": "Quatro numeros",
+        "caption": "Legenda",
+        "reason": "Mostra o conjunto",
+        "token": "fixture-token-2"
+       }
+      ],
+      "studioPath": "/marketing?draft=fixture-draft"
+     }
+    },
+    "refused": {
+     "status": 422,
+     "body": {
+      "error": "resultados_vendas_insuficientes",
+      "message": "Voce ainda nao tem vendas suficientes para esta peca."
+     }
+    }
+   },
+   "recruit": {
+    "turnos": [
+     "Crie uma peca de recrutamento de corretores",
+     "sim"
+    ],
+    "create": {
+     "verb": "marketing.draft_create",
+     "key": "messageId",
+     "args": {
+      "brief": "Crie uma peca de recrutamento de corretores",
+      "format": "card",
+      "layout": "recruit-card"
+     },
+     "response": {
+      "id": "fixture-draft",
+      "version": 1,
+      "format": "card",
+      "studioPath": "/marketing?draft=fixture-draft"
+     },
+     "proposals": {
+      "outcome": "proposals",
+      "id": "fixture-draft",
+      "version": 2,
+      "sheetUrl": null,
+      "recommended": 1,
+      "items": [
+       {
+        "n": 1,
+        "label": "Frase de recrutamento",
+        "recruitPhrase": "marca_metodo_time",
+        "phrase": "Marca forte, metodo e um time do seu lado.",
+        "caption": "Legenda",
+        "reason": "Direta",
+        "token": "fixture-token-1"
+       }
+      ],
+      "studioPath": "/marketing?draft=fixture-draft"
+     }
+    },
+    "forbiddenArgs": [
+     "recruitPhrase"
+    ],
+    "refused": {
+     "status": 403,
+     "body": {
+      "error": "recrutamento_so_gestao",
+      "message": "Recrutamento e so para gestores."
+     }
+    }
+   },
+   "testimonial": {
+    "list": {
+     "verb": "marketing.testimonial_list",
+     "key": null,
+     "args": {},
+     "response": {
+      "items": [
+       {
+        "id": "dep-1",
+        "frase": "Atendimento excelente do inicio ao fim",
+        "nome": "Ana",
+        "relacao": "vendedora",
+        "bairro": "Centro",
+        "cidade": "Sao Paulo"
+       },
+       {
+        "id": "dep-2",
+        "frase": "Venda rapida e sem dor de cabeca",
+        "nome": "Beto",
+        "relacao": "comprador"
+       }
+      ]
+     },
+     "empty": {
+      "items": [],
+      "message": "Voce ainda nao tem depoimento autorizado. Registre no estudio, em Depoimentos, com o print em que o cliente autoriza.",
+      "studioPath": "/marketing"
+     }
+    },
+    "turnos": [
+     "Crie um card de depoimento de cliente",
+     "2",
+     "sim"
+    ],
+    "create": {
+     "verb": "marketing.draft_create",
+     "key": "messageId",
+     "args": {
+      "brief": "Crie um card de depoimento de cliente",
+      "format": "card",
+      "layout": "testimonial-card",
+      "testimonialId": "dep-2"
+     },
+     "response": {
+      "id": "fixture-draft",
+      "version": 1,
+      "format": "card",
+      "studioPath": "/marketing?draft=fixture-draft"
+     },
+     "proposals": {
+      "outcome": "proposals",
+      "id": "fixture-draft",
+      "version": 2,
+      "sheetUrl": null,
+      "recommended": 1,
+      "items": [
+       {
+        "n": 1,
+        "label": "Trecho",
+        "quote": "Venda rapida e sem dor de cabeca",
+        "caption": "Legenda",
+        "reason": "Forte",
+        "token": "fixture-token-1"
+       }
+      ],
+      "studioPath": "/marketing?draft=fixture-draft"
+     }
+    },
+    "refused": [
+     {
+      "status": 409,
+      "body": {
+       "error": "depoimento_revogado",
+       "message": "O cliente retirou a autorizacao deste depoimento."
+      }
+     },
+     {
+      "status": 404,
+      "body": {
+       "error": "depoimento_nao_encontrado",
+       "message": "Depoimento nao encontrado."
+      }
+     }
+    ],
+    "draftGetRevogado": {
+     "verb": "marketing.draft_get",
+     "args": {
+      "draftId": "fixture-draft"
+     },
+     "response": {
+      "id": "fixture-draft",
+      "version": 1,
+      "format": "card",
+      "studioPath": "/marketing?draft=fixture-draft",
+      "depoimentoRevogado": true,
+      "aviso": "O cliente retirou a autorizacao deste depoimento. O rascunho fica so para leitura."
+     }
+    }
+   },
+   "openHouse": {
+    "turnos": [
+     "Crie um card de visita aberta no sabado das 10h as 13h"
+    ],
+    "respostaContem": "se cria no estudio",
+    "draftGet": {
+     "verb": "marketing.draft_get",
+     "args": {
+      "draftId": "fixture-draft"
+     },
+     "response": {
+      "id": "fixture-draft",
+      "version": 1,
+      "format": "card",
+      "studioPath": "/marketing?draft=fixture-draft",
+      "visita": "sabado, 2 de janeiro, das 10h as 13h",
+      "numeroNoEndereco": true
+     }
+    }
+   },
+   "launch": {
+    "turnos": [
+     "Crie um card de lancamento"
+    ],
+    "respostaContem": "se cria no estudio",
+    "draftGet": {
+     "verb": "marketing.draft_get",
+     "args": {
+      "draftId": "fixture-draft"
+     },
+     "response": {
+      "id": "fixture-draft",
+      "version": 1,
+      "format": "card",
+      "studioPath": "/marketing?draft=fixture-draft",
+      "lancamento": {
+       "nome": "Residencial Aurora",
+       "preco": "R$ 450.000",
+       "quartos": "2 e 3 quartos",
+       "entrega": "entrega em dez/2028",
+       "registro": "Registro de incorporacao R.4 na matricula 123.456, 1o Registro de Imoveis de Santo Andre",
+       "entregaPassou": false
+      }
+     }
+    }
+   },
+   "adjust": {
+    "note": "draft_adjust nas cinco pecas = 422 propostas_so_no_card_do_imovel: o Max nao oferece Ajustar nelas (so Gerar/Cancelar) e nunca chama draft_adjust.",
+    "status": 422,
+    "body": {
+     "error": "propostas_so_no_card_do_imovel"
+    }
+   }
+  }
 }

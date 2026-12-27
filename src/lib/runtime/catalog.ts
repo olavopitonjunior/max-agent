@@ -7,7 +7,7 @@ import { DEFAULT_MODEL } from '../llm';
 import { IMOBPRO_DOCUMENT_SEND_TIMEOUT_MS } from '../http';
 import { CATALOG_VERSION, WORKFLOW_VERSION } from './contracts';
 import { deployProfile } from '../deploy-profile';
-export const READ_ACTIONS = new Set<string>(['google.availability','google.activities','proposal.list','proposal.status','proposal.options','proposal.preflight','form.options','credit.preflight','credit.status','captacao.options','captacao.preflight','captacao.list','captacao.autorizacao.listar','marketing.options','marketing.draft_get','marketing.draft_list','marketing.draft_proposals','marketing.editorial_list','marketing.library','marketing.status','dossie.list','document.read']);
+export const READ_ACTIONS = new Set<string>(['google.availability','google.activities','proposal.list','proposal.status','proposal.options','proposal.preflight','form.options','credit.preflight','credit.status','captacao.options','captacao.preflight','captacao.list','captacao.autorizacao.listar','marketing.options','marketing.draft_get','marketing.draft_list','marketing.draft_proposals','marketing.testimonial_list','marketing.editorial_list','marketing.library','marketing.status','dossie.list','document.read']);
 export function isWriteVerb(verb:string):boolean {return !READ_ACTIONS.has(verb);}
 /**
  * PR-O4cat (16/11/2026): capabilities do catálogo SEM tool e SEM verbo — "reservada, verbo
