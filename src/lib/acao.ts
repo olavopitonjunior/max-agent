@@ -147,6 +147,8 @@ export function timeoutDoVerbo(verb: VerboDeAcao): number {
   // `proposal.remind` notifica cada signatário na ClickSign: espera como o envio.
   // `proposal.send_owner` cria envelope/libera a assinatura na ClickSign: espera como o envio.
   if (verb === "proposal.send" || verb === "proposal.remind" || verb === "proposal.send_owner") return IMOBPRO_PROPOSAL_SEND_TIMEOUT_MS;
+  // `desempenho.checkin.lembrar` entrega o aviso em até 3 canais (sistema, e-mail, WhatsApp): espera como o envio.
+  if (verb === "desempenho.checkin.lembrar") return IMOBPRO_PROPOSAL_SEND_TIMEOUT_MS;
   if (verb === "captacao.send") return captacaoSendTimeoutMs();
   if (verb === "marketing.draft_render") return IMOBPRO_ESTUDIO_RENDER_TIMEOUT_MS;
   if (verb === "marketing.draft_proposals" || verb === "marketing.draft_adjust") return IMOBPRO_ESTUDIO_IA_TIMEOUT_MS;
@@ -212,6 +214,9 @@ async function executarAcaoDireta(params: {
     // `document.read` 502 `leitura_indisponivel` (o OCR falhou): o chamador o traduz e repete UMA
     // vez com chave nova; tratá-lo como "sem resposta" perderia a distinção do retry.
     const recusaCanonica = (params.verb === "proposal.remind" && erroDoCorpo === "lembrete_recusado") ||
+      // `desempenho.checkin.lembrar` 502 `falha_na_entrega`: nenhum canal entregou e o servidor LIBERA a reserva.
+      // É desfecho final ("não consegui entregar"); tratá-lo como incerto faria cada SIM reenviar e falhar de novo.
+      (params.verb === "desempenho.checkin.lembrar" && erroDoCorpo === "falha_na_entrega") ||
       (params.verb === "proposal.cancel" && erroDoCorpo === "cancelamento_falhou") ||
       (params.verb === "document.read" && erroDoCorpo === "leitura_indisponivel") ||
       // Correção de texto (§18.13.14): 502 `documento_indisponivel` (o Google não respondeu), 502
