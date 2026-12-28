@@ -105,6 +105,9 @@ function modeloEscolhe(name: string, args: Record<string, unknown>): void {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // O check-in do vetor fecha em 2026-12-28T15:00Z: sem congelar a data, a janela aparece fechada depois disso.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-27T15:00:00.000Z"));
   ORG = `org-desempenho-${++org}`;
   vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ [ORG]: ["queries"] }));
   vi.stubEnv("MAX_EXTENDED_QUERIES", "true");
@@ -114,7 +117,10 @@ beforeEach(() => {
   // `desempenho.get` devolve o vetor do CM (time com Ana Souza).
   escopo.mockImplementation((async () => JSON.parse(VETOR_DESEMPENHO_GET_USER)) as never);
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 describe("lembrar o check-in: pedido → resumo → SIM → verbo", () => {
   it("o resumo sai por código (um só uso do modelo), nada é chamado antes do SIM e o SIM grava UMA vez com a messageId dele", async () => {
