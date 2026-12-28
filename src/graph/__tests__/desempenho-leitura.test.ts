@@ -342,6 +342,7 @@ describe("meu_desempenho: pergunta de ranking traz também check-in e combinados
     expect(d).toContain("Check-in: não há check-in aberto para você nesta semana");
     expect(d).toContain("Combinados do 1:1: você não tem nenhum combinado em aberto");
     expect(d).toMatch(/nunca pergunte (o )?m[eê]s/i);
+    expect(d).toContain("Estes são todos os dados de Desempenho desta pessoa agora");
     expect(d).toContain("Se a pergunta inclui ranking ou posição, use secao ranking: ela já traz metas, check-in e combinados.");
     expect(d).toContain("Outra mistura de assuntos: não passe secao.");
     expect(d).not.toMatch(/ranking e check-in\): não passe secao/);
@@ -511,6 +512,15 @@ describe("meu_desempenho: o texto montado por código", () => {
     expect(t.endsWith(`\n\n${FECHO_DO_DESEMPENHO}`)).toBe(true);
     expect(t.split(FECHO_DO_DESEMPENHO)).toHaveLength(2);
     expect(t).not.toMatch(/\*\*|imobpro|\bmax\b/i);
+  });
+
+  it("o fecho só entra sem secao ou com secao ranking: com metas, checkin ou combinados pedidos sozinhos, não", () => {
+    const semCheckin = { estado: "sem_checkin", aberto: false, periodoInicio: null, periodoFim: null, fechaEm: null, perguntas: [] };
+    expect(renderDesempenho(lido({ checkin: semCheckin }), { secao: "checkin" })).not.toContain(FECHO_DO_DESEMPENHO);
+    expect(renderDesempenho(lido({ metas: { mes: "2026-12", linhas: [] } }), { secao: "metas" })).not.toContain(FECHO_DO_DESEMPENHO);
+    expect(renderDesempenho(lido({ combinados: [] }), { secao: "combinados" })).not.toContain(FECHO_DO_DESEMPENHO);
+    expect(renderDesempenho(lido({ checkin: semCheckin }))).toContain(FECHO_DO_DESEMPENHO);
+    expect(renderDesempenho(lido({ checkin: semCheckin }), { secao: "ranking" })).toContain(FECHO_DO_DESEMPENHO);
   });
 
   it("só ranking ou só time: sem o fecho", () => {
