@@ -1060,7 +1060,7 @@ const DESEMPENHO_DESCRICAO =
   "Nunca some o que a pessoa informou no check-in às metas. Sem resposta no check-in é sem resposta, nunca zero. " +
   "Esta tool não responde check-in, não lembra ninguém, não agenda e não marca combinado como feito: isso é das tools responder_checkin, lembrar_checkin, agendar_um_a_um e concluir_combinado, se estiverem oferecidas; sem elas, diga que por aqui só consulta. " +
   "Se não houver metas nem check-in, diga só isso. Para a carteira de negócios e propostas use resumo_carteira. " +
-  "\"Não há check-in para você nesta semana\" e \"Você não tem combinados\" são respostas completas: repasse-as e nunca pergunte mês ou período por causa delas. " +
+  "\"Check-in: não há check-in aberto para você nesta semana\" e \"Combinados do 1:1: você não tem nenhum combinado em aberto\" são respostas completas: repasse-as e nunca pergunte mês ou período por causa delas. " +
   "Se a pergunta inclui ranking ou posição, use secao ranking: ela já traz metas, check-in e combinados. Outra mistura de assuntos: não passe secao.";
 
 /**

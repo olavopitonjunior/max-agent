@@ -1169,7 +1169,10 @@ async function somarLeituraPadrao(params: {
       console.error(`[despachante] desempenho.get (leitura padrão do ranking) sem resposta na org ${params.identity.orgId}`);
       return params.lido;
     }
-    if (r.items.length === 0) return params.lido;
+    if (r.items.length === 0) {
+      console.warn(`[despachante] desempenho.get (leitura padrão do ranking) veio vazia na org ${params.identity.orgId}`);
+      return params.lido;
+    }
     if (r.items.length > 1 || (r.descartados ?? 0) > 0) {
       console.error(`[despachante] desempenho.get (leitura padrão do ranking) fora do contrato na org ${params.identity.orgId}`);
       return params.lido;
