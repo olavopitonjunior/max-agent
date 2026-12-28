@@ -130,7 +130,7 @@ describe("resultados e recrutamento: sem imóvel, direto ao rascunho", () => {
     expect(r?.reply).toContain("Marca forte, método e um time do seu lado.");
     expect(r?.reply).toContain("Autonomia para trabalhar e apoio para crescer.");
     const s = r!.saidas![0];
-    expect(s.tipo === "botoes" && s.opcoes.map((o) => o.titulo)).toEqual(["1 · Frase", "2 · Frase", "3 · Frase"]);
+    expect(s.tipo === "botoes" && s.opcoes.map((o) => o.titulo)).toEqual(["1 · Marca forte…", "2 · Autonomia para…", "3 · Aqui, corretor…"]);
     expect(JSON.stringify(r?.pending)).not.toContain("recruitPhrase");
   });
 
@@ -148,6 +148,69 @@ describe("resultados e recrutamento: sem imóvel, direto ao rascunho", () => {
     const c = cm();
     await diga(c, "Crie um card educativo sobre resultados do mercado", null);
     expect(c.calls[0].args).not.toHaveProperty("layout");
+  });
+});
+
+describe("as propostas se diferenciam pelo nome do botão e pelo texto", () => {
+  const monta = async (pedido: string, items: Record<string, unknown>[]) => {
+    const c = cm({ "marketing.draft_proposals": folha(items.map((it, i) => ({ n: i + 1, reason: "Motivo.", token: `tok-${i + 1}`, ...it }))) });
+    const e = await diga(c, pedido, null);
+    const r = await diga(c, "sim", e!.pending);
+    const s = r!.saidas![0];
+    if (s.tipo !== "botoes") throw new Error("esperava botões");
+    return { corpo: s.corpo, titulos: s.opcoes.map((o) => o.titulo), ids: s.opcoes.map((o) => o.id) };
+  };
+  const RESULTADOS = "Crie um card com meus resultados";
+  const numeros = (caption: string) => ({ resultsDesign: "numbers", label: "Quatro números", caption });
+
+  it("resultados com o mesmo desenho: o que muda é a legenda (a linha em comum e a hashtag não contam)", async () => {
+    const r = await monta(RESULTADOS, [
+      numeros("Meus números do ano.\nQuer vender também? Fale comigo.\n#vendas"),
+      numeros("Meus números do ano.\nObrigada a cada cliente! ❤️\n#casa"),
+      numeros("Meus números do ano.\n🏡 Seu imóvel pode ser o próximo."),
+    ]);
+    expect(r.titulos).toEqual(["1 · Quer vender…", "2 · Obrigada a cada…", "3 · Seu imóvel pode…"]);
+    expect(r.ids).toEqual(["op:1", "op:2", "op:3"]);
+    expect(r.corpo).toContain("\n1. Números · legenda: “Quer vender também?”");
+    expect(r.corpo).not.toContain("#");
+  });
+
+  it("um desenho único guarda o nome; só os repetidos mudam", async () => {
+    const r = await monta(RESULTADOS, [
+      { resultsDesign: "portrait", label: "Retrato", caption: "Prazer." },
+      numeros("Conte comigo."),
+      numeros("Vamos conversar?"),
+    ]);
+    expect(r.titulos).toEqual(["1 · Retrato", "2 · Conte comigo", "3 · Vamos conversar"]);
+    expect(r.corpo).toContain("\n1. Retrato\n2. Números · legenda");
+  });
+
+  it("começos iguais: o botão mostra onde os textos se separam", async () => {
+    const r = await monta(RESULTADOS, [
+      numeros("Vendi três imóveis neste ano com dedicação"),
+      numeros("Vendi três imóveis neste ano com parceria"),
+    ]);
+    expect(r.titulos).toEqual(["1 · dedicação", "2 · parceria"]);
+    const tres = await monta(RESULTADOS, [
+      numeros("Vendi três imóveis neste ano com amor"),
+      numeros("Vendi três imóveis neste ano com garra"),
+      numeros("Vendi três imóveis em SP"),
+    ]);
+    expect(tres.titulos).toEqual(["1 · amor", "2 · garra", "3 · em SP"]);
+  });
+
+  it("legendas iguais ou ausentes: volta ao nome de sempre, sem quebrar", async () => {
+    const r = await monta(RESULTADOS, [numeros("Igual."), numeros("Igual."), { resultsDesign: "numbers", label: "x" }]);
+    expect(r.titulos).toEqual(["1 · Números", "2 · Números", "3 · Números"]);
+  });
+
+  it("recrutamento: o botão leva o começo da frase, nunca acima de 20 caracteres", async () => {
+    const r = await monta("Crie uma peça de recrutamento de corretores", [
+      { phrase: "Autonomia para trabalhar e apoio para crescer.", caption: "a" },
+      { phrase: "Extraordinariamentelongapalavra", caption: "b" },
+    ]);
+    expect(r.titulos[0]).toBe("1 · Autonomia para…");
+    for (const t of r.titulos) expect(Array.from(t).length).toBeLessThanOrEqual(20);
   });
 });
 
@@ -192,7 +255,23 @@ describe("depoimento: só da lista, nunca cadastrado pelo WhatsApp", () => {
     expect(r?.event).toBe("studio_proposals");
     expect(r?.reply).toContain("Atendimento excelente do início ao fim");
     const s = r!.saidas![0];
-    expect(s.tipo === "botoes" && s.opcoes.map((o) => o.titulo)).toEqual(["1 · Trecho", "2 · Trecho", "3 · Trecho"]);
+    expect(s.tipo === "botoes" && s.opcoes.map((o) => o.titulo)).toEqual(["1 · Atendimento…", "2 · Achei a casa…", "3 · Venda rápida e…"]);
+  });
+
+  it("dois trechos iguais: a legenda diferencia; o trecho único fica pelo próprio texto", async () => {
+    const inteira = "Fui bem atendida do começo ao fim. Recomendo o trabalho.";
+    const itens = [
+      [inteira, "Obrigada pela confiança, Helena!"],
+      [inteira, "Quem compra bem indica."],
+      ["Recomendo o trabalho.", "Conte comigo."],
+    ].map(([quote, caption], i) => ({ n: i + 1, label: "Trecho", quote, caption, reason: "Forte.", token: `tok-${i + 1}` }));
+    const c = cm({ "marketing.testimonial_list": lista, "marketing.draft_proposals": folha(itens) });
+    const l = await diga(c, "Crie um card de depoimento de cliente", null);
+    const e = await diga(c, "1", l!.pending);
+    const s = (await diga(c, "sim", e!.pending))!.saidas![0];
+    expect(s.tipo === "botoes" && s.opcoes.map((o) => o.titulo)).toEqual(["1 · Obrigada pela…", "2 · Quem compra bem…", "3 · Recomendo o…"]);
+    expect(s.tipo === "botoes" && s.corpo).toContain(`1. “${inteira}” · legenda: “Obrigada pela confiança, Helena!”`);
+    expect(s.tipo === "botoes" && s.corpo).toContain("3. “Recomendo o trabalho.”");
   });
 
   it("sem depoimento autorizado: devolve a mensagem da plataforma e o link do estúdio; não oferece cadastrar pelo WhatsApp", async () => {
@@ -453,18 +532,32 @@ describe("a confirmação não prende a conversa: só um 'sim' claro cria", () =
     expect(chamada(c, "marketing.draft_create")?.key).toBe("msg-sim");
   });
 
-  it.each(["sim?", "Sim??", "sim ?", "pode sim?", "confirmo?"])("'%s' (sim com interrogação) NÃO cria: é pergunta, descarta como outra mensagem qualquer", async (t) => {
+  it.each(["sim?", "Sim??", "sim ?", "pode sim?", "confirmo?"])("'%s' (sim com interrogação) NÃO cria: repete a confirmação, sem renovar o prazo", async (t) => {
     const { c, e } = await aguardando();
-    expect(desvioDoEstudio(e.pending, t, AGORA)).toBe("descartada");
-    expect(await diga(c, t, e.pending, "msg-int")).toBeNull();
+    expect(desvioDoEstudio(e.pending, t, AGORA)).toBeNull();
+    const r = await marketingStep({ ...base, now: AGORA + 60_000, messageId: "msg-int", text: t, pending: e.pending }, c.action);
+    expect(c.calls).toEqual([]);
+    expect(r?.event).toBe("studio_peca_confirm");
+    expect(r?.reply).toBe(e.reply);
+    expect(r?.saidas).toEqual(e.saidas);
+    expect(r?.pending).toEqual(e.pending);
+    expect((await diga(c, "sim", r!.pending, "msg-ok"))?.event).toBe("studio_proposals");
+  });
+
+  it("'sim?' depois do prazo descarta; na lista de depoimentos também (ali falta o número)", async () => {
+    const { c, e } = await aguardando();
+    expect(desvioDoEstudio(e.pending, "sim?", e.pending!.expiresAt)).toBe("descartada");
+    const lista = { ...e.pending!, phase: "studio_depoimento" as const, depoimentos: ["dep-1"] };
+    expect(desvioDoEstudio(lista, "sim?", AGORA)).toBe("descartada");
     expect(c.calls).toEqual([]);
   });
 
-  it("'sim?' na lista de depoimentos também descarta, e um 'sim' sem interrogação continua criando", async () => {
-    const c = cm({ "marketing.draft_proposals": propResultados });
-    const e = await diga(c, "Crie um card com meus resultados", null);
-    expect(await diga(c, "sim?", e!.pending)).toBeNull();
-    expect((await diga(c, "sim", e!.pending, "msg-ok"))?.event).toBe("studio_proposals");
+  it("'sim?' no depoimento escolhido mantém o depoimento", async () => {
+    const { c, e } = await aguardando();
+    const escolhido = { ...e.pending!, peca: "testimonial-card" as const, testimonialId: "dep-2" };
+    const r = await diga(c, "sim?", escolhido);
+    expect(r?.pending).toMatchObject({ phase: "studio_peca", peca: "testimonial-card", testimonialId: "dep-2" });
+    expect(c.calls).toEqual([]);
   });
 
   it.each(["ok", "pode", "claro", "talvez", "muda para os números do ano passado", "o que tenho na agenda hoje?", "oi"])(

@@ -110,10 +110,14 @@ function respondeConfirmacao(p: MarketingPending, text: string, now: number): bo
   if (p.expiresAt <= now) return false;
   const comando = comandoDe(text);
   if (NAO_DA_CONFIRMACAO.test(comando)) return true;
-  // "sim?" é pergunta, não confirmação: com interrogação o "sim" não cria.
-  if (p.phase === "studio_peca") return SIM_DA_CONFIRMACAO.test(comando) && !text.includes("?");
+  // "sim?" também é da pendência, mas é pergunta: o passo repete a confirmação e não cria (`ehSimComDuvida`).
+  if (p.phase === "studio_peca") return SIM_DA_CONFIRMACAO.test(comando);
   const n = NUMERO_DO_DEPOIMENTO.exec(comando)?.[1];
   return !!n && !!p.depoimentos?.[Number(n) - 1];
+}
+/** "sim?", "pode sim?": um "sim" com interrogação é dúvida e nunca cria. */
+function ehSimComDuvida(text: string): boolean {
+  return text.includes("?") && SIM_DA_CONFIRMACAO.test(comandoDe(text));
 }
 const NUMERO_DO_DEPOIMENTO = /^(?:(?:o|a)\s+)?(?:(?:numero|depoimento)\s*)?(\d{1,2})$/;
 /** Nº da proposta escolhida (1..3) por "2", "a 2", "opção 2", "proposta 2", "segunda"...; `null` = não é escolha. */
@@ -247,7 +251,6 @@ function revisao(
   };
 }
 
-/** Propostas em imagem (uma folha com as 3) + 3 botões. `null` = resposta sem o que precisa (cai no link). */
 function nomeDaProposta(it: Record<string, unknown>, peca: PecaLayout | undefined): string {
   if (peca === "results-card") {
     if (it.resultsDesign === "portrait") return "Retrato";
@@ -257,16 +260,63 @@ function nomeDaProposta(it: Record<string, unknown>, peca: PecaLayout | undefine
   if (peca === "recruit-card") return "Frase";
   return NOMES_DA_COMPOSICAO[String(it.composition)] ?? textoDoCm(it.label, 14);
 }
-/** Testemunho e frase de recrutamento aparecem escritos: o corretor escolhe lendo, não adivinhando. */
-function textosDasPropostas(items: Record<string, unknown>[], peca: PecaLayout | undefined): string {
-  const campo = peca === "testimonial-card" ? "quote" : peca === "recruit-card" ? "phrase" : "";
-  if (!campo) return "";
-  const linhas = items.flatMap((it, i) => {
-    const t = textoDoCm(it[campo], 110);
-    return t ? [`${i + 1}. “${t}”`] : [];
-  });
-  return linhas.length ? `\n${linhas.join("\n")}` : "";
+const chave = (t: string): string => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+/** O primeiro trecho da legenda que as outras propostas não têm; vazio quando ela não diferencia. Hashtag não conta. */
+function trechoDaLegenda(items: Record<string, unknown>[], i: number): string {
+  const trechos = (raw: unknown) =>
+    (typeof raw === "string" ? raw.split(/\n+|(?<=[.!?])\s+/) : [])
+      .map((t) => textoDoCm(t, 80))
+      .filter((t) => /\p{L}{2}/u.test(t) && !t.startsWith("#"));
+  const outras = new Set(items.flatMap((it, j) => (j === i ? [] : trechos(it.caption).map(chave))));
+  return trechos(items[i].caption).find((t) => !outras.has(chave(t))) ?? "";
 }
+/** Começo do texto em palavras inteiras, para caber no botão ("1 · " + 16 caracteres). */
+function comecoDe(texto: string): string {
+  const MAXIMO = 16;
+  const limpo = texto.replace(/^[^\p{L}\p{N}]+/u, "").replace(/[.!?,;:\s]+$/, "");
+  if (Array.from(limpo).length <= MAXIMO) return limpo;
+  let r = "";
+  for (const palavra of limpo.split(" ")) {
+    if (Array.from(`${r} ${palavra}`.trim()).length > MAXIMO - 1) break;
+    r = `${r} ${palavra}`.trim();
+  }
+  return r ? `${r.replace(/[,;:]+$/, "")}…` : corta(limpo, MAXIMO);
+}
+/**
+ * Como o corretor diferencia as propostas lendo, sem abrir a imagem. Testemunho e frase de recrutamento aparecem
+ * escritos; quando o texto (ou o desenho dos resultados) se repete, entra o começo da legenda, que é o que muda.
+ * Os botões só trocam de nome quando os nomes de sempre se repetem.
+ */
+function descreve(items: Record<string, unknown>[], peca: PecaLayout | undefined): { nomes: string[]; textos: string } {
+  const padrao = items.map((it) => nomeDaProposta(it, peca) || "Opção");
+  const repete = (lista: string[], i: number) => lista.filter((t) => chave(t) === chave(lista[i])).length > 1;
+  if (!peca) return { nomes: padrao, textos: "" };
+  const campo = peca === "testimonial-card" ? "quote" : peca === "recruit-card" ? "phrase" : "";
+  const escritos = items.map((it) => (campo ? textoDoCm(it[campo], 110) : ""));
+  const bases = campo ? escritos : padrao;
+  const legendas = items.map((_, i) => (repete(bases, i) ? trechoDaLegenda(items, i) : ""));
+  const fontes = items.map((_, i) => (repete(padrao, i) ? (repete(bases, i) ? legendas[i] : escritos[i]) : ""));
+  const curtos = fontes.map((t, i) => comecoDe(t) || padrao[i]);
+  // Começos iguais ("Vendi 3 imóveis em…"): pula as palavras em comum e mostra onde os textos se separam.
+  const nomes = curtos.map((nome, i) => {
+    const iguais = fontes.filter((t, j) => t && chave(curtos[j]) === chave(nome)).map((t) => t.split(" "));
+    if (!fontes[i] || iguais.length < 2) return nome;
+    const palavras = fontes[i].split(" ");
+    // O maior começo em comum com QUALQUER outro: com três textos, o par mais parecido também se separa.
+    const emComum = (q: string[]) => palavras.findIndex((p, n) => chave(q[n] ?? "") !== chave(p));
+    const k = Math.max(...iguais.map(emComum));
+    return (k > 0 && comecoDe(palavras.slice(k).join(" "))) || nome;
+  });
+  const linhas = items.flatMap((_, i) => {
+    const partes = [
+      escritos[i] ? `“${escritos[i]}”` : !campo && legendas.some(Boolean) ? padrao[i] : "",
+      legendas[i] ? `legenda: “${legendas[i]}”` : "",
+    ].filter(Boolean);
+    return partes.length ? [`${i + 1}. ${partes.join(" · ")}`] : [];
+  });
+  return { nomes, textos: linhas.length ? `\n${linhas.join("\n")}` : "" };
+}
+/** Propostas em imagem (uma folha com as 3) + 3 botões. `null` = resposta sem o que precisa (cai no link). */
 function propostas(draftId: string, body: Record<string, unknown>, now: number, peca?: PecaLayout): Result | null {
   if (body.outcome !== "proposals" || !Array.isArray(body.items)) return null;
   const items = body.items
@@ -276,14 +326,12 @@ function propostas(draftId: string, body: Record<string, unknown>, now: number, 
   const link = studioLink(draftId);
   const rec = indicada(body.recommended, items);
   const motivo = textoDoCm(items[rec].reason, 220);
+  const { nomes, textos } = descreve(items, peca);
   const corpo = corta(
-    `Montei ${items.length} propostas.\nIndico a ${rec + 1}${motivo ? `: ${motivo}` : "."}${textosDasPropostas(items, peca)}`,
+    `Montei ${items.length} propostas.\nIndico a ${rec + 1}${motivo ? `: ${motivo}` : "."}${textos}`,
     CORPO_MAXIMO,
   );
-  const titulos = items.map((it, i) => {
-    const nome = nomeDaProposta(it, peca);
-    return { id: `op:${i + 1}`, titulo: `${i + 1} · ${nome || "Opção"}` };
-  });
+  const titulos = nomes.map((nome, i) => ({ id: `op:${i + 1}`, titulo: `${i + 1} · ${nome}` }));
   const opcoes = botoesDe(titulos);
   const imagem = imagemValida(body.sheetUrl, "propostas.jpg");
   const saidas: SaidaDoTurno[] = [
@@ -780,6 +828,11 @@ export async function studioDraftStep(
       const id = previous.depoimentos?.[Number(NUMERO_DO_DEPOIMENTO.exec(comando)?.[1]) - 1];
       // Escolher da lista ainda não é o "sim": o eco antes de criar, como em toda escrita.
       return id ? confirma("testimonial-card", previous.summary, id) : finish("Seleção encerrada.", "studio_cancelled");
+    }
+    // Repete o eco com o prazo ORIGINAL: a dúvida não renova a pendência.
+    if (ehSimComDuvida(text)) {
+      const eco = confirma(previous.peca ?? "results-card", previous.summary, previous.testimonialId);
+      return { ...eco, pending: { ...eco.pending!, expiresAt: previous.expiresAt } };
     }
     return criaPeca(previous.peca ?? "results-card", previous.summary, previous.testimonialId);
   }
