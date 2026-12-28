@@ -327,7 +327,9 @@ export function renderDesempenho(d: DesempenhoLido, pedido?: PedidoDeDesempenho)
   else if (pedido?.secao === "time") blocos.push(SEM_TIME);
   if (blocos.length === 0) return semDesempenho(pedido);
   // O fecho diz ao modelo que as seções vazias acima são respostas completas, e não pedem mês nem semana.
-  if (d.metas || d.checkin || d.combinados) blocos.push(FECHO_DO_DESEMPENHO);
+  // Só vale sem `secao` ou com "ranking" (a leitura padrão soma metas, check-in e combinados): com outra seção o servidor
+  // lê só aquela, e "todos os dados" seria falso.
+  if ((d.metas || d.checkin || d.combinados) && (!pedido?.secao || pedido.secao === "ranking")) blocos.push(FECHO_DO_DESEMPENHO);
   return blocos.join("\n\n");
 }
 
