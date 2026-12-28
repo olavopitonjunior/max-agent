@@ -240,7 +240,7 @@ const reais = (n: number): string => `R$ ${n.toLocaleString("pt-BR", { minimumFr
 const valorDaUnidade = (n: number, unidade: MetaLida["unidade"]): string => (unidade === "reais" ? reais(n) : numero(n));
 
 function blocoDeMetas(m: NonNullable<DesempenhoLido["metas"]>): string {
-  if (m.linhas.length === 0) return `Você não tem metas definidas para ${rotuloDoMes(m.mes)}.`;
+  if (m.linhas.length === 0) return `Metas: você não tem metas definidas para ${rotuloDoMes(m.mes)}.`;
   const linhas = m.linhas.map((l) => {
     const nota = l.falta > 0 ? `faltam ${valorDaUnidade(l.falta, l.unidade)}${l.estimado ? ", valor estimado" : ""}` : `meta batida${l.estimado ? ", valor estimado" : ""}`;
     return `- ${limpo(l.indicador)}: ${valorDaUnidade(l.feito, l.unidade)} de ${valorDaUnidade(l.alvo, l.unidade)} (${nota})`;
@@ -249,7 +249,7 @@ function blocoDeMetas(m: NonNullable<DesempenhoLido["metas"]>): string {
 }
 
 function blocoDeCheckin(c: NonNullable<DesempenhoLido["checkin"]>): string {
-  if (c.estado === "sem_checkin") return "Não há check-in para você nesta semana.";
+  if (c.estado === "sem_checkin") return "Check-in: não há check-in aberto para você nesta semana.";
   const periodo = c.periodoInicio && c.periodoFim ? ` (${diaMes(c.periodoInicio)} a ${diaMes(c.periodoFim)})` : "";
   const cabeca = `Check-in da semana${periodo}:`;
   if (c.estado === "respondido") return `${cabeca} já respondido.`;
@@ -269,7 +269,7 @@ function blocoDeCheckin(c: NonNullable<DesempenhoLido["checkin"]>): string {
 const ESTADO_DO_COMBINADO: Record<EstadoDeCombinado, string> = { aberto: "em aberto", atrasado: "atrasado", feito: "feito" };
 
 function blocoDeCombinados(lista: CombinadoLido[]): string {
-  if (lista.length === 0) return "Você não tem combinados do 1:1 neste momento.";
+  if (lista.length === 0) return "Combinados do 1:1: você não tem nenhum combinado em aberto.";
   const linhas = lista.map((c) => `- ${limpo(c.texto)} (prazo ${diaMes(c.prazo)}, ${ESTADO_DO_COMBINADO[c.estado]})`);
   return ["Combinados do 1:1:", ...linhas].join("\n");
 }
@@ -288,6 +288,12 @@ function blocoDoTime(time: LiderLido[]): string {
   const linhas = time.map((p) => `- ${limpo(p.nome) || "Sem nome"}${p.checkinAberto ? " (check-in pendente)" : ""}`);
   return ["Seu time:", ...linhas].join("\n");
 }
+
+/**
+ * Último bloco do resumo quando há metas, check-in ou combinados: sem ele o modelo trata as frases de vazio como
+ * falta de dado e pergunta mês ou semana (medido em produção).
+ */
+export const FECHO_DO_DESEMPENHO = "Estes são todos os dados de Desempenho desta pessoa agora; não é preciso informar mês, semana ou período.";
 
 /** O que a pessoa pediu (os args já limpos de `desempenho.get`): é o que decide a frase quando não há nada a mostrar. */
 export type PedidoDeDesempenho = { secao?: SecaoDoDesempenho; mes?: string };
@@ -319,7 +325,12 @@ export function renderDesempenho(d: DesempenhoLido, pedido?: PedidoDeDesempenho)
   if (d.ranking) blocos.push(blocoDeRanking(d.ranking, d.metas));
   if (d.time) blocos.push(blocoDoTime(d.time));
   else if (pedido?.secao === "time") blocos.push(SEM_TIME);
-  return blocos.length === 0 ? semDesempenho(pedido) : blocos.join("\n\n");
+  if (blocos.length === 0) return semDesempenho(pedido);
+  // O fecho diz ao modelo que as seções vazias acima são respostas completas, e não pedem mês nem semana.
+  // Só vale sem `secao` ou com "ranking" (a leitura padrão soma metas, check-in e combinados): com outra seção o servidor
+  // lê só aquela, e "todos os dados" seria falso.
+  if ((d.metas || d.checkin || d.combinados) && (!pedido?.secao || pedido.secao === "ranking")) blocos.push(FECHO_DO_DESEMPENHO);
+  return blocos.join("\n\n");
 }
 
 /**

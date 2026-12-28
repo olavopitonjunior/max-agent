@@ -26,7 +26,7 @@ vi.mock("@/lib/llm", () => ({ complete: vi.fn(), DEFAULT_MODEL: "openai/gpt-5.4-
 
 const { despacharLeituras, autorizarChamada, lerArgsDeDesempenho } = await import("../despachante");
 const { ferramentasDoTurno, REGISTRO_DE_TOOLS } = await import("../tools");
-const { lerDesempenho, renderDesempenho, SEM_DESEMPENHO, buscarDesempenho } = await import("../desempenho");
+const { lerDesempenho, renderDesempenho, SEM_DESEMPENHO, FECHO_DO_DESEMPENHO, buscarDesempenho } = await import("../desempenho");
 const { SECOES_DO_DESEMPENHO, CAMPOS_PROIBIDOS_POR_VERBO } = await import("../scope-contract");
 const consultar = await import("@/lib/scope");
 const { orgById } = await import("@/lib/orgs");
@@ -246,12 +246,13 @@ describe("meu_desempenho: pergunta de ranking traz também check-in e combinados
     const r = await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: { secao: "ranking" } }] });
     const t = resumoDe(r);
     expect(t).toContain(LINHA_DO_RANKING);
-    expect(t).toContain("Não há check-in para você nesta semana.");
-    expect(t).toContain("Você não tem combinados do 1:1 neste momento.");
+    expect(t).toContain("Check-in: não há check-in aberto para você nesta semana.");
+    expect(t).toContain("Combinados do 1:1: você não tem nenhum combinado em aberto.");
     expect(t).toContain("Metas de dezembro de 2026:");
-    expect(t.indexOf("Metas de")).toBeLessThan(t.indexOf("Não há check-in"));
-    expect(t.indexOf("Não há check-in")).toBeLessThan(t.indexOf("Você não tem combinados"));
-    expect(t.indexOf("Você não tem combinados")).toBeLessThan(t.indexOf("Ranking de"));
+    expect(t.indexOf("Metas de")).toBeLessThan(t.indexOf("Check-in: não há"));
+    expect(t.indexOf("Check-in: não há")).toBeLessThan(t.indexOf("Combinados do 1:1: você não tem"));
+    expect(t.indexOf("Combinados do 1:1: você não tem")).toBeLessThan(t.indexOf("Ranking de"));
+    expect(t.endsWith(FECHO_DO_DESEMPENHO)).toBe(true);
     expect(r.resultados[0].items?.[0]).toMatchObject({ _untrusted: true });
     expect(r.trilha[0].outcome).toBe("ok");
     expect(escopo).toHaveBeenCalledTimes(2);
@@ -273,8 +274,13 @@ describe("meu_desempenho: pergunta de ranking traz também check-in e combinados
 
   it("a leitura padrão vem vazia ou fora do contrato: o resumo é só o ranking", async () => {
     servidor("vazio");
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => {});
     const vazio = await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: { secao: "ranking" } }] });
     expect(resumoDe(vazio)).toBe(LINHA_DO_RANKING);
+    expect(resumoDe(vazio)).not.toContain(FECHO_DO_DESEMPENHO);
+    expect(aviso).toHaveBeenCalledTimes(1);
+    expect(aviso).toHaveBeenCalledWith("[despachante] desempenho.get (leitura padrão do ranking) veio vazia na org org1");
+    aviso.mockRestore();
 
     escopo.mockImplementation(async (p) =>
       p.args?.secao === "ranking" ? { items: [{ ranking: RANKING }], truncated: false } : { items: [{ checkin: { estado: "inventado" } }], truncated: false }
@@ -333,9 +339,10 @@ describe("meu_desempenho: pergunta de ranking traz também check-in e combinados
   it("a descrição orienta: 'sem check-in' e 'sem combinados' são respostas completas (nunca pedir mês) e pergunta mista não leva secao", () => {
     const e = REGISTRO_DE_TOOLS.find((x) => x.nome === "meu_desempenho")!;
     const d = e.def.description;
-    expect(d).toContain("Não há check-in para você nesta semana");
-    expect(d).toContain("Você não tem combinados");
+    expect(d).toContain("Check-in: não há check-in aberto para você nesta semana");
+    expect(d).toContain("Combinados do 1:1: você não tem nenhum combinado em aberto");
     expect(d).toMatch(/nunca pergunte (o )?m[eê]s/i);
+    expect(d).toContain("Estes são todos os dados de Desempenho desta pessoa agora");
     expect(d).toContain("Se a pergunta inclui ranking ou posição, use secao ranking: ela já traz metas, check-in e combinados.");
     expect(d).toContain("Outra mistura de assuntos: não passe secao.");
     expect(d).not.toMatch(/ranking e check-in\): não passe secao/);
@@ -371,6 +378,8 @@ describe("meu_desempenho: o texto montado por código", () => {
         "",
         "Seu time:",
         "- Ana Souza (check-in pendente)",
+        "",
+        FECHO_DO_DESEMPENHO,
       ].join("\n")
     );
     expect(t).not.toMatch(/\*\*|imobpro|\bmax\b/i);
@@ -414,7 +423,7 @@ describe("meu_desempenho: o texto montado por código", () => {
   });
 
   it("metas vazias: diz que não há metas no mês, nunca zero", () => {
-    expect(renderDesempenho(lido({ metas: { mes: "2026-12", linhas: [] } }))).toBe("Você não tem metas definidas para dezembro de 2026.");
+    expect(renderDesempenho(lido({ metas: { mes: "2026-12", linhas: [] } }))).toBe(`Metas: você não tem metas definidas para dezembro de 2026.\n\n${FECHO_DO_DESEMPENHO}`);
   });
 
   it("indicador informado e 'sem resposta': valor null é 'sem resposta', nunca 0; 0 de verdade é 0", () => {
@@ -436,7 +445,7 @@ describe("meu_desempenho: o texto montado por código", () => {
     ["respondido", true, "Check-in da semana (21/12 a 27/12): já respondido."],
     ["dispensado", false, "Check-in da semana (21/12 a 27/12): dispensado."],
     ["sem_resposta", false, "Check-in da semana (21/12 a 27/12): fechou sem resposta."],
-    ["sem_checkin", false, "Não há check-in para você nesta semana."],
+    ["sem_checkin", false, "Check-in: não há check-in aberto para você nesta semana."],
     ["pendente", false, "Check-in da semana (21/12 a 27/12): ainda não respondido, mas a janela já fechou."],
   ])("check-in %s", (estado, aberto, frase) => {
     const t = renderDesempenho(
@@ -447,7 +456,7 @@ describe("meu_desempenho: o texto montado por código", () => {
             : { estado, aberto, periodoInicio: "2026-12-21", periodoFim: "2026-12-27", fechaEm: "2026-12-28T15:00:00.000Z", perguntas: [] },
       })
     );
-    expect(t).toBe(frase);
+    expect(t).toBe(`${frase}\n\n${FECHO_DO_DESEMPENHO}`);
   });
 
   it("combinados: atrasado e feito aparecem como tais, e a lista vazia é dita", () => {
@@ -461,7 +470,7 @@ describe("meu_desempenho: o texto montado por código", () => {
     );
     expect(t).toContain("- Enviar relatório (prazo 20/12, atrasado)");
     expect(t).toContain("- Ligar para o Rui (prazo 18/12, feito)");
-    expect(renderDesempenho(lido({ combinados: [] }))).toBe("Você não tem combinados do 1:1 neste momento.");
+    expect(renderDesempenho(lido({ combinados: [] }))).toBe(`Combinados do 1:1: você não tem nenhum combinado em aberto.\n\n${FECHO_DO_DESEMPENHO}`);
   });
 
   it("texto de terceiros (combinado, nome) sai sem marcação do WhatsApp nem quebra de linha", () => {
@@ -481,8 +490,44 @@ describe("meu_desempenho: o texto montado por código", () => {
     expect(renderDesempenho(lido())).not.toContain("user-2");
   });
 
-  it("item sem nenhuma seção vira a frase de vazio", () => {
-    expect(renderDesempenho(lido({}))).toBe(SEM_DESEMPENHO);
+  it("item sem nenhuma seção vira a frase de vazio, sem o fecho", () => {
+    const t = renderDesempenho(lido({}));
+    expect(t).toBe(SEM_DESEMPENHO);
+    expect(t).not.toContain(FECHO_DO_DESEMPENHO);
+  });
+
+  it("metas vazias + sem check-in + combinados vazios + ranking: as três frases rotuladas, o ranking e o fecho por último", () => {
+    const t = renderDesempenho(
+      lido({
+        metas: { mes: "2026-12", linhas: [] },
+        checkin: { estado: "sem_checkin", aberto: false, periodoInicio: null, periodoFim: null, fechaEm: null, perguntas: [] },
+        combinados: [],
+        ranking: { mes: "2026-12", indicador: "vendas", posicao: 3, de: 8, meuValor: 4, estimado: false },
+      })
+    );
+    expect(t).toContain("Metas: você não tem metas definidas para dezembro de 2026.");
+    expect(t).toContain("Check-in: não há check-in aberto para você nesta semana.");
+    expect(t).toContain("Combinados do 1:1: você não tem nenhum combinado em aberto.");
+    expect(t).toContain("Ranking de vendas em dezembro de 2026: você está em 3º de 8, com 4.");
+    expect(t.endsWith(`\n\n${FECHO_DO_DESEMPENHO}`)).toBe(true);
+    expect(t.split(FECHO_DO_DESEMPENHO)).toHaveLength(2);
+    expect(t).not.toMatch(/\*\*|imobpro|\bmax\b/i);
+  });
+
+  it("o fecho só entra sem secao ou com secao ranking: com metas, checkin ou combinados pedidos sozinhos, não", () => {
+    const semCheckin = { estado: "sem_checkin", aberto: false, periodoInicio: null, periodoFim: null, fechaEm: null, perguntas: [] };
+    expect(renderDesempenho(lido({ checkin: semCheckin }), { secao: "checkin" })).not.toContain(FECHO_DO_DESEMPENHO);
+    expect(renderDesempenho(lido({ metas: { mes: "2026-12", linhas: [] } }), { secao: "metas" })).not.toContain(FECHO_DO_DESEMPENHO);
+    expect(renderDesempenho(lido({ combinados: [] }), { secao: "combinados" })).not.toContain(FECHO_DO_DESEMPENHO);
+    expect(renderDesempenho(lido({ checkin: semCheckin }))).toContain(FECHO_DO_DESEMPENHO);
+    expect(renderDesempenho(lido({ checkin: semCheckin }), { secao: "ranking" })).toContain(FECHO_DO_DESEMPENHO);
+  });
+
+  it("só ranking ou só time: sem o fecho", () => {
+    const soRanking = renderDesempenho(lido({ ranking: { mes: "2026-12", indicador: "vendas", posicao: 3, de: 8, meuValor: 4, estimado: false } }));
+    expect(soRanking).not.toContain(FECHO_DO_DESEMPENHO);
+    expect(renderDesempenho(lido({ time: [] }))).not.toContain(FECHO_DO_DESEMPENHO);
+    expect(renderDesempenho(lido({}), { secao: "time" })).not.toContain(FECHO_DO_DESEMPENHO);
   });
 
   it("a leitura guarda as chaves e refs para a Tarefa 10 (resumos de escrita), que o texto nunca mostra", () => {
