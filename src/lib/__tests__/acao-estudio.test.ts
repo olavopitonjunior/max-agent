@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executarAcao, timeoutDoVerbo, VERBOS_DE_ACAO, type VerboDeAcao } from "../acao";
-import { isWriteVerb } from "../runtime/catalog";
+import { catalog, isWriteVerb } from "../runtime/catalog";
 
 /** Verbos do estúdio pelo WhatsApp (PR-C): registro, chave de idempotência, kill switches e timeouts. */
 
@@ -81,5 +81,43 @@ describe("verbos do estúdio", () => {
     expect(timeoutDoVerbo("marketing.draft_adjust")).toBeGreaterThan(8_000);
     expect(timeoutDoVerbo("marketing.draft_apply")).toBeGreaterThan(8_000);
     expect(timeoutDoVerbo("marketing.draft_get")).toBe(8_000);
+  });
+});
+
+describe("marketing.testimonial_list (peça de depoimento)", () => {
+  it("está registrado e é LEITURA: sem chave de idempotência, sem retenção por MAX_WRITES_KILL", async () => {
+    expect(VERBOS_DE_ACAO).toContain("marketing.testimonial_list");
+    expect(isWriteVerb("marketing.testimonial_list")).toBe(false);
+    vi.stubEnv("MAX_WRITES_KILL", "true");
+    const fetch = servidor(200, { items: [] });
+    expect(await chamar("marketing.testimonial_list", {}, "")).toEqual({ status: 200, body: { items: [] } });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect((fetch.mock.calls[0] as unknown as [unknown, RequestInit])[1].headers).not.toHaveProperty("x-idempotency-key");
+  });
+
+  it("nasce DESLIGADO: sem MAX_MARKETING ou fora do rollout, o servidor nem é chamado", async () => {
+    const fetch = servidor(200, { items: [] });
+    const negado = { status: 403, body: { error: "capability_disabled" } };
+    vi.stubEnv("MAX_MARKETING", "false");
+    expect(await chamar("marketing.testimonial_list", {}, "")).toEqual(negado);
+    vi.stubEnv("MAX_MARKETING", "true");
+    vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ outra: ["marketing"] }));
+    expect(await chamar("marketing.testimonial_list", {}, "")).toEqual(negado);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("MAX_PAID_KILL não o segura (listar não usa IA nem cobra cota)", async () => {
+    vi.stubEnv("MAX_PAID_KILL", "true");
+    const fetch = servidor(200, { items: [] });
+    await chamar("marketing.testimonial_list", {}, "");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("catálogo: leitura com capability marketing.read, sob a flag MAX_MARKETING e desligado sem o rollout da org", () => {
+    const tool = (org: string) => catalog(org).tools.find((t) => t.id === "marketing.testimonial_list");
+    expect(tool("org1")).toMatchObject({ effect: "read", permission: "marketing.read", flag: "MAX_MARKETING", enabled: true, confirmation: false });
+    expect(tool("outra-org")).toMatchObject({ enabled: false, status: "disabled" });
+    vi.stubEnv("MAX_MARKETING", "false");
+    expect(tool("org1")?.enabled).toBe(false);
   });
 });

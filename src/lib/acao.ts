@@ -77,6 +77,10 @@ export const VERBOS_DE_ACAO = [
   // `draft_proposals` só LÊ (sem chave); `apply` e `adjust` são escritas (chave = `messageId`); `render` cobra a
   // cota do corretor (chave = `messageId`, nunca reenviada com outra depois de falha) e é coberto por `MAX_PAID_KILL`.
   "marketing.draft_proposals",
+  // Peças novas (par do Contractmaker): lista os depoimentos AUTORIZADOS e ativos do próprio corretor (só o que a
+  // plataforma projeta: id, frase, nome, relação, lugar). Leitura, sem chave, `marketing.read`. O depoimento só é
+  // escolhido desta lista: não existe verbo para cadastrar um.
+  "marketing.testimonial_list",
   "marketing.draft_apply",
   "marketing.draft_adjust",
   "marketing.draft_render",

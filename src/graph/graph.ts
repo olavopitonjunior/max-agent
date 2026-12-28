@@ -1224,6 +1224,8 @@ async function conduzirInterno(state: MaxStateType): Promise<MaxUpdate> {
       !atual && !state.pendingAction && /^[1-3]$/.test(userText) && !interativoDisponivel() &&
       // "1/2/3" com uma escolha de proposta do estúdio em aberto é resposta dela, não toque de aviso.
       state.marketingPending?.phase !== "studio_proposals" &&
+      // Na lista de depoimentos o "1"/"2" é a escolha dele.
+      state.marketingPending?.phase !== "studio_depoimento" &&
       // O mesmo vale para a confirmação do dossiê, mas só enquanto viva: vencida, o "1"/"2" segue para o aviso.
       !(state.marketingPending?.phase === "dossie_confirmacao" && state.marketingPending.expiresAt > agora)) {
     payloadDeAviso = await payloadDoNumero(state.inbound.fromPhone, userText, new Date(agora));
