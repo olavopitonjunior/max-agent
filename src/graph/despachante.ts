@@ -52,7 +52,7 @@ import {
   type TipoDeEnvio,
 } from "./documentos";
 import { lerCobranca, renderCobrancas, type CobrancaItem } from "./cobranca";
-import { lerDesempenho, renderDesempenho, semDesempenho } from "./desempenho";
+import { lerDesempenho, renderDesempenho, semDesempenho, type DesempenhoLido } from "./desempenho";
 import { filtrarPorBusca, lerBusca } from "./busca";
 import { pedeEmAberto, propostaEncerrada } from "./estado-proposta";
 
@@ -840,8 +840,11 @@ export async function despacharLeituras(params: {
         trilha.push({ name: chamada.name, args: chamada.args, outcome: "falha_na_consulta" });
         continue;
       }
+      // Pergunta de ranking: o servidor só calcula a seção pedida, e o modelo, sem check-in nem combinados na mão, pedia
+      // "mês ou período" (conversa real em prod). Soma a leitura padrão (metas, check-in e combinados), pelo MESMO executor.
+      const completo = lido && pedido.secao === "ranking" ? await somarLeituraPadrao({ lido, pedido, entrada: a.entrada as EntradaDeLeitura, chamada, identity: params.identity, subject, fromPhone: params.fromPhone }) : lido;
       // Metas, combinados e nomes do time são texto de terceiros (a org define os indicadores; o gestor escreve o combinado).
-      resultados.push({ tool: chamada.name, items: [lido ? { resumo: renderDesempenho(lido, pedido), _untrusted: true } : { resumo: semDesempenho(pedido) }], truncated: false });
+      resultados.push({ tool: chamada.name, items: [completo ? { resumo: renderDesempenho(completo, pedido), _untrusted: true } : { resumo: semDesempenho(pedido) }], truncated: false });
       trilha.push({ name: chamada.name, args: chamada.args, outcome: "ok" });
       continue;
     }
@@ -1136,6 +1139,43 @@ export function lerArgsDeDesempenho(args: Record<string, unknown> | undefined): 
   const mes = typeof args?.mes === "string" && MES_DO_DESEMPENHO.test(args.mes.trim()) ? args.mes.trim() : undefined;
   const indicador = typeof args?.indicador === "string" ? args.indicador.trim().slice(0, INDICADOR_DO_DESEMPENHO_MAX).trim() : "";
   return { ...(secao ? { secao } : {}), ...(mes ? { mes } : {}), ...(indicador ? { indicador } : {}) };
+}
+
+/**
+ * `secao: "ranking"` devolve só o ranking; a pergunta quase sempre vem junto de check-in e combinados. Faz a leitura
+ * padrão (sem `secao` nem `indicador`, que é do ranking; só o `mes`) pelo mesmo `executarLeitura` da primeira (mesmo
+ * sujeito, mesma rede de segurança) e junta metas, check-in e combinados ao ranking lido. Falha, vazio, resposta
+ * fora do contrato ou com item descartado: o ranking sai sozinho, como antes. Nada além dessas três seções é aproveitado.
+ */
+async function somarLeituraPadrao(params: {
+  lido: DesempenhoLido;
+  pedido: { mes?: string };
+  entrada: EntradaDeLeitura;
+  chamada: LlmToolCall;
+  identity: Candidate;
+  subject: ReturnType<typeof subjectDe>;
+  fromPhone: string;
+}): Promise<DesempenhoLido> {
+  try {
+    const r = await executarLeitura({
+      entrada: params.entrada,
+      chamada: { ...params.chamada, args: params.pedido.mes ? { mes: params.pedido.mes } : {} },
+      identity: params.identity,
+      subject: params.subject,
+      fromPhone: params.fromPhone,
+    });
+    if (!r || r.items.length !== 1 || (r.descartados ?? 0) > 0) return params.lido;
+    const padrao = lerDesempenho(r.items[0]);
+    if (!padrao) return params.lido;
+    return {
+      ...(padrao.metas ? { metas: padrao.metas } : {}),
+      ...(padrao.checkin ? { checkin: padrao.checkin } : {}),
+      ...(padrao.combinados ? { combinados: padrao.combinados } : {}),
+      ...(params.lido.ranking ? { ranking: params.lido.ranking } : {}),
+    };
+  } catch {
+    return params.lido;
+  }
 }
 
 /** O item de `pending.summary` é o resumo (objeto), e não o `null` de "sem permissão". */
