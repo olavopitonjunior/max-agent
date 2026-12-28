@@ -1146,6 +1146,7 @@ export function lerArgsDeDesempenho(args: Record<string, unknown> | undefined): 
  * padrão (sem `secao` nem `indicador`, que é do ranking; só o `mes`) pelo mesmo `executarLeitura` da primeira (mesmo
  * sujeito, mesma rede de segurança) e junta metas, check-in e combinados ao ranking lido. Falha, vazio, resposta
  * fora do contrato ou com item descartado: o ranking sai sozinho, como antes. Nada além dessas três seções é aproveitado.
+ * A segunda leitura é sequencial (custa até o timeout de uma consulta), e o ranking nunca se perde por ela.
  */
 async function somarLeituraPadrao(params: {
   lido: DesempenhoLido;
@@ -1164,9 +1165,20 @@ async function somarLeituraPadrao(params: {
       subject: params.subject,
       fromPhone: params.fromPhone,
     });
-    if (!r || r.items.length !== 1 || (r.descartados ?? 0) > 0) return params.lido;
+    if (!r) {
+      console.error(`[despachante] desempenho.get (leitura padrão do ranking) sem resposta na org ${params.identity.orgId}`);
+      return params.lido;
+    }
+    if (r.items.length === 0) return params.lido;
+    if (r.items.length > 1 || (r.descartados ?? 0) > 0) {
+      console.error(`[despachante] desempenho.get (leitura padrão do ranking) fora do contrato na org ${params.identity.orgId}`);
+      return params.lido;
+    }
     const padrao = lerDesempenho(r.items[0]);
-    if (!padrao) return params.lido;
+    if (!padrao) {
+      console.error(`[despachante] desempenho.get (leitura padrão do ranking) fora do contrato na org ${params.identity.orgId}`);
+      return params.lido;
+    }
     return {
       ...(padrao.metas ? { metas: padrao.metas } : {}),
       ...(padrao.checkin ? { checkin: padrao.checkin } : {}),
@@ -1174,6 +1186,7 @@ async function somarLeituraPadrao(params: {
       ...(params.lido.ranking ? { ranking: params.lido.ranking } : {}),
     };
   } catch {
+    console.error(`[despachante] desempenho.get (leitura padrão do ranking) falhou na org ${params.identity.orgId}`);
     return params.lido;
   }
 }

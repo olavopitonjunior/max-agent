@@ -336,10 +336,14 @@ describe("meu_desempenho: pergunta de ranking traz também check-in e combinados
     expect(d).toContain("Não há check-in para você nesta semana");
     expect(d).toContain("Você não tem combinados");
     expect(d).toMatch(/nunca pergunte (o )?m[eê]s/i);
-    expect(d).toMatch(/mistura assuntos/i);
+    expect(d).toContain("Se a pergunta inclui ranking ou posição, use secao ranking: ela já traz metas, check-in e combinados.");
+    expect(d).toContain("Outra mistura de assuntos: não passe secao.");
+    expect(d).not.toMatch(/ranking e check-in\): não passe secao/);
     expect(d).not.toMatch(/imobpro|\bmax\b/i);
     const secao = (e.def.parameters as { properties: Record<string, { description: string }> }).properties.secao.description;
-    expect(secao).toMatch(/mistur|mais de um assunto/i);
+    expect(secao).toContain("Se a pergunta inclui ranking ou posição, use ranking: ela já traz metas, check-in e combinados.");
+    expect(secao).toContain("Outra mistura de assuntos: não passe secao.");
+    expect(secao).not.toMatch(/mais de um assunto/i);
   });
 });
 
