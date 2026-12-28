@@ -226,6 +226,127 @@ describe("meu_desempenho: o despachante (negado primeiro)", () => {
   });
 });
 
+describe("meu_desempenho: pergunta de ranking traz também check-in e combinados (conversa real em produção)", () => {
+  const RANKING = { mes: "2026-12", indicador: "Ligações concluídas", posicao: 2, de: 6, meuValor: 25, estimado: false };
+  const LINHA_DO_RANKING = "Ranking de Ligações concluídas em dezembro de 2026: você está em 2º de 6, com 25.";
+  const SEM_CHECKIN = { estado: "sem_checkin", aberto: false, periodoInicio: null, periodoFim: null, fechaEm: null, perguntas: [] };
+
+  /** O servidor só calcula o que foi pedido: `secao:"ranking"` traz só o ranking; sem `secao`, metas, check-in e combinados. */
+  function servidor(padrao: "ok" | "falha" | "vazio"): void {
+    escopo.mockImplementation(async (p) => {
+      if (p.args?.secao === "ranking") return { items: [{ ranking: RANKING }], truncated: false };
+      if (padrao === "falha") return null;
+      if (padrao === "vazio") return { items: [], truncated: false };
+      return { items: [{ metas: item().metas, checkin: SEM_CHECKIN, combinados: [] }], truncated: false };
+    });
+  }
+
+  it("secao ranking: o resumo traz a linha do ranking E check-in e combinados, na ordem do contrato", async () => {
+    servidor("ok");
+    const r = await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: { secao: "ranking" } }] });
+    const t = resumoDe(r);
+    expect(t).toContain(LINHA_DO_RANKING);
+    expect(t).toContain("Não há check-in para você nesta semana.");
+    expect(t).toContain("Você não tem combinados do 1:1 neste momento.");
+    expect(t).toContain("Metas de dezembro de 2026:");
+    expect(t.indexOf("Metas de")).toBeLessThan(t.indexOf("Não há check-in"));
+    expect(t.indexOf("Não há check-in")).toBeLessThan(t.indexOf("Você não tem combinados"));
+    expect(t.indexOf("Você não tem combinados")).toBeLessThan(t.indexOf("Ranking de"));
+    expect(r.resultados[0].items?.[0]).toMatchObject({ _untrusted: true });
+    expect(r.trilha[0].outcome).toBe("ok");
+    expect(escopo).toHaveBeenCalledTimes(2);
+  });
+
+  it("a segunda leitura sai pelo mesmo caminho (usuário), sem secao nem indicador, só com o mês", async () => {
+    servidor("ok");
+    await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: { secao: "ranking", mes: "2026-11", indicador: "visitas" } }] });
+    expect(escopo.mock.calls[0][0].args).toEqual({ secao: "ranking", mes: "2026-11", indicador: "visitas" });
+    expect(escopo.mock.calls[1][0]).toMatchObject({ verb: "desempenho.get", subject: { kind: "user", userId: "u1" }, args: { mes: "2026-11" } });
+  });
+
+  it("a leitura padrão falha: o resumo é só o ranking, como antes", async () => {
+    servidor("falha");
+    const r = await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: { secao: "ranking" } }] });
+    expect(resumoDe(r)).toBe(LINHA_DO_RANKING);
+    expect(r.trilha[0].outcome).toBe("ok");
+  });
+
+  it("a leitura padrão vem vazia ou fora do contrato: o resumo é só o ranking", async () => {
+    servidor("vazio");
+    const vazio = await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: { secao: "ranking" } }] });
+    expect(resumoDe(vazio)).toBe(LINHA_DO_RANKING);
+
+    escopo.mockImplementation(async (p) =>
+      p.args?.secao === "ranking" ? { items: [{ ranking: RANKING }], truncated: false } : { items: [{ checkin: { estado: "inventado" } }], truncated: false }
+    );
+    const ruim = await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: { secao: "ranking" } }] });
+    expect(resumoDe(ruim)).toBe(LINHA_DO_RANKING);
+  });
+
+  it("o ranking falha ou vem fora do contrato: comportamento de sempre, sem segunda leitura", async () => {
+    escopo.mockResolvedValue(null);
+    const falha = await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: { secao: "ranking" } }] });
+    expect(falha.resultados[0].items).toBeNull();
+    expect(falha.trilha[0].outcome).toBe("falha_na_consulta");
+    expect(escopo).toHaveBeenCalledTimes(1);
+  });
+
+  it("as outras seções continuam com UMA chamada só", async () => {
+    escopo.mockResolvedValue({ items: [{ checkin: SEM_CHECKIN }], truncated: false });
+    for (const secao of ["metas", "checkin", "combinados", "time"]) {
+      escopo.mockClear();
+      await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: { secao } }] });
+      expect(escopo, secao).toHaveBeenCalledTimes(1);
+    }
+    escopo.mockClear();
+    await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: {} }] });
+    expect(escopo).toHaveBeenCalledTimes(1);
+  });
+
+  it("NEGADO: sem a capability nenhuma das duas leituras chega ao servidor", async () => {
+    servidor("ok");
+    const r = await despacharLeituras({ ...pedido, policy: ["metrics.get"] as never, chamadas: [{ name: "meu_desempenho", args: { secao: "ranking" } }] });
+    expect(escopo).not.toHaveBeenCalled();
+    expect(r.trilha[0].outcome).not.toBe("ok");
+  });
+
+  it("o resumo com ranking segue sem nome nem valor de colega, nem o que a segunda leitura trouxer a mais (time, ranking)", async () => {
+    escopo.mockImplementation(async (p) => ({ items: p.args?.secao === "ranking" ? [{ ranking: RANKING }] : clone(vetor.items), truncated: false }));
+    const r = await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: { secao: "ranking" } }] });
+    const t = resumoDe(r);
+    expect(t).toContain("Ranking de Ligações concluídas em dezembro de 2026: você está em 2º de 6, com 25.");
+    expect(t).not.toMatch(/Ana Souza|Seu time|user-2|kd-1|act-1/);
+    expect(t.match(/Ranking de/g)).toHaveLength(1);
+  });
+
+  it("segunda leitura que traz `linhas` de colegas ou anotação reservada é descartada: só o ranking sai", async () => {
+    escopo.mockImplementation(async (p) =>
+      p.args?.secao === "ranking"
+        ? { items: [{ ranking: RANKING }], truncated: false }
+        : { items: [{ ranking: { ...RANKING, linhas: [{ nome: "Colega X", valor: 99 }] } }], truncated: false }
+    );
+    const r = await despacharLeituras({ ...pedido, chamadas: [{ name: "meu_desempenho", args: { secao: "ranking" } }] });
+    expect(resumoDe(r)).toBe(LINHA_DO_RANKING);
+    expect(resumoDe(r)).not.toContain("Colega X");
+  });
+
+  it("a descrição orienta: 'sem check-in' e 'sem combinados' são respostas completas (nunca pedir mês) e pergunta mista não leva secao", () => {
+    const e = REGISTRO_DE_TOOLS.find((x) => x.nome === "meu_desempenho")!;
+    const d = e.def.description;
+    expect(d).toContain("Não há check-in para você nesta semana");
+    expect(d).toContain("Você não tem combinados");
+    expect(d).toMatch(/nunca pergunte (o )?m[eê]s/i);
+    expect(d).toContain("Se a pergunta inclui ranking ou posição, use secao ranking: ela já traz metas, check-in e combinados.");
+    expect(d).toContain("Outra mistura de assuntos: não passe secao.");
+    expect(d).not.toMatch(/ranking e check-in\): não passe secao/);
+    expect(d).not.toMatch(/imobpro|\bmax\b/i);
+    const secao = (e.def.parameters as { properties: Record<string, { description: string }> }).properties.secao.description;
+    expect(secao).toContain("Se a pergunta inclui ranking ou posição, use ranking: ela já traz metas, check-in e combinados.");
+    expect(secao).toContain("Outra mistura de assuntos: não passe secao.");
+    expect(secao).not.toMatch(/mais de um assunto/i);
+  });
+});
+
 describe("meu_desempenho: o texto montado por código", () => {
   const lido = (it: unknown = item()) => {
     const d = lerDesempenho(it);
