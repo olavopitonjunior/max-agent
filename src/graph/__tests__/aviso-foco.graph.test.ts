@@ -231,7 +231,7 @@ describe("foco do aviso contrato_pronto no texto livre (Newton)", () => {
     llm.mockReset();
     llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } }], usage: uso } as never);
     llm.mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
-    await (await turno("manda o contrato do primeiro")).afterReply();
+    await (await turno("manda o contrato do 1")).afterReply();
 
     expect(enviosDoEscopo()).toHaveLength(1);
     expect(enviosDoEscopo()[0]!.args).toEqual({ negocio_id: "d2", tipo: "contrato" });

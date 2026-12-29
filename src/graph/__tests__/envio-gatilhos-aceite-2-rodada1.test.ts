@@ -196,16 +196,26 @@ describe("I3 — escolhaDoNegocioDaPergunta (pura)", () => {
     ["item 2", "id-b"],
     ["o 3", "id-c"],
     ["2!", "id-b"],
+    // Repetir o mesmo pedido com o número mostrado também responde (antes caía e a pergunta se repetia sem fim).
+    ["manda o 2", "id-b"],
+    ["manda as certidões do negócio 2", "id-b"],
   ])("'%s' escolhe o candidato mostrado", (texto, id) => {
-    expect(escolhaDoNegocioDaPergunta(texto, pergunta, agora, 30 * 60_000)).toEqual({ id });
+    expect(escolhaDoNegocioDaPergunta(texto, pergunta, agora, 30 * 60_000)).toMatchObject({ id });
   });
 
-  it.each(["1", "4", "manda o 2", "o negócio 2 e o 3", "manda as certidões do negócio 2", "ok", "sim", "não", "2 e 3", ""])(
+  it.each(["1", "4", "o segundo", "o negócio 2 e o 3", "manda a matrícula do negócio 2", "não é o 2", "manda os 2", "ok", "sim", "não", "2 e 3", ""])(
     "'%s' NÃO escolhe (número que a pergunta não mostrou, ou pedido novo)",
     (texto) => {
       expect(escolhaDoNegocioDaPergunta(texto, pergunta, agora, 30 * 60_000)).toBeNull();
     }
   );
+
+  it("só o nome ou o código de um dos mostrados escolhe; nome de dois, nome de fora ou pedido novo, não", () => {
+    const comNomes = { ...pergunta, itens: [{ n: 2, id: "id-b", rotulo: "Cód 21000 - Bruno Lima" }, { n: 3, id: "id-c", rotulo: "Cód 21800 - Carla Lima" }] };
+    const escolher = (t: string) => escolhaDoNegocioDaPergunta(t, comNomes, agora, 30 * 60_000);
+    for (const t of ["Bruno", "o do Bruno", "é o do Bruno Lima", "21000", "21.000", "cód. 21000", "2. Cód 21000 - Bruno Lima", "opção 2"]) expect(escolher(t), t).toMatchObject({ id: "id-b" });
+    for (const t of ["Lima", "Paula", "21999", "Bruno e Carla", "não é o do Bruno", "manda o contrato do Bruno", "Bruno Souza", "sim", "outro"]) expect(escolher(t), t).toBeNull();
+  });
 
   it("sem pergunta pendente, ou vencida, nada é escolhido", () => {
     expect(escolhaDoNegocioDaPergunta("2", null, agora, 30 * 60_000)).toBeNull();
