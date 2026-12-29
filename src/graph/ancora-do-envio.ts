@@ -565,6 +565,47 @@ const DO_PROXIMO_PEDIDO = new Set(
 );
 
 /**
+ * O negócio que o PEDIDO de arquivo cita: o escolhido na pergunta numerada, o nome ou código do rótulo, ou "negócio 2"
+ * (número do mapa). `varios` também quando o número citado não existe: na dúvida não é de nenhum.
+ */
+export function negocioDoPedido(
+  texto: string,
+  negocios: readonly { id: string; rotulo: string; n: number }[],
+  escolhido: string | null = null
+): { tipo: "um"; id: string } | { tipo: "varios" } | { tipo: "nenhum" } {
+  if (escolhido) return { tipo: "um", id: escolhido };
+  const peloNome = negocioNomeadoNoTexto(texto, negocios);
+  if (peloNome.tipo !== "nenhum") return peloNome;
+  const n = numeroDoNegocioNoTexto(texto);
+  if (n === null) return { tipo: "nenhum" };
+  const id = negocios.find((x) => x.n === n)?.id;
+  return id ? { tipo: "um", id } : { tipo: "varios" };
+}
+
+/** Palavras comuns de um pedido de arquivo que não são nome de gente nem de negócio. */
+const DO_PEDIDO = new Set(
+  ("pasta imovel vistoria casamento nascimento endereco residencia renda identidade venda compra locacao contrato contratos juridico juridica " +
+    "tecnico tecnica atualizada atualizado social federal estadual municipal trabalhista negativa onus debitos matricula parecer pareceres laudo " +
+    "escritura comprovante iptu rg cnh procuracao habite relatorio relatorios cnd cndt cnds zip item numero oi ola bom boa dia tarde noite newton max " +
+    "gostaria consegue pode poderia podia voce vc tem ai la isso esse essa este esta desse dessa deste desta no na nos nas pra para mim gente obrigado obrigada qual quais").split(" ")
+);
+const APONTA_OUTRO_NEGOCIO = /\boutr[oa]s?\b|\b(?:item|negocio) (?:um|dois|duas|tres|quatro)\b/;
+/**
+ * O pedido tem alguma palavra ou número que o motor não reconhece ("do negócio Carlos", "para o Zé", "apto 1203")? Pode ser
+ * de outro negócio. Régua fechada: basta uma palavra fora do vocabulário, dos arquivos e dos negócios do mapa.
+ */
+export function pedidoTemPalavraDesconhecida(texto: string, arquivos: readonly ArquivoEnviavel[]): boolean {
+  const palavras = (t: string) => normalizar(semPontoDeMilhar(t)).split(" ").filter(Boolean);
+  const conhecidas = new Set(arquivos.flatMap((a) => palavras(`${a.negocio} ${a.nome} ${a.categoria ?? ""}`)));
+  // "do outro", "do negócio um": palavras conhecidas que apontam um negócio que o motor não resolve.
+  if (APONTA_OUTRO_NEGOCIO.test(normalizar(texto))) return true;
+  return palavras(texto).some((w) => !conhecidas.has(w) && !DO_PROXIMO_PEDIDO.has(w) && !DO_PEDIDO.has(w));
+}
+
+/** O texto sem o "negócio 2" que já foi resolvido contra o mapa: o 2 não é código de fora. */
+export const semNumeroDoNegocio = (texto: string) => normalizar(semPontoDeMilhar(texto)).replace(/\b(?:item|negocio) \d{1,3}\b/, " ").trim();
+
+/**
  * Depois de um envio, a lista só continua se a mensagem é SÓ a escolha do próximo: palavras de pedido e palavras dos
  * arquivos listados. Qualquer outra ("obrigado pela matrícula", "a matrícula é do cliente") é comentário ou assunto novo.
  * Régua fechada de propósito: na dúvida nada sai, e a pessoa pede de novo com o verbo.
@@ -578,12 +619,22 @@ export function soEscolheOProximo(texto: string, listados: readonly ArquivoEnvia
 
 /** "a matricula e do Bruno" (é sem acento), "aqui a matrícula", "a matrícula em anexo": quem fala está comentando ou entregando. */
 const COMENTA_OU_ENTREGA = /\be (?:do|da|de|dos|das)\b|\b(?:aqui|em|anexos?)\b/;
+/** "a outra matrícula": pede um arquivo que não é o que casou (com uma só na lista, reenviaria a mesma). */
+const PEDE_OUTRO = /\boutr[oa]s?\b/;
+const numerosDe = (t: string): string[] => normalizar(semPontoDeMilhar(t)).match(/\d+/g) ?? [];
 /**
  * Régua do envio que o MOTOR faz sozinho, sem o modelo chamar a tool: mais fechada que `soEscolheOProximo`, porque
  * aqui não há segunda leitura. Na dúvida, o envio só é oferecido ao modelo.
  */
-export function escolheSemDuvida(texto: string, listados: readonly ArquivoEnviavel[]): boolean {
-  return soEscolheOProximo(texto, listados) && !COMENTA_OU_ENTREGA.test(normalizar(texto));
+export function escolheSemDuvida(texto: string, listados: readonly ArquivoEnviavel[], rotulosDeNegocio: readonly string[], vistos: readonly string[]): boolean {
+  const n = normalizar(texto);
+  if (!soEscolheOProximo(texto, listados) || COMENTA_OU_ENTREGA.test(n) || PEDE_OUTRO.test(n)) return false;
+  const d = decidirEnvio({ texto, tipo: "anexo", refDoModelo: null, arquivos: listados, rotulosDeNegocio, relatorioDaPasta: false });
+  const escolhido = d.acao === "enviar" && d.tipo === "anexo" ? listados.find((a) => a.ref === d.ref) : undefined;
+  if (!escolhido || !vistos.includes(escolhido.ref)) return false;
+  // "a matrícula 777" com a "Matricula 555" na lista: todo número da mensagem tem de estar no arquivo escolhido.
+  const doEscolhido = new Set(numerosDe(`${escolhido.negocio} ${escolhido.nome}`));
+  return numerosDe(texto).every((x) => doEscolhido.has(x));
 }
 
 /**
@@ -611,7 +662,13 @@ export function respostaAoEnvioEmAberto(
   const d = decidirEnvio({ texto, tipo: "anexo", refDoModelo: null, arquivos: listados, rotulosDeNegocio, relatorioDaPasta: false });
   // "o contrato" responde à pergunta mas não é um dos listados (fix round 3): pergunta de novo, sem modelo.
   if (d.acao === "enviar" && d.tipo === "contrato") return { acao: "perguntar", candidatos: [...listados] };
-  if (d.acao === "enviar") return { acao: "enviar" };
+  if (d.acao === "enviar") {
+    // "a matrícula 777" com "Matricula 555" e "Laudo 777": o número é de OUTRO listado. Pergunta, nunca adivinha.
+    const escolhido = listados.find((a) => d.tipo === "anexo" && a.ref === d.ref);
+    const doEscolhido = new Set(escolhido ? numerosDe(`${escolhido.negocio} ${escolhido.nome}`) : []);
+    const contradiz = !!escolhido && numerosDe(texto ?? "").some((x) => !doEscolhido.has(x) && listados.some((a) => numerosDe(a.nome).includes(x)));
+    return contradiz ? { acao: "perguntar", candidatos: [...listados] } : { acao: "enviar" };
+  }
   if (d.acao === "sem_lista") return { acao: "fora" };
   if (d.pergunta === "varios") return { acao: "perguntar", candidatos: d.candidatos };
   const falaDeDocumento = FALA_DE_DOCUMENTO.test(n) || SUBSTANTIVOS_DE_ANEXO.some((r) => r.test(n));

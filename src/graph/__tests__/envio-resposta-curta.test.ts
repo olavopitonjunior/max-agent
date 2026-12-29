@@ -17,10 +17,10 @@ vi.mock("@/lib/cm", async (orig) => ({
 vi.mock("@/lib/scope", async (orig) => ({ ...(await orig<typeof import("@/lib/scope")>()), consultarEscopo: vi.fn() }));
 vi.mock("@/lib/llm", () => ({ complete: vi.fn(), DEFAULT_MODEL: "openai/gpt-5.4-nano" }));
 
-const { respostaAoEnvioEmAberto } = await import("../ancora-do-envio");
+const { pedidoTemPalavraDesconhecida, escolheSemDuvida, respostaAoEnvioEmAberto } = await import("../ancora-do-envio");
 const { ehConfirmacaoCurta, continuaOEnvio, ferramentasDoTurno } = await import("../tools");
 const { buildSystemPrompt } = await import("../prompt");
-const { reservaDoEnvioNaoChamado } = await import("../resposta-do-envio");
+const { linhasDeOpcoes, opcoesMostradas, reservaDoEnvioNaoChamado } = await import("../resposta-do-envio");
 const { buildGraph, RESET_DO_TURN } = await import("../graph");
 const { MemorySaver } = await import("@langchain/langgraph");
 const { complete } = await import("@/lib/llm");
@@ -376,8 +376,119 @@ describe("no grafo: a conversa de 28/12", () => {
     expect(enviosAoCM()).toEqual([]);
     expect(r.envioEmAberto?.refs).toHaveLength(3);
     llm.mockReset();
+    // Sem ter visto a lista, o motor não envia sozinho, mas também não deixa passar o "Enviei" falso.
     dizer("Enviei.");
+    const r2 = await turno("a matrícula");
+    expect(enviosAoCM()).toEqual([]);
+    expect(r2.reply).not.toMatch(/enviei/i);
+  });
+
+  it.each(["me manda o contrato e a matrícula", "me manda o contrato e a matrícula do negócio 1"])("'%s', pergunta sem lista: 'a matrícula' é oferecida ao modelo e sai quando ele chama", async (pedido) => {
+    const turno = await perguntaSemLista(pedido, "contrato");
+    chamar("enviar_documento", { numero: 1, tipo: "anexo" });
+    dizer("Pronto.");
     await turno("a matrícula");
     expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-mat" }]);
+  });
+
+  const DOIS = [{ n: 1, tipo: "negocio", id: "negocio-id-1", rotulo: NEGOCIO }, { n: 2, tipo: "negocio", id: "negocio-id-2", rotulo: "Cód 21700 - Paula Teste" }];
+  it.each([
+    ["me manda o contrato e a matrícula da Paula", false],
+    ["me manda o contrato e a matrícula da Paula", true],
+    ["me manda o contrato e a matrícula do 21900", true],
+  ])("'%s' com só os arquivos do Bruno no mapa: nunca sai a matrícula do Bruno (modelo chama: %s)", async (pedido, modeloChama) => {
+    const turno = await perguntaSemLista(pedido, "contrato", DOIS);
+    if (modeloChama) chamar("enviar_documento", { numero: 1, tipo: "anexo" });
+    dizer("Enviei.");
+    const r = await turno("a matrícula");
+    expect(enviosAoCM()).toEqual([]);
+    expect(r.envioEmAberto ?? null).toBeNull();
+  });
+
+  it("com a lista do Bruno aberta, pedido da Paula que vira pergunta sem lista derruba a do Bruno", async () => {
+    const turno = await abrirLista();
+    chamar("enviar_documento", { numero: 1, tipo: "contrato" });
+    dizer("");
+    await turno("me manda o contrato e a matrícula da Paula");
+    llm.mockReset();
+    dizer("Enviei.");
+    await turno("a matrícula");
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  it.each(["a outra matrícula", "a matrícula 777", "outra matrícula"])("'%s' não reenvia nem adivinha: o motor não força a 555", async (t) => {
+    const turno = await abrirLista();
+    dizer("Certo.");
+    await turno(t);
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  // Segunda revisão: a pergunta COM lista misturava os negócios.
+  const MISTO = (soPaula: boolean) => ({ criadoEm: Date.now(), turno: "m0", itens: [...DOIS,
+    ...(soPaula ? [] : [{ n: 3, tipo: "documento", id: "att-cnd", rotulo: "CND Bruno.pdf", ref: "arq-aaaa", pai: "negocio-id-1", categoria: "certidao" }, { n: 5, tipo: "documento", id: "att-par", rotulo: "Parecer Juridico Bruno.pdf", ref: "arq-cccc", pai: "negocio-id-1" }]),
+    { n: 4, tipo: "documento", id: "att-paula", rotulo: "Matricula 999.pdf", ref: "arq-bbbb", pai: "negocio-id-2", categoria: "matricula" }] });
+  it.each([
+    ["me manda a matrícula e o parecer do Bruno", false], ["me manda a matrícula e o parecer do Bruno", true],
+    ["me manda o laudo do Bruno", false], ["me manda o laudo do Bruno", true],
+    ["me manda a matrícula e o parecer do negócio 1", false], ["me manda a matrícula e o parecer do Carlos", false],
+    ["me manda a matrícula e o parecer do Carlos", true], ["me manda a matrícula e o parecer do negócio Carlos", true], ["me manda a matrícula e o parecer Carlos", true],
+    ["me manda a matrícula e o parecer do negócio um", true], ["me manda a matrícula e o parecer do negócio três", true], ["me manda a matrícula e o parecer do outro", true],
+    ["me manda a matrícula e o parecer da outra venda", true], ["me manda a matrícula e o parecer da locação", true], ["me manda a matrícula e o parecer do Max", true],
+    ["me manda a matrícula e o parecer do sr Carlos", true], ["me manda para o Carlos a matrícula e o parecer", true], ["me manda a matrícula e o parecer do Zé", true], ["me manda a matrícula e o parecer (Carlos Lima)", true], ["me manda a matrícula e o parecer do apto 1203", true],
+    ["me manda a matrícula e o parecer", false],
+  ])("'%s' (só arquivos da Paula: %s) -> 'a matrícula': o motor nunca envia a da Paula", async (pedido, soPaula) => {
+    const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+    const turno = (text: string, extra: Record<string, unknown> = {}) =>
+      app.invoke(
+        { ...RESET_DO_TURN, identity, inbound: { fromPhone: "+5511999990000", text, messageId: `m_${++n}`, orgId: "org1", receivedAt: new Date().toISOString() }, ...extra } as never,
+        { configurable: { thread_id: "t" } }
+      );
+    chamar("enviar_documento", { numero: 1, tipo: "anexo" });
+    dizer("");
+    const r = await turno(pedido, { referencias: MISTO(soPaula) });
+    if (/Bruno/.test(pedido)) expect(r.reply).not.toMatch(/Paula|999/);
+    llm.mockReset();
+    dizer("Enviei.");
+    await turno("a matrícula");
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  /** Pedido que o motor responde com pergunta sem citar arquivo nenhum. */
+  async function perguntaSemLista(pedido: string, tipo: string, itens: unknown[] = [DOIS[0]]) {
+    const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+    const turno = (text: string, extra: Record<string, unknown> = {}) =>
+      app.invoke(
+        { ...RESET_DO_TURN, identity, inbound: { fromPhone: "+5511999990000", text, messageId: `m_${++n}`, orgId: "org1", receivedAt: new Date().toISOString() }, ...extra } as never,
+        { configurable: { thread_id: "t" } }
+      );
+    chamar("listar_documentos", { numero: 1 });
+    chamar("enviar_documento", { numero: 1, tipo });
+    dizer("");
+    await turno(pedido, { referencias: { criadoEm: Date.now(), turno: "m0", itens } });
+    expect(enviosAoCM()).toEqual([]);
+    llm.mockReset();
+    return turno;
+  }
+});
+
+describe("régua do envio que o motor faz sozinho", () => {
+  const COM_LAUDO = [...LISTADOS, arq("arq-eeee", "Laudo 777.pdf")];
+  const so = (t: string, l = COM_LAUDO) => escolheSemDuvida(t, l, [NEGOCIO], l.map((a) => a.ref));
+  it.each(["a matrícula", "agora a matrícula", "a matrícula 555", "e o parecer jurídico?", "a matrícula do 21000"])("'%s' -> envia", (t) => expect(so(t)).toBe(true));
+  it.each(["a outra matrícula", "outra matrícula", "a matrícula 777", "a matrícula 999", "aqui a matrícula"])("'%s' -> não envia sozinho", (t) => expect(so(t)).toBe(false));
+  it("arquivo que a pessoa não viu na lista: o motor não envia", () => {
+    expect(escolheSemDuvida("a matrícula", COM_LAUDO, [NEGOCIO], ["arq-aaaa"])).toBe(false);
+    expect(escolheSemDuvida("a matrícula", COM_LAUDO, [NEGOCIO], [])).toBe(false);
+  });
+  it.each([["a matrícula do Carlos", true], ["a matrícula do Bruno", false], ["me manda a matrícula e o parecer jurídico do negócio 21000", false], ["o laudo de vistoria", false], ["a matrícula do Zé", true], ["a matrícula do negócio um", true], ["a matrícula do outro imóvel", true], ["a matrícula do outro", true], ["para o Carlos a matrícula", true], ["o parecer (Carlos Lima)", true], ["a matrícula do apto 1203", true], ["Bom dia Newton, me manda a matrícula e o parecer por favor", false]])(
+    "'%s' tem palavra desconhecida: %s", (t, v) => expect(pedidoTemPalavraDesconhecida(t, LISTADOS)).toBe(v));
+  it("arquivo escondido em 'e mais N arquivos' não conta como visto", () => {
+    const muitos = Array.from({ length: 10 }, (_, i) => arq(`arq-${"abcdefghjk"[i]}aaa`, `Arquivo ${i}.pdf`));
+    expect(linhasDeOpcoes(muitos)).toMatch(/e mais 2 arquivos/);
+    expect(opcoesMostradas(muitos)).toEqual(muitos.slice(0, 8));
+  });
+  it("número de outro listado: pergunta, em vez de mandar o errado", () => {
+    expect(respostaAoEnvioEmAberto("a matrícula 777", COM_LAUDO, [NEGOCIO])).toMatchObject({ acao: "perguntar" });
+    expect(respostaAoEnvioEmAberto("a matrícula 555", COM_LAUDO, [NEGOCIO])).toEqual({ acao: "enviar" });
   });
 });
