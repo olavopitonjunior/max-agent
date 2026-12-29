@@ -271,7 +271,8 @@ export async function despacharLeituras(params: {
     const todos = arquivosEnviaveis(referencias, agora);
     const pedidos = new Set(params.arquivosDoPedido ?? []);
     const listados = todos.filter((a) => pedidos.has(a.ref));
-    return listados.length > 0 ? listados : todos;
+    // Respondendo à lista, só vale o que ela mostrou: se o mapa mudou nesta volta, nada de cair nos arquivos de outro negócio.
+    return pedidos.size > 0 ? listados : todos;
   };
   /**
    * O negócio que a PESSOA cita pelo nome vence o `numero` do modelo (fix round 2: "manda o contrato do Bruno" com
@@ -565,7 +566,7 @@ export async function despacharLeituras(params: {
       } else if (tipoPedido === "anexo") {
         // O texto apontou UM arquivo: é ele que sai, qualquer que seja o código do modelo. Sem arquivo no mapa
         // (`sem_lista`), o código do modelo segue pelo caminho de antes (e não resolve: precisa listar).
-        const refDoEnvio = decisao?.acao === "enviar" ? decisao.ref : args.documento_ref;
+        const refDoEnvio = decisao?.acao === "enviar" ? decisao.ref : respondendo ? null : args.documento_ref;
         if (decisao?.acao === "enviar" && decisao.corrigiuOModelo) {
           console.warn("[despachante] enviar_documento ancora_corrigiu_codigo", JSON.stringify({ tipo: "anexo" }));
         }

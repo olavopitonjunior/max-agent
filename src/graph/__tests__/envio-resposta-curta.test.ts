@@ -20,6 +20,7 @@ vi.mock("@/lib/llm", () => ({ complete: vi.fn(), DEFAULT_MODEL: "openai/gpt-5.4-
 const { respostaAoEnvioEmAberto } = await import("../ancora-do-envio");
 const { ehConfirmacaoCurta, continuaOEnvio, ferramentasDoTurno } = await import("../tools");
 const { buildSystemPrompt } = await import("../prompt");
+const { reservaDoEnvioNaoChamado } = await import("../resposta-do-envio");
 const { buildGraph, RESET_DO_TURN } = await import("../graph");
 const { MemorySaver } = await import("@langchain/langgraph");
 const { complete } = await import("@/lib/llm");
@@ -254,5 +255,129 @@ describe("no grafo: a conversa de 28/12", () => {
     enviar();
     await turno("e a matrícula?");
     expect(enviosAoCM().map((a) => (a as { documento_id: string }).documento_id)).toEqual(["att-par", "att-mat"]);
+  });
+
+  // Produção, 29/12/2026: "agora a CND do Fulano" foi entendida e o envio oferecido, mas o modelo só escreveu "Enviei".
+  it.each([false, true])("a escolha de um arquivo da lista envia mesmo se o modelo não chamar a tool (depois de um envio: %s)", async (aposEnvio) => {
+    const turno = await abrirLista();
+    if (aposEnvio) { enviar(); await turno("o parecer"); }
+    const antes = enviosAoCM().length;
+    llm.mockReset();
+    dizer('Enviei a *"Matricula 555.pdf"*. ✅');
+    const r = await turno("agora a matrícula");
+    expect(enviosAoCM().slice(antes)).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-mat" }]);
+    expect(r.reply).toMatch(/Arquivo\.pdf/);
+  });
+
+  it("a escolha envia UMA vez quando o modelo só lista de novo, e quando ele chama a tool", async () => {
+    const turno = await abrirLista();
+    chamar("listar_documentos", { numero: 1 });
+    dizer("Enviei.");
+    await turno("a matrícula");
+    expect(enviosAoCM()).toHaveLength(1);
+    enviar();
+    await turno("o parecer");
+    expect(enviosAoCM()).toHaveLength(2);
+  });
+
+  it.each(["obrigado pela matrícula", "a matrícula é do Bruno", "não quero a matrícula"])("o comentário '%s' não força envio, e 'Enviei' sem envio não sai", async (t) => {
+    const turno = await abrirLista();
+    dizer("Enviei a matrícula.");
+    const r = await turno(t);
+    expect(enviosAoCM()).toEqual([]);
+    expect(r.reply).not.toMatch(/Enviei/);
+  });
+
+  it("pedido novo com a tool oferecida e não chamada: 'Enviei' vira aviso de que nada saiu; o resto do texto livre fica", async () => {
+    const turno = await abrirLista();
+    dizer("Pronto, enviei a matrícula.");
+    expect((await turno("me manda a matrícula do 21700")).reply).toMatch(/Nenhum arquivo saiu/);
+    llm.mockReset();
+    dizer("Ainda não enviei. De qual negócio é a matrícula?");
+    expect((await turno("me manda a matrícula do 21700")).reply).toMatch(/De qual negócio/);
+  });
+
+  it("a reserva só troca a primeira pessoa afirmando, com o envio oferecido e não chamado", () => {
+    const r = (textoDoModelo: string, ofertado = true, trilha: { name: string }[] = []) => reservaDoEnvioNaoChamado({ ofertado, trilha, textoDoModelo });
+    expect(r("Enviei a CND. ✅")).toMatch(/Nenhum arquivo saiu/);
+    for (const t of ["O contrato foi enviado para assinatura ontem.", "Ainda não enviei.", "Não te mandei ainda.", "Nunca enviei isso.", "Já enviei a matrícula ontem. Quer que eu mande de novo?", "Mandei a lista acima. Qual arquivo?", "Quer que eu envie? ✅"]) expect(r(t)).toBeNull();
+    expect(r("Enviei a CND.", false)).toBeNull();
+    expect(r("Enviei a CND.", true, [{ name: "enviar_documento" }])).toBeNull();
+  });
+
+  it.each(["a matricula e do Bruno", "aqui a matrícula", "a matrícula em anexo"])("'%s' não força o envio, nem depois de um envio", async (t) => {
+    const turno = await abrirLista();
+    dizer("Certo.");
+    await turno(t);
+    expect(enviosAoCM()).toEqual([]);
+    enviar();
+    await turno("me manda a matrícula");
+    llm.mockReset();
+    const antes = enviosAoCM().length;
+    dizer("Certo.");
+    await turno(t);
+    expect(enviosAoCM()).toHaveLength(antes);
+  });
+
+  it("legenda de arquivo recebido não força o envio", async () => {
+    const turno = await abrirLista();
+    dizer("Certo.");
+    await turno("a matrícula", { inbound: { fromPhone: "+5511999990000", text: "a matrícula", messageId: "m_midia", orgId: "org1", receivedAt: new Date().toISOString(), kind: "document", mediaUrl: "https://exemplo.test/x.pdf" } });
+    expect(enviosAoCM()).toEqual([]);
+  });
+
+  it.each([false, true])("se o modelo busca outros negócios na mesma volta, nunca sai o arquivo de outro (modelo também pede envio: %s)", async (pedeEnvio) => {
+    const turno = await abrirLista();
+    escopo.mockImplementation((async (p: { verb: string }) =>
+      p.verb === "deal.list"
+        ? { items: [{ id: "negocio-id-2", titulo: "Cód 21700 - Paula Teste", codigo: "21700" }], truncated: false }
+        : p.verb === "document.list"
+          ? { items: [doc("att-outro", "Matricula 999.pdf", "matricula")], truncated: false }
+          : { items: [{ ...JSON.parse(VETOR_DOCUMENT_SEND_USER).items[0], tipo: "anexo", nome: "Arquivo.pdf", versao: null }], truncated: false }) as never);
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: {} }, { name: "listar_documentos", args: { numero: 1 } }, ...(pedeEnvio ? [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo" } }] : [])], usage: uso } as never);
+    dizer("Pronto.");
+    await turno("a matrícula");
+    expect(JSON.stringify(enviosAoCM())).not.toMatch(/att-outro|negocio-id-2/);
+    if (!pedeEnvio) expect(enviosAoCM()).toHaveLength(1);
+    // O turno seguinte também não pode cair no arquivo do outro negócio.
+    llm.mockReset();
+    dizer("Certo.");
+    await turno("a matrícula");
+    expect(JSON.stringify(enviosAoCM())).not.toMatch(/att-outro|negocio-id-2/);
+  });
+
+  it("lista remontada na mesma volta, com o mesmo negócio e os mesmos arquivos: envia o escolhido", async () => {
+    const turno = await abrirLista();
+    const antigo = escopo.getMockImplementation()!;
+    escopo.mockImplementation((async (p: { verb: string }) =>
+      p.verb === "deal.list" ? { items: [{ id: "negocio-id-1", titulo: NEGOCIO, codigo: "21000" }], truncated: false } : antigo(p as never)) as never);
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name: "listar_negocios", args: {} }, { name: "listar_documentos", args: { numero: 1 } }, { name: "enviar_documento", args: { numero: 1, tipo: "anexo" } }], usage: uso } as never);
+    dizer("Pronto.");
+    await turno("a matrícula");
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-mat" }]);
+  });
+
+  // A pergunta não cita arquivo nenhum; a resposta ainda vale para os arquivos daquele momento.
+  it.each([
+    ["me manda o contrato e a matrícula", "contrato"],
+    ["me manda o arquivo", "contrato"],
+    ["me manda o arquivo", "certidoes_zip"],
+  ])("'%s' (modelo pede %s) -> pergunta sem lista -> 'a matrícula' envia", async (pedido, tipo) => {
+    const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+    const turno = (text: string, extra: Record<string, unknown> = {}) =>
+      app.invoke(
+        { ...RESET_DO_TURN, identity, inbound: { fromPhone: "+5511999990000", text, messageId: `m_${++n}`, orgId: "org1", receivedAt: new Date().toISOString() }, ...extra } as never,
+        { configurable: { thread_id: "t" } }
+      );
+    chamar("listar_documentos", { numero: 1 });
+    chamar("enviar_documento", { numero: 1, tipo });
+    dizer("");
+    const r = await turno(pedido, { referencias: { criadoEm: Date.now(), turno: "m0", itens: [{ n: 1, tipo: "negocio", id: "negocio-id-1", rotulo: NEGOCIO }] } });
+    expect(enviosAoCM()).toEqual([]);
+    expect(r.envioEmAberto?.refs).toHaveLength(3);
+    llm.mockReset();
+    dizer("Enviei.");
+    await turno("a matrícula");
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-mat" }]);
   });
 });

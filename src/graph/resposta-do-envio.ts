@@ -248,3 +248,17 @@ export function reservaSemTextoDoModelo(resultados: readonly ResultadoDoTurno[],
   if (!resultados.some((x) => x.tool === "enviar_documento" && x.naoOferecida === true)) return null;
   return !textoDoModelo.trim() || afirmaEnvio(textoDoModelo) ? ENVIO_NAO_FEITO : null;
 }
+
+/** Vale também quando um arquivo saiu num turno anterior: fala só desta mensagem. */
+export const NENHUM_ARQUIVO_SAIU = "Nenhum arquivo saiu nesta mensagem. Se quiser um, me diga o nome dele.";
+/** Só a primeira pessoa afirmando: "foi enviado para assinatura", "ainda não enviei", "já enviei ontem" e "mandei a lista" ficam. */
+const EU_ENVIEI = /(?<!\b(?:nao|nunca|ja|nem) (?:te |lhe |o |a |os |as )?)\b(?:enviei|mandei|anexei|encaminhei)\b(?!(?: \S+){0,2} (?:lista|listagem|resumo|opcoes))(?![^.!?]*\b(?:ontem|antes|acima|anterior)\b)/;
+
+/**
+ * O envio foi oferecido no turno, o modelo NÃO chamou a tool e mesmo assim escreveu "enviei" (produção, 29/12/2026):
+ * nada saiu, então o texto dele não pode sair. `null`: o texto do modelo fica.
+ */
+export function reservaDoEnvioNaoChamado(p: { ofertado: boolean; trilha: readonly { name: string }[]; textoDoModelo: string }): string | null {
+  if (!p.ofertado || p.trilha.some((t) => t.name === "enviar_documento")) return null;
+  return EU_ENVIEI.test(semAcento(p.textoDoModelo)) ? NENHUM_ARQUIVO_SAIU : null;
+}
