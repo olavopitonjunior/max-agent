@@ -130,7 +130,7 @@ function linhasDeNegocios(opcoes: readonly Opcao[]): string {
   if (restantes > 0) linhas.push(`e mais ${restantes} ${restantes === 1 ? "negócio" : "negócios"}`);
   return linhas.length === 0
     ? "De qual negócio é o documento? Me diga o nome do cliente ou o número do negócio."
-    : `De qual negócio é o documento?\n${linhas.join("\n")}\nResponda com o número do negócio (ex.: "o negócio ${opcoes[0]?.n ?? 1}") e o que você quer receber.`;
+    : `De qual negócio é o documento?\n${linhas.join("\n")}\nResponda só com o número do negócio (ex.: "${opcoes[0]?.n ?? 1}").`;
 }
 
 /** A pergunta que a PESSOA lê, de modelo fixo: a pergunta + as opções listadas. Nunca texto do modelo. */

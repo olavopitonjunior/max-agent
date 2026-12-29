@@ -585,11 +585,12 @@ function comNumeroDaListaPorExtenso(texto: string, existe: (n: number) => boolea
  * Pedido NOVO que cita um código ou número que NÃO é do negócio nem do arquivo que vai sair ("a matrícula do 21700" com só
  * o 21000 na conversa). A âncora ignora números; aqui, a última conferência antes do CM, não pode. O número citado tem de
  * estar no `destino`, e não em qualquer item do mapa. "Negócio 2" vale quando o 2 da lista que a pessoa LEU (`lidos`,
- * nunca a que o modelo refez neste turno) é o próprio destino, ou quando "item 2" é o próprio arquivo.
+ * nunca a que o modelo refez neste turno) é o próprio destino. O número interno de um ARQUIVO não conta: a pessoa nunca o
+ * vê, e "a matrícula do negócio 4" casava com o arquivo que por acaso ganhou o 4.
  */
 export function pedidoCitaOutroNegocio(
   texto: string,
-  destino: { negocioId: string; rotulo: string; arquivo: string; nDoArquivo: number | null },
+  destino: { negocioId: string; rotulo: string; arquivo: string },
   lidos: readonly { id: string; n: number }[]
 ): boolean {
   const alvo: ArquivoEnviavel = { ref: "", nome: destino.arquivo, categoria: null, pai: destino.negocioId, negocio: destino.rotulo };
@@ -598,7 +599,7 @@ export function pedidoCitaOutroNegocio(
   const n = numeroDoNegocioNoTexto(limpo);
   if (n === null) return citaNumeroForaDaLista(limpo, [alvo]);
   const apontado = lido(n);
-  if (apontado !== undefined ? apontado !== destino.negocioId : n !== destino.nDoArquivo && !numerosDe(destino.rotulo).includes(String(n))) return true;
+  if (apontado !== undefined ? apontado !== destino.negocioId : !numerosDe(destino.rotulo).includes(String(n))) return true;
   return citaNumeroForaDaLista(semNumeroDoNegocio(limpo), [alvo]);
 }
 

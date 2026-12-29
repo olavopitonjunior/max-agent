@@ -229,11 +229,12 @@ describe("enviar_documento tipo anexo: resolução pelo código e caminho de rec
     expect(escopo.mock.calls[1][0].args).toEqual({ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-mat" });
   });
 
-  it("sem lista de documentos no mapa: documento_invalido sem opções (o modelo manda listar), nada enviado", async () => {
+  it("sem lista de documentos no mapa, três negócios e nenhum citado: pergunta de qual negócio, sem abrir pasta nem enviar", async () => {
     const r = await enviar({ numero: 1, tipo: "anexo", documento_ref: "arq-abcd" }, tresNegocios());
     expect(escopo).not.toHaveBeenCalled();
-    expect(r.trilha[0].outcome).toBe("documento_invalido");
-    expect(r.resultados[0].documentos).toEqual([]);
+    expect(r.trilha[0].outcome).toBe("documento_pergunta");
+    expect(r.resultados[0]).toMatchObject({ pergunta: "qual_negocio" });
+    expect(r.resultados[0].candidatosDeNegocio).toHaveLength(3);
   });
 
   it("o bloco que o modelo lê: nada foi enviado, as opções com o código, e pergunta quando não for claro; nunca 'negócio'", () => {
