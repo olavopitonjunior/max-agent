@@ -6,10 +6,10 @@ import { NOMES_DE_ANEXO } from "./ancora-do-envio";
  * pedido NÃO é o envio de uma proposta para assinatura (aceite em produção, 05/12/2026). Os nomes de anexo vêm de
  * `NOMES_DE_ANEXO`, a lista única.
  */
-export const SUBSTANTIVO_DE_DOCUMENTO = `(?:contrato|certid|relat[oó]rio|\\bzip\\b|pasta|documento|anexo|arquivo|\\bpdf\\b|${NOMES_DE_ANEXO})`;
+export const SUBSTANTIVO_DE_DOCUMENTO = `(?:contrato|certid|(?<![\\w-])cndt?s?(?![\\w-])|relat[oó]rio|\\bzip\\b|pasta|documento|anexo|arquivo|\\bpdf\\b|${NOMES_DE_ANEXO})`;
 
 /** Substantivos que só podem ser um ARQUIVO (sem "contrato" e "documento", que também nomeiam o ato de assinar). */
-const SO_ARQUIVO = new RegExp(`(?:certid|relat[oó]rio|\\bzip\\b|pasta|anexo|arquivo|\\bpdf\\b|${NOMES_DE_ANEXO})`, "i");
+const SO_ARQUIVO = new RegExp(`(?:certid|(?<![\\w-])cndt?s?(?![\\w-])|relat[oó]rio|\\bzip\\b|pasta|anexo|arquivo|\\bpdf\\b|${NOMES_DE_ANEXO})`, "i");
 const CONTRATO_OU_DOCUMENTO = /\b(?:contrato|documento)s?\b/i;
 /** O objeto é a proposta (ou o rascunho, ou o código PROP-…): o envio é o de PROPOSTA, de sempre. */
 const CITA_PROPOSTA = /\b(?:propost\w*|propsta|rascunho\w*)\b|\bprop-\d{4}-\d+\b/i;

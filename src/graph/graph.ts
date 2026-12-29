@@ -3117,6 +3117,20 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     resultados = corrected.resultados;
     trilha = [...trilha, ...corrected.trilha];
     referencias = corrected.referencias;
+  } else if (!missing.length && chamadas.length === 1 && chamadas[0].name === "listar_negocios" && resultados.length === 1 &&
+      trilha.at(-1)?.outcome === "ok" && !clarification && resultados[0].items?.length === 0) {
+    // "A CND da Ana do negócio 21000": o modelo buscou "Ana" (a parte, não o negócio) e nada veio. O código que a pessoa
+    // escreveu vale mais que o termo do modelo; sem achado também por ele, fica a resposta de antes.
+    const codigo = codigoDeNegocioNoTexto(text);
+    const termo = lerBusca(chamadas[0].args.busca);
+    if (codigo && termo && termo !== codigo) {
+      const corrected = await dispatch([{ ...chamadas[0], args: { ...chamadas[0].args, busca: codigo } }]);
+      if (corrected.resultados[0]?.items?.length) {
+        resultados = corrected.resultados;
+        trilha = [...trilha, ...corrected.trilha];
+        referencias = corrected.referencias;
+      }
+    }
   }
 
   const envioEmAberto = envioEmAbertoDaVolta(state, trilha, resultados, referencias, textoDoEnvio, escolhaDoNegocio?.id ?? null);

@@ -359,10 +359,11 @@ describe("no grafo: a conversa de 28/12", () => {
 
   // A pergunta não cita arquivo nenhum; a resposta ainda vale para os arquivos daquele momento.
   it.each([
-    ["me manda o contrato e a matrícula", "contrato"],
-    ["me manda o arquivo", "contrato"],
-    ["me manda o arquivo", "certidoes_zip"],
-  ])("'%s' (modelo pede %s) -> pergunta sem lista -> 'a matrícula' envia", async (pedido, tipo) => {
+    ["me manda o contrato e a matrícula", "contrato", false],
+    // A pergunta agora mostra a pasta: a pessoa leu os nomes, e a escolha dela sai mesmo que o modelo não chame.
+    ["me manda o arquivo", "contrato", true],
+    ["me manda o arquivo", "certidoes_zip", true],
+  ])("'%s' (modelo pede %s) -> pergunta -> 'a matrícula' (a pergunta mostrou a pasta: %s)", async (pedido, tipo, mostrou) => {
     const app = buildGraph().compile({ checkpointer: new MemorySaver() });
     const turno = (text: string, extra: Record<string, unknown> = {}) =>
       app.invoke(
@@ -375,11 +376,13 @@ describe("no grafo: a conversa de 28/12", () => {
     const r = await turno(pedido, { referencias: { criadoEm: Date.now(), turno: "m0", itens: [{ n: 1, tipo: "negocio", id: "negocio-id-1", rotulo: NEGOCIO }] } });
     expect(enviosAoCM()).toEqual([]);
     expect(r.envioEmAberto?.refs).toHaveLength(3);
+    expect(/\n- /.test(r.reply ?? "")).toBe(mostrou);
     llm.mockReset();
     // Sem ter visto a lista, o motor não envia sozinho, mas também não deixa passar o "Enviei" falso.
     dizer("Enviei.");
     const r2 = await turno("a matrícula");
-    expect(enviosAoCM()).toEqual([]);
+    expect(enviosAoCM()).toEqual(mostrou ? [{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-mat" }] : []);
+    if (mostrou) return;
     expect(r2.reply).not.toMatch(/enviei/i);
   });
 
@@ -401,6 +404,11 @@ describe("no grafo: a conversa de 28/12", () => {
     if (modeloChama) chamar("enviar_documento", { numero: 1, tipo: "anexo" });
     dizer("Enviei.");
     const r = await turno("a matrícula");
+    if (/Paula/.test(pedido)) {
+      // O motor abriu a pasta da Paula: se o modelo chama, a matrícula que sai é a dela; sozinho, o motor não envia.
+      expect(enviosAoCM()).toEqual(modeloChama ? [{ negocio_id: "negocio-id-2", tipo: "anexo", documento_id: "att-mat" }] : []);
+      return;
+    }
     expect(enviosAoCM()).toEqual([]);
     expect(r.envioEmAberto ?? null).toBeNull();
   });
@@ -450,7 +458,9 @@ describe("no grafo: a conversa de 28/12", () => {
     llm.mockReset();
     dizer("Enviei.");
     await turno("a matrícula");
-    expect(enviosAoCM()).toEqual([]);
+    // "O laudo do Bruno" sem a pasta dele no mapa: o motor a abre, e a escolha seguinte é a matrícula do Bruno.
+    const abriuADoBruno = soPaula && pedido === "me manda o laudo do Bruno";
+    expect(enviosAoCM()).toEqual(abriuADoBruno ? [{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-mat" }] : []);
   });
 
   /** Conversa só com o negócio do Bruno (21000) e a matrícula dele no mapa. */
@@ -486,16 +496,16 @@ describe("no grafo: a conversa de 28/12", () => {
   });
 
   it("lista refeita neste turno: o 'negócio 2' é o da lista que a pessoa leu, nunca o da nova", () => {
-    const paula = { negocioId: "p", rotulo: "Cód 21700 - Paula Teste", arquivo: "Matricula 555.pdf", nDoArquivo: 3 };
+    const paula = { negocioId: "p", rotulo: "Cód 21700 - Paula Teste", arquivo: "Matricula 555.pdf" };
     const lidos = [{ id: "b", n: 1 }, { id: "p", n: 2 }];
     const cita = (t: string) => pedidoCitaOutroNegocio(t, paula, lidos);
-    for (const t of ["o contrato do negócio 2", "o contrato do 2", "o contrato do segundo negócio", "a matrícula do negócio 21.700", "a matrícula, item 3", "arquivo número 3, a matrícula", "o contrato do negócio nº 2", "o contrato do negócio número 2", "o contrato número 2", "o contrato #2", "o contrato nº 2", "o contrato do cód 2", "a matrícula nº 555", "a matrícula nº 555 do negócio 2", "a matrícula número 555", "o contrato do 2º negócio", "o contrato do 2 por favor", "o contrato de R$ 450.000", "o contrato #21700"]) expect([t, cita(t)]).toEqual([t, false]);
-    for (const t of ["o contrato do negócio 1", "o contrato do 1", "o contrato do primeiro negócio", "o contrato do 1º negócio", "o contrato do 1 por favor", "o contrato do 1 em pdf", "o contrato do 1º", "o contrato do primeiro", "o contrato do negócio nº 1", "o contrato número 1", "o contrato #1", "o contrato nº 1", "o contrato do nº 1", "o contrato do n. 1", "o contrato do neg 1", "o contrato do 1 aí", "o contrato do 1 pra mim", "do 1, me manda o contrato", "o contrato do 21900", "a matrícula da 700", "a matrícula #700", "o contrato do negócio 21.900"]) expect([t, cita(t)]).toEqual([t, true]);
+    for (const t of ["o contrato do negócio 2", "o contrato do 2", "o contrato do segundo negócio", "a matrícula do negócio 21.700", "arquivo número 3, a matrícula", "o contrato do negócio nº 2", "o contrato do negócio número 2", "o contrato número 2", "o contrato #2", "o contrato nº 2", "o contrato do cód 2", "a matrícula nº 555", "a matrícula nº 555 do negócio 2", "a matrícula número 555", "o contrato do 2º negócio", "o contrato do 2 por favor", "o contrato de R$ 450.000", "o contrato #21700"]) expect([t, cita(t)]).toEqual([t, false]);
+    for (const t of ["a matrícula, item 3", "o contrato do negócio 1", "o contrato do 1", "o contrato do primeiro negócio", "o contrato do 1º negócio", "o contrato do 1 por favor", "o contrato do 1 em pdf", "o contrato do 1º", "o contrato do primeiro", "o contrato do negócio nº 1", "o contrato número 1", "o contrato #1", "o contrato nº 1", "o contrato do nº 1", "o contrato do n. 1", "o contrato do neg 1", "o contrato do 1 aí", "o contrato do 1 pra mim", "do 1, me manda o contrato", "o contrato do 21900", "a matrícula da 700", "a matrícula #700", "o contrato do negócio 21.900"]) expect([t, cita(t)]).toEqual([t, true]);
   });
   it("número no rótulo do outro negócio não o torna o 'negócio 2'", () => {
-    const destino = { negocioId: "b", rotulo: "Bruno apto 2", arquivo: "", nDoArquivo: null };
+    const destino = { negocioId: "b", rotulo: "Bruno apto 2", arquivo: "" };
     expect(pedidoCitaOutroNegocio("o contrato do negócio 2", destino, [{ id: "b", n: 1 }, { id: "p", n: 2 }])).toBe(true);
-    const matricula2 = { ...destino, arquivo: "Matricula 2.pdf", nDoArquivo: 3 };
+    const matricula2 = { ...destino, arquivo: "Matricula 2.pdf" };
     for (const [t, outro] of [["a matrícula número 2 do negócio 1", false], ["a matrícula #2", false], ["a matrícula do 2", true], ["a matrícula do nº 2", true], ["a matrícula do número 2", true], ["a matrícula do #2", true], ["a matrícula do n. 2", true], ["a matrícula do cód 2", true], ["a matrícula do neg 2", true], ["do 2 me manda a matrícula", true], ["a matrícula do nº 700", true], ["a matrícula nº 2", false], ["a matrícula do negócio 2", true]] as const) {
       expect([t, pedidoCitaOutroNegocio(t, matricula2, [{ id: "b", n: 1 }, { id: "p", n: 2 }])]).toEqual([t, outro]);
     }
@@ -563,6 +573,242 @@ describe("no grafo: a conversa de 28/12", () => {
     llm.mockReset();
     return turno;
   }
+});
+
+/** Newton em produção, 29/12/2026: pergunta sem os arquivos (18:03) e "não encontrei negócio" com o código no texto (12:43). */
+describe("no grafo: pasta que o modelo não listou e código junto do nome", () => {
+  const uso = { model: "x", promptTokens: 1, completionTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, generationId: null, latencyMs: 1, success: true };
+  const identity = { orgId: "org1", orgName: "Demo", kind: "user" as const, userId: "u1", userName: "Admin" };
+  const doc = (id: string, nome: string, categoria: string) => ({ id, origem: "anexo", nome, categoria, versao: null, criadoEm: "2026-10-17T09:00:00.000Z", link: "/deals/deal-1?tab=anexos" });
+  const PASTA = [doc("att-ana", "CND - ANA.pdf", "certidao"), doc("att-carlos", "CND - CARLOS.pdf", "certidao"), doc("att-mat", "Matricula 555.pdf", "matricula")];
+  let pasta: () => Promise<unknown>;
+  const doCM = (verb: string) => escopo.mock.calls.map((c) => c[0] as { verb: string; args: Record<string, unknown> }).filter((c) => c.verb === verb).map((c) => c.args);
+  const pedir = async (texto: string, chamada: { name: string; args: Record<string, unknown> }, extra: Record<string, unknown> = {}, policy = ["deal.list", "document.list", "document.send"]) => {
+    vi.mocked(fetchProfile).mockResolvedValue({ enabled: true, model: "x", maxPolicy: { byRole: { admin: policy } } } as never);
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [chamada], usage: uso } as never);
+    llm.mockResolvedValue({ text: "", toolCalls: [], usage: uso } as never);
+    return buildGraph().compile({ checkpointer: new MemorySaver() }).invoke(
+      { ...RESET_DO_TURN, identity, inbound: { fromPhone: "+5511999990000", text: texto, messageId: "m_pasta", orgId: "org1", receivedAt: new Date().toISOString() }, ...extra } as never,
+      { configurable: { thread_id: "p" } }
+    );
+  };
+  const enviar = (tipo: string) => ({ name: "enviar_documento", args: { tipo, numero: 1 } });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    llm.mockReset();
+    pasta = async () => ({ items: PASTA, truncated: false });
+    vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ org1: ["queries"] }));
+    vi.stubEnv("MAX_EXTENDED_QUERIES", "true");
+    escopo.mockImplementation((async (p: { verb: string; args: { busca?: string } }) => {
+      if (p.verb === "document.list") return pasta();
+      if (p.verb === "document.send") return { items: [{ ...JSON.parse(VETOR_DOCUMENT_SEND_USER).items[0], tipo: "anexo", nome: "Arquivo.pdf", versao: null }], truncated: false };
+      const casa = NEGOCIO.toLowerCase().includes((p.args.busca ?? "").toLowerCase());
+      return { items: casa ? [{ id: "deal-1", titulo: NEGOCIO }] : [], truncated: false };
+    }) as never);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each(["anexo", "contrato", "certidoes_zip"])("'quero ver os documentos' com o modelo indo direto ao envio (%s): a pergunta mostra a pasta", async (tipo) => {
+    const r = await pedir("quero ver os documentos anexados do negócio 21000", enviar(tipo));
+    for (const d of PASTA) expect(r.reply).toContain(d.nome);
+    expect(doCM("document.list")).toEqual([{ negocio_id: "deal-1" }]);
+    expect(doCM("document.send")).toEqual([]);
+  });
+
+  it.each([["me manda a matrícula do 21000", "att-mat"], ["me manda a matrícula 555 do 21000", "att-mat"], ["me manda a CND da Ana do negócio 21000", "att-ana"]])(
+    "'%s' sem listar antes: lista e envia o arquivo certo", async (t, id) => {
+      const r = await pedir(t, enviar("anexo"));
+      expect(doCM("document.send")).toEqual([{ negocio_id: "deal-1", tipo: "anexo", documento_id: id }]);
+      expect(r.reply).not.toMatch(/n[aã]o encontrei/i);
+    }
+  );
+
+  it("duas CNDs do mesmo negócio: pergunta qual primeiro, só entre as duas", async () => {
+    const r = await pedir("me manda a CND da Ana e a CND do Carlos do negócio 21000", enviar("anexo"));
+    expect(r.reply).toContain("CND - ANA.pdf");
+    expect(r.reply).toContain("CND - CARLOS.pdf");
+    expect(r.reply).not.toContain("Matricula 555.pdf");
+    expect(doCM("document.send")).toEqual([]);
+  });
+
+  it("a pasta não abriu: diz que falhou, nunca que o documento não existe", async () => {
+    pasta = async () => null;
+    const r = await pedir("me manda a matrícula do 21000", enviar("anexo"));
+    expect(r.reply).toMatch(/Não consegui enviar o documento agora/);
+    expect(doCM("document.send")).toEqual([]);
+  });
+
+  it("código de outro negócio com o 21000 na conversa: não envia nem mostra a pasta do 21000", async () => {
+    const r = await pedir("me manda a escritura do 21999", enviar("anexo"), {
+      referencias: { criadoEm: Date.now(), turno: "m0", itens: [{ n: 1, tipo: "negocio", id: "deal-1", rotulo: NEGOCIO }] },
+    });
+    expect(r.reply).not.toMatch(/ANA|CARLOS|Matricula 555/);
+    expect(doCM("document.send")).toEqual([]);
+  });
+
+  // Vários negócios na conversa: o palpite do modelo nunca escolhe de quem é o arquivo.
+  const TRES = [["deal-p", "Cód 21700 - Paula Teste"], ["deal-1", NEGOCIO], ["deal-c", "Cód 21800 - Carla Teste"]] as const;
+  const conversa = (deals: readonly (readonly [string, string])[], docs: { id: string; pai: string; nome: string }[] = []) => ({
+    referencias: {
+      criadoEm: Date.now(), turno: "m0",
+      itens: [
+        ...deals.map(([id, rotulo], i) => ({ n: i + 1, tipo: "negocio", id, rotulo })),
+        ...docs.map((d, i) => ({ n: deals.length + i + 1, tipo: "documento", id: d.id, rotulo: d.nome, ref: `arq-aaa${"bcd"[i]}`, pai: d.pai })),
+      ],
+    },
+  });
+  const DA_PAULA = [{ id: "att-paula", pai: "deal-p", nome: "Matricula Paula.pdf" }];
+
+  it.each([
+    ["me manda a matrícula do negócio 4", TRES], ["me manda a matrícula do negócio 6", TRES], ["me manda a matrícula do negócio 2", TRES.slice(1, 2)], ["me manda a matrícula do negócio 4", TRES.slice(1, 2)],
+  ])("'%s' que a lista não tem: o número interno do arquivo não vale, nada sai", async (t, deals) => {
+    const r = await pedir(t, enviar("anexo"), conversa(deals));
+    expect(doCM("document.send")).toEqual([]);
+    expect(r.reply).not.toMatch(/Matricula 555|ANA|CARLOS/);
+  });
+
+  it.each([["me manda a matrícula do negócio 2"], ["me manda a matrícula do Bruno"], ["me manda a matrícula do 21000"]])(
+    "'%s' com o modelo apontando a Paula (pasta dela já lida): abre a pasta do Bruno e envia a dele", async (t) => {
+      await pedir(t, enviar("anexo"), conversa(TRES, DA_PAULA));
+      expect(doCM("document.list")).toEqual([{ negocio_id: "deal-1" }]);
+      expect(doCM("document.send")).toEqual([{ negocio_id: "deal-1", tipo: "anexo", documento_id: "att-mat" }]);
+    }
+  );
+
+  /** Conversa de vários turnos: cada turno traz o texto da pessoa e a chamada do modelo. */
+  const conversar = async (inicio: Record<string, unknown>, turnos: [string, { name: string; args: Record<string, unknown> }][]) => {
+    vi.mocked(fetchProfile).mockResolvedValue({ enabled: true, model: "x", maxPolicy: { byRole: { admin: ["deal.list", "document.list", "document.send"] } } } as never);
+    const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+    const respostas: string[] = [];
+    for (const [i, [text, chamada]] of turnos.entries()) {
+      llm.mockReset();
+      llm.mockResolvedValueOnce({ text: "", toolCalls: [chamada], usage: uso } as never);
+      llm.mockResolvedValue({ text: "Certo.", toolCalls: [], usage: uso } as never);
+      const r = await app.invoke(
+        { ...RESET_DO_TURN, identity, inbound: { fromPhone: "+5511999990000", text, messageId: `m_c${i}`, orgId: "org1", receivedAt: new Date().toISOString() }, ...(i === 0 ? inicio : {}) } as never,
+        { configurable: { thread_id: "c" } }
+      );
+      respostas.push(r.reply ?? "");
+    }
+    return respostas;
+  };
+  const anexoDe = (numero: number) => ({ name: "enviar_documento", args: { tipo: "anexo", numero } });
+
+  it.each(["me manda a matrícula", "me manda a matrícula do outro"])("'%s' com três negócios e nenhum citado: pergunta de qual, sem abrir pasta; a escolha '2' envia a dele", async (t) => {
+    const [r1] = await conversar(conversa(TRES), [[t, anexoDe(3)]]);
+    expect(r1).toMatch(/Paula[\s\S]*Bruno[\s\S]*Carla/);
+    expect(doCM("document.list")).toEqual([]);
+    escopo.mockClear();
+    await conversar(conversa(TRES), [[t, anexoDe(3)], ["2", anexoDe(3)]]);
+    expect(doCM("document.list")).toEqual([{ negocio_id: "deal-1" }]);
+    expect(doCM("document.send")).toEqual([{ negocio_id: "deal-1", tipo: "anexo", documento_id: "att-mat" }]);
+  });
+
+  it("escolhido o negócio 2, a matrícula da Paula que estava no mapa não sai no lugar", async () => {
+    pasta = async () => ({ items: [], truncated: false });
+    await conversar(conversa(TRES, DA_PAULA), [["me manda o laudo", anexoDe(2)], ["2", anexoDe(1)]]);
+    expect(doCM("document.send")).toEqual([]);
+  });
+
+  it.each([["me manda a escritura do 21999", TRES], ["me manda a escritura do 21999", TRES.slice(1, 2)]])("'%s' recusado não deixa pasta aberta: o pedido seguinte não a encontra", async (t, deals) => {
+    const [r1] = await conversar(conversa(deals), [[t, anexoDe(1)]]);
+    expect(r1).not.toMatch(/ANA|CARLOS|Matricula 555/);
+    expect(doCM("document.send")).toEqual([]);
+  });
+
+  it("recusa do 21999 e depois 'me manda a matrícula' com três negócios: pergunta de qual, nada sai", async () => {
+    const [, r2] = await conversar(conversa(TRES), [["me manda a escritura do 21999", anexoDe(2)], ["me manda a matrícula", anexoDe(2)]]);
+    expect(doCM("document.send")).toEqual([]);
+    expect(r2).toContain("Paula");
+  });
+
+  const DO_BRUNO = [{ id: "att-mat", pai: "deal-1", nome: "Matricula 555.pdf" }];
+  it.each([
+    ["pasta da Paula no mapa, modelo na Carla", DA_PAULA, 3], ["pasta do Bruno no mapa, modelo na Paula", DO_BRUNO, 1],
+  ])("'me manda a matrícula' sem citar (%s): pergunta de qual negócio, não envia a que estava no mapa", async (_t, docs, numero) => {
+    const [r] = await conversar(conversa(TRES, docs), [["me manda a matrícula", anexoDe(numero)]]);
+    expect(doCM("document.send")).toEqual([]);
+    expect(r).toMatch(/De qual negócio é o documento\?/);
+  });
+
+  it("pasta do Bruno no mapa e o modelo também no Bruno: segue enviando sem perguntar", async () => {
+    await conversar(conversa(TRES, DO_BRUNO), [["me manda a matrícula", anexoDe(2)]]);
+    expect(doCM("document.send")).toEqual([{ negocio_id: "deal-1", tipo: "anexo", documento_id: "att-mat" }]);
+  });
+
+  it("escolha da Carla, de pasta vazia: não mostra os arquivos da Paula", async () => {
+    pasta = async () => ({ items: [], truncated: false });
+    const [, r2] = await conversar(conversa(TRES, DA_PAULA), [["me manda o laudo", anexoDe(3)], ["3", anexoDe(3)]]);
+    expect(r2).not.toContain("Matricula Paula.pdf");
+    expect(doCM("document.send")).toEqual([]);
+  });
+
+  it("mesmo pedido repetido depois de outro assunto: continua perguntando de qual negócio", async () => {
+    await conversar(conversa(TRES), [["me manda a matrícula", anexoDe(2)], ["bom dia", { name: "nada", args: {} }], ["me manda a matrícula", anexoDe(3)]]);
+    expect(doCM("document.send")).toEqual([]);
+  });
+
+  it.each(["quero ver os documentos do 21999", "quero ver os documentos do negócio 9"])("'%s' com a pasta do Bruno já lida (modelo pede contrato): não mostra a do Bruno", async (t) => {
+    const r = await pedir(t, enviar("contrato"), conversa(TRES.slice(1, 2), [{ id: "att-mat", pai: "deal-1", nome: "Matricula 555.pdf" }]));
+    expect(r.reply).not.toContain("Matricula 555.pdf");
+    expect(doCM("document.send")).toEqual([]);
+  });
+
+  it.each(["contrato", "certidoes_zip"])("'quero ver os documentos' (modelo pede %s) da Carla, pasta vazia: não mostra os arquivos da Paula", async (tipo) => {
+    pasta = async () => ({ items: [], truncated: false });
+    const r = await pedir("quero ver os documentos", { name: "enviar_documento", args: { tipo, numero: 3 } }, conversa(TRES, DA_PAULA));
+    expect(r.reply).not.toContain("Matricula Paula.pdf");
+    expect(doCM("document.send")).toEqual([]);
+  });
+
+  it("dois envios na mesma volta com a pasta vazia: abre a pasta uma vez só", async () => {
+    pasta = async () => ({ items: [], truncated: false });
+    llm.mockReset();
+    vi.mocked(fetchProfile).mockResolvedValue({ enabled: true, model: "x", maxPolicy: { byRole: { admin: ["deal.list", "document.list", "document.send"] } } } as never);
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [enviar("anexo"), enviar("anexo")], usage: uso } as never);
+    llm.mockResolvedValue({ text: "", toolCalls: [], usage: uso } as never);
+    await buildGraph().compile({ checkpointer: new MemorySaver() }).invoke(
+      { ...RESET_DO_TURN, identity, inbound: { fromPhone: "+5511999990000", text: "me manda a matrícula do 21000", messageId: "m_dois", orgId: "org1", receivedAt: new Date().toISOString() } } as never,
+      { configurable: { thread_id: "p" } }
+    );
+    expect(doCM("document.list")).toHaveLength(1);
+    expect(doCM("document.send")).toEqual([]);
+  });
+
+  it("dois envios citando o 21999: a segunda chamada não mostra a pasta que a primeira recusou", async () => {
+    llm.mockReset();
+    vi.mocked(fetchProfile).mockResolvedValue({ enabled: true, model: "x", maxPolicy: { byRole: { admin: ["deal.list", "document.list", "document.send"] } } } as never);
+    llm.mockResolvedValueOnce({ text: "", toolCalls: [enviar("anexo"), enviar("anexo")], usage: uso } as never);
+    llm.mockResolvedValue({ text: "", toolCalls: [], usage: uso } as never);
+    const r = await buildGraph().compile({ checkpointer: new MemorySaver() }).invoke(
+      { ...RESET_DO_TURN, identity, inbound: { fromPhone: "+5511999990000", text: "me manda a escritura do 21999", messageId: "m_d2", orgId: "org1", receivedAt: new Date().toISOString() }, ...conversa(TRES.slice(1, 2)) } as never,
+      { configurable: { thread_id: "p" } }
+    );
+    expect(r.reply).not.toMatch(/ANA|CARLOS|Matricula 555/);
+    expect(doCM("document.send")).toEqual([]);
+  });
+
+  it("sem permissão de listar documentos, a pasta não é lida", async () => {
+    await pedir("me manda a matrícula do 21000", enviar("anexo"), {}, ["deal.list", "document.send"]);
+    expect(doCM("document.list")).toEqual([]);
+  });
+
+  it("pedido do contrato não lista a pasta", async () => {
+    await pedir("me manda o contrato do 21000", enviar("contrato"));
+    expect(doCM("document.list")).toEqual([]);
+  });
+
+  it.each(["Ana", "Ana do negócio 21000"])("o modelo busca '%s' em vez do código: vale o código que a pessoa escreveu", async (busca) => {
+    const r = await pedir("a CND da Ana do negócio 21000", { name: "listar_negocios", args: { busca } });
+    expect(doCM("deal.list").at(-1)).toMatchObject({ busca: "21000" });
+    expect(r.reply ?? "").not.toMatch(/Não encontrei negócio/);
+  });
+
+  it("código que não existe continua 'não encontrei'", async () => {
+    const r = await pedir("a CND da Ana do negócio 21999", { name: "listar_negocios", args: { busca: "Ana" } });
+    expect(r.reply).toMatch(/Não encontrei negócio/);
+  });
 });
 
 describe("régua do envio que o motor faz sozinho", () => {
