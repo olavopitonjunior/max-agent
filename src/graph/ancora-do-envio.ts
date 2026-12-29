@@ -576,6 +576,16 @@ export function soEscolheOProximo(texto: string, listados: readonly ArquivoEnvia
   return normalizar(semPontoDeMilhar(texto)).split(" ").every((w) => DO_PROXIMO_PEDIDO.has(w) || dosArquivos.has(w));
 }
 
+/** "a matricula e do Bruno" (é sem acento), "aqui a matrícula", "a matrícula em anexo": quem fala está comentando ou entregando. */
+const COMENTA_OU_ENTREGA = /\be (?:do|da|de|dos|das)\b|\b(?:aqui|em|anexos?)\b/;
+/**
+ * Régua do envio que o MOTOR faz sozinho, sem o modelo chamar a tool: mais fechada que `soEscolheOProximo`, porque
+ * aqui não há segunda leitura. Na dúvida, o envio só é oferecido ao modelo.
+ */
+export function escolheSemDuvida(texto: string, listados: readonly ArquivoEnviavel[]): boolean {
+  return soEscolheOProximo(texto, listados) && !COMENTA_OU_ENTREGA.test(normalizar(texto));
+}
+
 /**
  * A mensagem que responde à pergunta de envio em aberto ("qual arquivo primeiro?", fix round 2), casada com os
  * arquivos que a pergunta LISTOU (nome, categoria e rótulo do negócio), pela mesma régua estrita da âncora.
