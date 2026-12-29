@@ -802,6 +802,12 @@ export const MaxState = Annotation.Root({
     default: () => null,
   }),
 
+  /** Dono da lista de arquivos a que a pessoa respondeu "todas as certidões" NESTE turno. Do turn: zerado no `RESET_DO_TURN`. */
+  negocioDaPasta: Annotation<string | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
+  }),
+
   /**
    * O que o turno que ACABOU de responder deixou de oferta de envio: quando ofereceu `enviar_documento` (relógio, ms) e
    * o PEDIDO de arquivo que abriu o envio (texto da pessoa; `null` se o turno não foi um pedido de arquivo). Atravessa
@@ -2564,7 +2570,7 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
   // Só a volta 0 grava: as seguintes herdam a oferta do turn.
   // O pedido que abriu o envio: o desta mensagem, se ela pede o arquivo; na confirmação ("Si"), o que o turno anterior guardou.
   const pedidoDoEnvio = continuaEnvio !== "" ? pedidoAnterior : pedidoQueAbreOEnvio(userText) ? userText : null;
-  const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null, focoDoAviso: foco, envioOfertado: oferecidas.includes("enviar_documento") ? { em: Date.now(), pedido: pedidoDoEnvio } : null, ...(envioAberto?.resposta === "fora" ? { envioEmAberto: null } : {}),
+  const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null, focoDoAviso: foco, envioOfertado: oferecidas.includes("enviar_documento") ? { em: Date.now(), pedido: pedidoDoEnvio } : null, ...(envioAberto?.resposta === "fora" ? { envioEmAberto: null, negocioDaPasta: envioAberto.pedeAPasta ? donoDaLista(state) : null } : {}),
       // Nunca lista vazia (o reducer a lê como reset): só entra quando há o que gravar.
       ...(reuso ? { toolResults: [reuso.resultado], toolLog: [reuso.trilha] } : {}) }
     : clarification?.options.length ? { queryOptions: { subjectKey: stageSubject, createdAt: Date.now(),
@@ -3047,10 +3053,10 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
    * campo, aqui o verbo.
    */
   // A escolha numerada da pergunta "de qual negócio" (id guardado no checkpoint): o envio sai para ELA e o pedido
-  // que abriu a pergunta ancora o tipo (a resposta "2" não tem verbo nem substantivo).
+  // que abriu a pergunta ancora o tipo (a resposta "2" não tem verbo nem substantivo), salvo se ela já diz o documento.
   const escolhaDoNegocio = escolhaDoNegocioDaPergunta(textoDoTurno(state), state.negociosDaPergunta, Date.now(), REFERENCIA_TTL_MS);
   const textoDoEnvio = escolhaDoNegocio && state.negociosDaPergunta
-    ? state.negociosDaPergunta.pedido
+    ? escolhaDoNegocio.repeteOPedido ? textoDoTurno(state) : state.negociosDaPergunta.pedido
     : textoDoPedidoDeEnvio({ texto: textoDoTurno(state), anterior: state.envioAnterior, agora: Date.now(), ttlMs: REFERENCIA_TTL_MS });
   // O foco do aviso entra no mapa só para ESTE despacho; o state só o recebe se o turno o usar (ver o fim do nó).
   const sintetico = state.focoDoAviso ? comFocoDoAviso(state.referencias, state.focoDoAviso, Date.now(), turnoDoFoco(state)) : null;
@@ -3067,6 +3073,7 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     inboundEmMs: state.inbound.timestampMs,
     arquivosDoPedido: state.envioEmAberto?.refs ?? null,
     negocioEscolhido: escolhaDoNegocio?.id ?? null,
+    negocioDoContexto: state.negocioDaPasta ?? state.focoDoAviso?.negocioId ?? null,
   });
   let prepared = chamadas;
   const preflightLog: ToolLogEntry[] = [];
@@ -3222,6 +3229,13 @@ function envioEmAbertoDaVolta(state: MaxStateType, trilha: readonly ToolLogEntry
   if (refs.length === 0) return null;
   return { refs, vistos, falhas: aberto ? aberto.falhas + 1 : 0, criadoEm: Date.now(),
     ...(perguntas.some((r) => r.pergunta === "um_por_vez") ? { porVez: true as const } : {}) };
+}
+
+/** O negócio da lista de arquivos em aberto, quando ela é de um só. */
+function donoDaLista(state: MaxStateType): string | null {
+  const refs = state.envioEmAberto?.refs ?? [];
+  const donos = new Set(arquivosEnviaveis(state.referencias, Date.now()).filter((a) => refs.includes(a.ref)).map((a) => a.pai));
+  return donos.size === 1 ? [...donos][0] : null;
 }
 
 /**
@@ -3914,6 +3928,7 @@ export const RESET_DO_TURN = {
     envioAnterior: null,
     // O foco do aviso é do turn (12 h de janela, mas a consulta roda de novo a cada turno).
     focoDoAviso: null,
+    negocioDaPasta: null,
     timings: [],
     politicaIndisponivel: false,
     // M1 (PII) — mapa de tokenização é DO TURN. Ver o comentário no Annotation.

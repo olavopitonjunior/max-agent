@@ -53,6 +53,9 @@ const mapa = (tipoDoDocumento: "documento" | "negocio" = "documento") => ({
   ],
 });
 
+/** Um negócio só na conversa: com mais de um e nenhum citado, contrato e certidões perguntam de qual. */
+const umNegocio = () => ({ ...mapa(), itens: mapa().itens.filter((i) => i.n !== 2) });
+
 const base = { fromPhone: "+5511999990000", identity: gerente, turno: "t1", agora: 2_000 };
 /**
  * O texto da pessoa no turno: a âncora do envio (`ancora-do-envio.ts`) só deixa sair o que o texto aponta, UM documento
@@ -64,7 +67,7 @@ const textoDoTipo = (tipo: unknown): string =>
     : tipo === "certidoes_relatorio" ? "manda o relatório das certidões"
     : tipo === "certidoes_link" ? "manda o link das certidões"
     : typeof tipo === "string" && tipo.startsWith("certidoes_") ? "manda as certidões" : "manda o contrato";
-const env = { ...base, oferecidas: ["enviar_documento"], policy: ["document.send"] as never, referencias: mapa() };
+const env = { ...base, oferecidas: ["enviar_documento"], policy: ["document.send"] as never, referencias: umNegocio() };
 /** `chamadas` + o `texto` que pede o tipo da chamada. */
 const comTexto = (args: Record<string, unknown>) => ({ texto: textoDoTipo(args.tipo), chamadas: [{ name: "enviar_documento", args }] });
 
@@ -246,11 +249,26 @@ describe("enviar_documento — o despachante (negado primeiro)", () => {
     expect(r.trilha[0].outcome).toBe("documento_invalido");
   });
 
+  it.each(["contrato", "certidoes_zip", "certidoes_relatorio", "certidoes_link"])("%s com dois negócios e nenhum citado: só o do contexto (aviso, lista aberta) sai; outro pergunta", async (tipo) => {
+    const enviar = (numero: unknown, negocioDoContexto: string | null) =>
+      despacharLeituras({ ...env, referencias: mapa(), negocioDoContexto, ...comTexto({ numero, tipo }) });
+    for (const [numero, contexto] of [[1, null], [1, "negocio-id-2"], [undefined, null], [9, "negocio-id-2"]] as const) {
+      const r = await enviar(numero, contexto);
+      expect(r.trilha[0].outcome).toBe("documento_pergunta");
+      expect(r.resultados[0]).toMatchObject({ pergunta: "qual_negocio", candidatosDeNegocio: [{ n: 1, id: "negocio-id-1" }, { n: 2, id: "negocio-id-2" }] });
+    }
+    expect(escopo).not.toHaveBeenCalled();
+    escopo.mockResolvedValue({ items: [], truncated: false } as never);
+    await enviar(2, "negocio-id-2");
+    expect(escopo.mock.calls.map((c) => c[0].args)).toEqual([{ negocio_id: "negocio-id-2", tipo }]);
+  });
+
   it("o servidor recebe EXATAMENTE {negocio_id, tipo} e nada que o modelo inventou", async () => {
     escopo.mockResolvedValue(clone({ items: [itemDoVetor()], truncated: false }) as never);
     await despacharLeituras({
       ...env,
       ...comTexto({ numero: 2, tipo: "contrato", mais: true, estado: "x", cursor: "c", limite: 999, proposta_id: "p9", documento_numero: 3, documento_id: "x" }),
+      referencias: mapa(), texto: "manda o contrato do negócio 2",
     });
     expect(escopo).toHaveBeenCalledTimes(1);
     expect(escopo.mock.calls[0][0]).toMatchObject({ verb: "document.send" });

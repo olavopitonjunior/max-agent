@@ -794,6 +794,232 @@ describe("no grafo: pasta que o modelo não listou e código junto do nome", () 
     expect(doCM("document.list")).toEqual([]);
   });
 
+  // Contrato e certidões não têm arquivo na lista que diga de quem são: sem a pessoa citar, o número do modelo é palpite.
+  const pedirTipo = (tipo: string, numero = 3) => ({ name: "enviar_documento", args: { tipo, numero } });
+  const SEM_CITAR: [string, string][] = [
+    ["me manda o contrato", "contrato"], ["me manda o contrato", "anexo"], ["me manda as certidões em zip", "certidoes_zip"],
+    ["me manda o relatório de certidões", "certidoes_relatorio"], ["me manda o link das certidões", "certidoes_link"],
+  ];
+  it.each(SEM_CITAR)("'%s' (modelo pede %s) com três negócios e nenhum citado: pergunta de qual; '2' envia o do Bruno", async (t, tipo) => {
+    const [r1] = await conversar(conversa(TRES), [[t, pedirTipo(tipo)]]);
+    expect(r1).toMatch(/De qual negócio é o documento\?[\s\S]*Paula[\s\S]*Bruno[\s\S]*Carla/);
+    expect(doCM("document.send")).toEqual([]);
+    escopo.mockClear();
+    await conversar(conversa(TRES), [[t, pedirTipo(tipo)], ["2", pedirTipo(tipo)]]);
+    expect(doCM("document.send")).toEqual([{ negocio_id: "deal-1", tipo: tipo === "anexo" ? "contrato" : tipo }]);
+  });
+
+  it.each([
+    ["me manda o contrato do Bruno", "contrato"], ["me manda o contrato do 21000", "contrato"], ["me manda o contrato do negócio 2", "contrato"],
+    ["me manda as certidões do Bruno em zip", "certidoes_zip"], ["me manda as certidões do 21000 em zip", "certidoes_zip"],
+  ])("'%s' cita o negócio: envia direto, sem perguntar", async (t, tipo) => {
+    await conversar(conversa(TRES), [[t, pedirTipo(tipo, 2)]]);
+    expect(doCM("document.send")).toEqual([{ negocio_id: "deal-1", tipo }]);
+  });
+
+  it.each(["contrato", "certidoes_zip"])("um negócio só na conversa (%s): envia direto", async (tipo) => {
+    await conversar(conversa(TRES.slice(1, 2)), [[tipo === "contrato" ? "me manda o contrato" : "me manda as certidões em zip", pedirTipo(tipo, 1)]]);
+    expect(doCM("document.send")).toEqual([{ negocio_id: "deal-1", tipo }]);
+  });
+
+  it.each([["me manda o contrato do 21999", "contrato"], ["me manda as certidões do 21999 em zip", "certidoes_zip"]])("'%s' que ninguém achou: recusa, nada sai", async (t, tipo) => {
+    const [r] = await conversar(conversa(TRES), [[t, pedirTipo(tipo)]]);
+    expect(doCM("document.send")).toEqual([]);
+    expect(r).not.toMatch(/De qual negócio/);
+  });
+
+  it("lista aberta do Bruno e 'todas as certidões': o ZIP é o do Bruno, sem perguntar; se o modelo aponta a Carla, pergunta", async () => {
+    const abrir: [string, { name: string; args: Record<string, unknown> }] = ["me manda a matrícula e a CND do Bruno", anexoDe(2)];
+    const [r1] = await conversar(conversa(TRES), [abrir]);
+    expect(r1).toContain("Matricula 555");
+    await conversar(conversa(TRES), [abrir, ["todas as certidões", pedirTipo("certidoes_zip", 2)]]);
+    expect(doCM("document.send")).toEqual([{ negocio_id: "deal-1", tipo: "certidoes_zip" }]);
+    escopo.mockClear();
+    const [, r2] = await conversar(conversa(TRES), [abrir, ["todas as certidões", pedirTipo("certidoes_zip", 3)]]);
+    expect(doCM("document.send")).toEqual([]);
+    expect(r2).toMatch(/De qual negócio/);
+  });
+
+  describe("o modelo refaz a busca por conta própria e só a Carla volta", () => {
+    const CARLA = { id: "deal-c", titulo: "Cód 21800 - Carla Teste" };
+    const buscar = (busca: string) => ({ name: "listar_negocios", args: { busca } });
+    /** Cada turno: a mensagem e as chamadas do modelo, uma por volta. */
+    const rodar = async (turnos: [string, ...{ name: string; args: Record<string, unknown> }[]][], inicio: Record<string, unknown> = conversa(TRES), acha: (busca: unknown) => (typeof CARLA)[] = () => [CARLA]) => {
+      vi.mocked(fetchProfile).mockResolvedValue({ enabled: true, model: "x", maxPolicy: { byRole: { admin: ["deal.list", "document.list", "document.send"] } } } as never);
+      const antes = escopo.getMockImplementation()!;
+      escopo.mockImplementation((async (p: { verb: string; args?: { busca?: unknown } }) => (p.verb === "deal.list" ? { items: acha(p.args?.busca), truncated: false } : antes(p as never))) as never);
+      const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+      const falas: string[] = [];
+      for (const [i, [text, ...voltas]] of turnos.entries()) {
+        llm.mockReset();
+        for (const v of voltas) llm.mockResolvedValueOnce({ text: "", toolCalls: [v], usage: uso } as never);
+        llm.mockResolvedValue({ text: "Certo.", toolCalls: [], usage: uso } as never);
+        const r = await app.invoke(
+          { ...RESET_DO_TURN, identity, inbound: { fromPhone: "+5511999990000", text, messageId: `m_rb${i}`, orgId: "org1", receivedAt: new Date().toISOString() }, ...(i === 0 ? inicio : {}) } as never,
+          { configurable: { thread_id: "rb" } }
+        );
+        falas.push(r.reply ?? "");
+      }
+      return falas;
+    };
+    const refaz = (t: string, tipo = "contrato"): [string, ...{ name: string; args: Record<string, unknown> }[]] => [t, buscar("Carla"), pedirTipo(tipo, 1)];
+    const TODOS = /Paula[\s\S]*Bruno[\s\S]*Carla/;
+
+    it.each([
+      "me manda o contrato", "me manda o contrato assinado", "me manda o contrato urgente", "me manda o contrato por gentileza",
+      "me manda o contrato dele", "me manda o contrato completo", "me manda o contrato do outro",
+    ])("'%s': pergunta entre os que a pessoa leu, nada sai", async (t) => {
+      const [r] = await rodar([refaz(t)]);
+      expect(doCM("deal.list").length).toBeGreaterThan(0);
+      expect(doCM("document.send")).toEqual([]);
+      expect(r).toMatch(TODOS);
+    });
+
+    it("lista vencida há 31 min: também pergunta", async () => {
+      const inicio = conversa(TRES) as { referencias: { criadoEm: number } };
+      inicio.referencias.criadoEm -= 31 * 60_000;
+      const [r] = await rodar([refaz("me manda o contrato")], inicio);
+      expect(doCM("document.send")).toEqual([]);
+      expect(r).toMatch(TODOS);
+    });
+
+    it.each([
+      ["2", ["deal-1"]], ["Bruno", ["deal-1"]], ["o do Bruno", ["deal-1"]], ["21.000", ["deal-1"]], ["3", ["deal-c"]],
+      ["Bruno, por favor", ["deal-1"]], ["isso, do Bruno", ["deal-1"]], ["o segundo", ["deal-1"]], ["2 por favor", ["deal-1"]],
+      ["me manda o 2", ["deal-1"]], ["me manda o contrato 2", ["deal-1"]], ["é o 2", ["deal-1"]], ["o 2 mesmo", ["deal-1"]], ["pode ser o 2", ["deal-1"]],
+      ["manda o do Bruno", ["deal-1"]], ["o contrato do Bruno", ["deal-1"]], ["o contrato do 2", ["deal-1"]], ["2, obrigado", ["deal-1"]],
+      // Encerrar a conversa, negar, dois números ou outro documento não é escolha.
+      ["obrigado, Bruno", []], ["não é o do Bruno", []], ["1 e 2", []], ["a matrícula do 2", []], ["9", []],
+      ["me manda o contrato do Bruno", ["deal-1"]],
+      // Repetir o pedido com o número é a resposta: vale o que a pessoa leu, nunca o que o modelo aponta.
+      ["me manda o contrato do negócio 2", ["deal-1"]], ["me manda o contrato do 2", ["deal-1"]], ["me manda o contrato", []], ["sim", []],
+    ])("depois da pergunta, '%s' com o modelo apontando o 1 -> %s", async (t, ids) => {
+      await rodar([refaz("me manda o contrato"), [t, pedirTipo("contrato", 1)]]);
+      expect(doCM("document.send")).toEqual(ids.map((negocio_id) => ({ negocio_id, tipo: "contrato" })));
+    });
+
+    it.each(["me manda o contrato da Carla", "me manda o contrato do 21800"])("'%s' cita quem a busca achou: envia direto", async (t) => {
+      await rodar([refaz(t)]);
+      expect(doCM("document.send")).toEqual([{ negocio_id: "deal-c", tipo: "contrato" }]);
+    });
+
+    it.each([
+      ["me manda o contrato do 2", "contrato"], ["me manda o contrato do nº 2", "contrato"],
+      ["me manda o contrato do 21.000", "contrato"], ["me manda as certidões do 2 em zip", "certidoes_zip"],
+    ])("'%s' já diz qual é: envia sem perguntar", async (t, tipo) => {
+      await rodar([[t, pedirTipo(tipo, 2)]]);
+      expect(doCM("document.send")).toEqual([{ negocio_id: "deal-1", tipo }]);
+    });
+
+    it.each(["me manda o contrato", "me manda o contrato do Pedro"])("'%s' com busca que não acha nada não apaga a lista lida", async (t) => {
+      const falas = await rodar([[t, buscar("Pedro")], refaz("me manda o contrato")], conversa(TRES), (b) => (b === "Carla" ? [CARLA] : []));
+      expect(falas[0]).toMatch(/Não encontrei negócio/);
+      expect(doCM("document.send")).toEqual([]);
+      expect(falas[1]).toMatch(TODOS);
+    });
+
+    it("anexo: 'me manda a matrícula' não abre a pasta que o modelo buscou sozinho", async () => {
+      const [r] = await rodar([refaz("me manda a matrícula", "anexo")]);
+      expect(doCM("document.list")).toEqual([]);
+      expect(doCM("document.send")).toEqual([]);
+      expect(r).toMatch(TODOS);
+    });
+
+    it("dois Brunos lidos e a busca traz só um: pergunta entre os dois", async () => {
+      Object.assign(CARLA, { titulo: "Cód 21800 - Bruno Souza" });
+      const inicio = JSON.parse(JSON.stringify(conversa(TRES)).replaceAll("Carla Teste", "Bruno Souza"));
+      const [r] = await rodar([["me manda o contrato do Bruno", buscar("Bruno Souza"), pedirTipo("contrato", 1)]], inicio);
+      CARLA.titulo = "Cód 21800 - Carla Teste";
+      expect(doCM("document.send")).toEqual([]);
+      expect(r).toMatch(/Bruno Teste[\s\S]*Bruno Souza/);
+      expect(r).not.toContain("Paula");
+    });
+
+    it.each([true, false])("pergunta que mostra 2 e 3 (busca refeita: %s): 'o segundo' não vira o 2", async (busca) => {
+      Object.assign(CARLA, { titulo: "Cód 21800 - Bruno Souza" });
+      const inicio = JSON.parse(JSON.stringify(conversa(TRES)).replaceAll("Carla Teste", "Bruno Souza"));
+      const volta = busca ? [buscar("Bruno Souza"), pedirTipo("contrato", 1)] : [pedirTipo("contrato", 3)];
+      const falas = await rodar([["me manda o contrato do Bruno", ...volta], ["me manda o contrato do segundo", pedirTipo("contrato", 2)]], inicio);
+      CARLA.titulo = "Cód 21800 - Carla Teste";
+      expect(falas[0]).toMatch(/2\. .*Bruno Teste\n3\. .*Bruno Souza/);
+      expect(doCM("document.send")).toEqual([]);
+      expect(falas[1]).toMatch(/De qual negócio/);
+    });
+
+    it("depois de 'qual dos dois Brunos?', o contrato da Paula, da mesma lista, sai sem laço", async () => {
+      const inicio = JSON.parse(JSON.stringify(conversa(TRES)).replaceAll("Carla Teste", "Bruno Souza"));
+      await rodar([
+        ["me manda o contrato do Bruno", pedirTipo("contrato", 3)], ["2", pedirTipo("contrato", 1)], ["me manda o contrato da Paula", pedirTipo("contrato", 2)],
+      ], inicio);
+      expect(doCM("document.send").map((c) => c.negocio_id)).toEqual(["deal-1", "deal-p"]);
+    });
+
+    it("'do segundo' pergunta uma vez, e repetir responde", async () => {
+      const t = "me manda o contrato do segundo";
+      const falas = await rodar([[t, pedirTipo("contrato", 1)], [t, pedirTipo("contrato", 1)]]);
+      expect(falas[0]).toMatch(TODOS);
+      expect(doCM("document.send")).toEqual([{ negocio_id: "deal-1", tipo: "contrato" }]);
+    });
+
+    it("a resposta que repete o pedido inteiro vale por ela, não pelo pedido antigo", async () => {
+      await rodar([["me manda o contrato do Zé", pedirTipo("contrato", 3)], ["me manda o contrato do Bruno", pedirTipo("contrato", 3)]]);
+      expect(doCM("document.send")).toEqual([{ negocio_id: "deal-1", tipo: "contrato" }]);
+    });
+
+    it.each([
+      ["me manda o relatório de certidões", "o relatório do 2", "certidoes_relatorio", "certidoes_relatorio"],
+      ["me manda o relatório de certidões", "o relatório do 2", "certidoes_relatorio", "anexo"],
+      ["me manda o contrato em pdf", "o 2 em pdf", "contrato", "contrato"], ["me manda o contrato", "o 2 em pdf", "contrato", "contrato"],
+    ])("'%s' -> '%s' só abrevia o pedido: sai %s, mesmo com o modelo pedindo %s", async (pedido, resposta, tipo, doModelo) => {
+      const inicio = conversa(TRES, [{ id: "doc-v", pai: "deal-1", nome: "Relatorio de vistoria.pdf" }]);
+      await rodar([[pedido, pedirTipo(tipo, 3)], [resposta, pedirTipo(doModelo, 2)]], inicio);
+      expect(doCM("document.send")).toEqual([{ negocio_id: "deal-1", tipo }]);
+    });
+
+    it("pediu dois documentos e responde com um deles: sai esse, sem perguntar de novo", async () => {
+      await rodar([["me manda o contrato e as certidões", pedirTipo("contrato", 3)], ["o contrato do 2", pedirTipo("contrato", 2)]]);
+      expect(doCM("document.send")).toEqual([{ negocio_id: "deal-1", tipo: "contrato" }]);
+    });
+
+    it.each([
+      ["me manda o contrato social", "o contrato do 2", "contrato"], ["me manda o aditivo do contrato", "o contrato do Bruno", "contrato"],
+      ["me manda o contrato de financiamento", "o contrato do 2", "contrato"], ["me manda o contrato de locação", "o contrato do 2", "contrato"],
+      ["me manda a certidão de matrícula", "a certidão do 2", "certidoes_zip"],
+    ])("'%s' -> '%s' dá o mesmo que responder '2'", async (pedido, resposta, tipo) => {
+      const envios: unknown[] = [];
+      for (const r of ["2", resposta]) for (const doModelo of ["anexo", tipo]) {
+        const antes = doCM("document.send").length;
+        await rodar([[pedido, pedirTipo("anexo", 3)], [r, pedirTipo(doModelo, 2)]]);
+        envios.push(doCM("document.send").slice(antes));
+      }
+      expect(envios.slice(2)).toEqual(envios.slice(0, 2));
+      if (!pedido.includes("locação")) expect(envios.flat()).toEqual([]);
+    });
+
+    it("pergunta sobre o ZIP, resposta 'o contrato da Paula' com 'contrato' no título: nunca o ZIP", async () => {
+      const inicio = JSON.parse(JSON.stringify(conversa(TRES)).replaceAll("Paula Teste", "Contrato de locação - Paula Teste"));
+      await rodar([["me manda as certidões em zip", pedirTipo("certidoes_zip", 3)], ["o contrato da Paula", pedirTipo("certidoes_zip", 1)]], inicio);
+      expect(doCM("document.send").filter((c) => c.tipo !== "contrato")).toEqual([]);
+    });
+
+    it.each([
+      ["me manda o contrato assinado", "assinado", "contrato"], ["me manda o link das certidões", "certidões", "certidoes_link"],
+    ])("'%s': '%s' não é nome de cliente, mesmo com a palavra no título", async (t, palavra, tipo) => {
+      Object.assign(CARLA, { titulo: `Cód 21800 - Carla Teste - ${palavra} pendente` });
+      const [r] = await rodar([[t, buscar(palavra), pedirTipo(tipo, 1)]]);
+      CARLA.titulo = "Cód 21800 - Carla Teste";
+      expect(doCM("document.send")).toEqual([]);
+      expect(r).toMatch(TODOS);
+    });
+
+    it("o nome só está no cadastro do cliente, não no título: vale o termo que a pessoa escreveu, sem perguntar de qual negócio", async () => {
+      Object.assign(CARLA, { titulo: "Cód 21800 - Rua Um", cliente: "Marina Teste" });
+      const [r] = await rodar([["me manda o contrato da Marina", buscar("Marina"), pedirTipo("contrato", 1)]]);
+      expect(r).not.toMatch(/De qual negócio|Paula|Bruno/);
+      expect(r).toContain("Cód 21800 - Rua Um");
+    });
+  });
+
   it("pedido do contrato não lista a pasta", async () => {
     await pedir("me manda o contrato do 21000", enviar("contrato"));
     expect(doCM("document.list")).toEqual([]);

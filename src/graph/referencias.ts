@@ -60,7 +60,9 @@ export interface MapaDeReferencias {
   turno: string;
   itens: ItemReferenciado[];
   /** Os negócios da lista que a pessoa tinha lido ANTES de o turno refazer a numeração: é a eles que o "negócio 2" dela se refere. */
-  lidos?: { id: string; n: number }[];
+  lidos?: { id: string; n: number; rotulo?: string }[];
+  /** O termo da busca que montou a lista de negócios: um achado só vale como escolha da pessoa se ela escreveu esse termo. */
+  busca?: string;
   /** Opaque server continuation; never included in model results. */
   continuacao?: { tool: string; cursor: string; args: Record<string, unknown>; subjectKey: string; criadoEm: number };
 }
@@ -116,9 +118,9 @@ export function numerarLista(params: {
       ? params.anterior
       : { criadoEm: params.agora, turno: params.turno, itens: [] };
 
-  const lidos = params.anterior?.turno === params.turno
-    ? params.anterior.lidos
-    : params.anterior?.itens.filter((i) => i.tipo === "negocio").map((i) => ({ id: i.id, n: i.n }));
+  // Busca que não achou nada (ou lista de outra coisa) não apaga os negócios que a pessoa leu antes dela.
+  const negociosDeAntes = (params.anterior?.itens ?? []).filter((i) => i.tipo === "negocio").map((i) => ({ id: i.id, n: i.n, rotulo: i.rotulo }));
+  const lidos = params.anterior?.turno === params.turno || negociosDeAntes.length === 0 ? params.anterior?.lidos : negociosDeAntes;
 
   const validos = params.items.filter(
     (it): it is Record<string, unknown> =>
