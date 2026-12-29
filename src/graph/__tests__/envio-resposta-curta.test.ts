@@ -1,0 +1,258 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { VETOR_DOCUMENT_SEND_USER } from "./documentos-envio-vectors";
+
+/**
+ * Newton em produção, 28/12/2026: a lista de arquivos estava aberta ("Envio um arquivo por vez. Qual você quer
+ * primeiro?") e "Todos" foi lido como outro assunto. A lista caiu, `enviar_documento` deixou de ser oferecida e o modelo
+ * negou o envio ("não consigo enviar arquivos") em "Todos", "Parecer jurídico" e "PDF". Nomes trocados por fictícios.
+ */
+
+vi.mock("@/lib/cm", async (orig) => ({
+  ...(await orig<typeof import("@/lib/cm")>()),
+  fetchProfile: vi.fn(),
+  searchKnowledge: vi.fn().mockResolvedValue([]),
+  reportUsage: vi.fn().mockResolvedValue(undefined),
+  chaveDePolitica: vi.fn().mockResolvedValue("admin"),
+}));
+vi.mock("@/lib/scope", async (orig) => ({ ...(await orig<typeof import("@/lib/scope")>()), consultarEscopo: vi.fn() }));
+vi.mock("@/lib/llm", () => ({ complete: vi.fn(), DEFAULT_MODEL: "openai/gpt-5.4-nano" }));
+
+const { respostaAoEnvioEmAberto } = await import("../ancora-do-envio");
+const { ehConfirmacaoCurta, continuaOEnvio, ferramentasDoTurno } = await import("../tools");
+const { buildSystemPrompt } = await import("../prompt");
+const { buildGraph, RESET_DO_TURN } = await import("../graph");
+const { MemorySaver } = await import("@langchain/langgraph");
+const { complete } = await import("@/lib/llm");
+const { fetchProfile } = await import("@/lib/cm");
+const { consultarEscopo } = await import("@/lib/scope");
+const llm = vi.mocked(complete);
+const escopo = vi.mocked(consultarEscopo);
+
+const NEGOCIO = "Cód 21000 - Bruno Teste";
+const arq = (ref: string, nome: string, categoria: string | null = null) => ({ ref, nome, categoria, pai: "n1", negocio: NEGOCIO });
+const LISTADOS = [
+  arq("arq-aaaa", "CND Federal Bruno.pdf", "certidao"),
+  arq("arq-bbbb", "CNDT Bruno.pdf", "certidao"),
+  arq("arq-cccc", "Parecer Juridico - Cód. 21000 Bruno.docx.pdf"),
+  arq("arq-dddd", "Matricula 555.pdf", "matricula"),
+];
+const responder = (t: string) => respostaAoEnvioEmAberto(t, LISTADOS, [NEGOCIO]);
+
+describe("resposta curta à lista de arquivos", () => {
+  it.each(["Todos", "todas", "Tudo!", "todos eles", "todos os arquivos", "manda todos", "pode mandar tudo", "me envia todos por favor", "quero todos", "os dois", "os três arquivos aí", "a matrícula e o parecer"])(
+    "'%s' -> um por vez, com a lista aberta",
+    (t) => {
+      const r = responder(t);
+      expect(r).toMatchObject({ acao: "perguntar", umPorVez: true });
+      if (r.acao === "perguntar") expect(r.candidatos).toHaveLength(LISTADOS.length);
+    }
+  );
+
+  it.each(["todas as certidões", "quero todas as certidões", "o zip", "a pasta de certidões"])("'%s' -> a pasta em ZIP, como pedido novo", (t) => {
+    expect(responder(t)).toEqual({ acao: "fora", pedeAPasta: true });
+  });
+
+  it.each(["PDF", "em pdf", "o pdf"])("'%s' -> só o formato: pergunta qual, sem dizer que não encontrou", (t) => {
+    expect(responder(t)).toMatchObject({ acao: "perguntar", soFormato: true });
+  });
+
+  it.each(["todos os negócios", "não, obrigado", "nenhum", "tudo bem?", "tudo certo, obrigado", "quais são todos os meus clientes?", "bom dia"])(
+    "'%s' -> outro assunto",
+    (t) => expect(responder(t)).toEqual({ acao: "fora" })
+  );
+});
+
+describe("'PDF' como confirmação do formato", () => {
+  it.each(["PDF", "em pdf", "sim, em pdf"])("%s", (t) => {
+    expect(ehConfirmacaoCurta(t)).toBe(true);
+    expect(continuaOEnvio({ texto: t, ofertadoEm: null, falaDoMax: "Quer que eu mande o parecer em PDF?", agora: 1, ttlMs: 10 })).toBe(true);
+    expect(continuaOEnvio({ texto: t, ofertadoEm: null, falaDoMax: "Bom dia! Como posso ajudar?", agora: 1, ttlMs: 10 })).toBe(false);
+  });
+  it("'o pdf do contrato assinado' não é confirmação", () => expect(ehConfirmacaoCurta("o pdf do contrato assinado")).toBe(false));
+});
+
+describe("o parecer é documento da pasta", () => {
+  const oferta = (texto: string) => {
+    vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ org1: ["queries"] }));
+    vi.stubEnv("MAX_EXTENDED_QUERIES", "true");
+    const nomes = ferramentasDoTurno({ policy: ["deal.list", "document.list", "document.send"], texto, identity: { kind: "user", orgId: "org1", userId: "u", orgName: "x" } } as never).entradas.map((e) => e.nome);
+    vi.unstubAllEnvs();
+    return nomes;
+  };
+  it.each(["manda o parecer jurídico", "me envia o parecer do negócio 21000", "quero o parecer jurídico"])("'%s' oferece o envio", (t) => expect(oferta(t)).toContain("enviar_documento"));
+  it.each(["isso pode parecer caro, me manda uma opinião", "me passa seu parecer sobre o mercado", "começou a parecer caro, me manda uma opinião"])("'%s' não oferece", (t) => expect(oferta(t)).not.toContain("enviar_documento"));
+});
+
+describe("prompt sem a ferramenta no turno", () => {
+  it("não deixa negar a capacidade de enviar", () => {
+    const p = buildSystemPrompt({ orgName: "Org", hits: [], envioSemFerramenta: true } as never);
+    expect(p).toMatch(/nunca diga que não consegue, não pode ou não tem como mandar arquivos aqui/);
+    expect(p).toMatch(/NUNCA manda arquivo a cliente/);
+  });
+});
+
+describe("no grafo: a conversa de 28/12", () => {
+  const uso = { model: "x", promptTokens: 1, completionTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, generationId: null, latencyMs: 1, success: true };
+  const identity = { orgId: "org1", orgName: "Demo", kind: "user" as const, userId: "u1", userName: "Admin" };
+  const doc = (id: string, nome: string, categoria: string | null) => ({ id, origem: "anexo", nome, categoria, versao: null, criadoEm: "2026-10-17T09:00:00.000Z", link: "/deals/deal-1?tab=anexos" });
+  const enviosAoCM = () => escopo.mock.calls.map((c) => c[0] as { verb: string; args: unknown }).filter((c) => c.verb === "document.send").map((c) => c.args);
+  const chamar = (name: string, args: Record<string, unknown>) => llm.mockResolvedValueOnce({ text: "", toolCalls: [{ name, args }], usage: uso } as never);
+  const dizer = (text: string) => llm.mockResolvedValue({ text, toolCalls: [], usage: uso } as never);
+  let n = 0;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    llm.mockReset();
+    vi.stubEnv("MAX_ROLLOUT_ORGS", JSON.stringify({ org1: ["queries"] }));
+    vi.stubEnv("MAX_EXTENDED_QUERIES", "true");
+    vi.mocked(fetchProfile).mockResolvedValue({ enabled: true, model: "x", maxPolicy: { byRole: { admin: ["deal.list", "document.list", "document.send"] } } } as never);
+    escopo.mockImplementation((async (p: { verb: string }) =>
+      p.verb === "document.list"
+        ? { items: [doc("att-cnd", "CND Federal Bruno.pdf", "certidao"), doc("att-par", "Parecer Juridico - Bruno.docx.pdf", null), doc("att-mat", "Matricula 555.pdf", "matricula")], truncated: false }
+        : p.verb === "document.send"
+          ? { items: [{ ...JSON.parse(VETOR_DOCUMENT_SEND_USER).items[0], tipo: "anexo", nome: "Arquivo.pdf", versao: null }], truncated: false }
+          : { items: [], truncated: false }) as never);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  async function abrirLista() {
+    const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+    const turno = (text: string, extra: Record<string, unknown> = {}) =>
+      app.invoke(
+        { ...RESET_DO_TURN, identity, inbound: { fromPhone: "+5511999990000", text, messageId: `m_${++n}`, orgId: "org1", receivedAt: new Date().toISOString() }, ...extra } as never,
+        { configurable: { thread_id: "t" } }
+      );
+    chamar("listar_documentos", { numero: 1 });
+    chamar("enviar_documento", { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" });
+    dizer("");
+    const r = await turno("me manda a matrícula e o parecer jurídico", {
+      referencias: { criadoEm: Date.now(), turno: "m0", itens: [{ n: 1, tipo: "negocio", id: "negocio-id-1", rotulo: NEGOCIO }] },
+    });
+    expect(r.envioEmAberto).toBeTruthy();
+    expect(enviosAoCM()).toEqual([]);
+    llm.mockReset();
+    return turno;
+  }
+
+  it("'Todos' (duas vezes) mantém a lista, sem modelo; 'Parecer jurídico' envia o parecer", async () => {
+    const turno = await abrirLista();
+    for (let i = 0; i < 2; i++) {
+      const r = await turno("Todos");
+      expect(r.reply).toMatch(/um arquivo por vez/i);
+      expect(r.reply).toMatch(/Parecer Juridico/);
+      expect(r.reply).toMatch(/todas as certidões/);
+      expect(r.envioEmAberto).toBeTruthy();
+    }
+    expect(llm).not.toHaveBeenCalled();
+
+    chamar("enviar_documento", { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" });
+    dizer("Pronto.");
+    await turno("Parecer jurídico");
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-par" }]);
+  });
+
+  it("depois do primeiro envio, 'e a matrícula?' envia a próxima; outro assunto fecha a lista", async () => {
+    const turno = await abrirLista();
+    await turno("Todos");
+    for (const t of ["o parecer", "e a matrícula?"]) {
+      chamar("enviar_documento", { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" });
+      dizer("Pronto.");
+      const r = await turno(t);
+      expect(r.envioEmAberto).toBeTruthy();
+      llm.mockReset();
+    }
+    expect(enviosAoCM().map((a) => (a as { documento_id: string }).documento_id)).toEqual(["att-par", "att-mat"]);
+    // Depois de um envio, falar de documento sem apontar um listado é assunto novo, não resposta errada.
+    dizer("Ainda não sei.");
+    await turno("a matrícula já foi registrada no cartório?");
+    expect(((llm.mock.calls[0]![0].tools ?? []) as { name: string }[]).map((t) => t.name)).not.toContain("enviar_documento");
+    llm.mockReset();
+    dizer("Que bom!");
+    const r = await turno("o documento do cachorro ficou bom");
+    expect(llm).toHaveBeenCalled();
+    expect(r.reply).toMatch(/Que bom/);
+    expect(r.envioEmAberto).toBeNull();
+  });
+
+  it("'PDF' pergunta qual e a escolha seguinte envia", async () => {
+    const turno = await abrirLista();
+    const r = await turno("PDF");
+    expect(r.reply).not.toMatch(/Não encontrei|não consigo/i);
+    expect(r.reply).toMatch(/Parecer Juridico/);
+    chamar("enviar_documento", { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" });
+    dizer("Pronto.");
+    await turno("o parecer");
+    expect(enviosAoCM()).toHaveLength(1);
+  });
+
+  it("'todas as certidões' oferece o envio e manda o ZIP", async () => {
+    const turno = await abrirLista();
+    chamar("enviar_documento", { numero: 1, tipo: "certidoes_zip" });
+    dizer("Pronto.");
+    await turno("todas as certidões");
+    expect(((llm.mock.calls[0]![0].tools ?? []) as { name: string }[]).map((t) => t.name)).toContain("enviar_documento");
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "certidoes_zip" }]);
+  });
+
+  const enviar = () => {
+    llm.mockReset();
+    chamar("enviar_documento", { numero: 1, tipo: "anexo", documento_ref: "arq-zzzz" });
+    dizer("Pronto.");
+  };
+
+  const OUTRO_NEGOCIO = ["a matrícula do 21700", "a matrícula do 21.700", "a matrícula do 2045", "a matrícula do cód 700", "a matrícula do negócio 2", "a matrícula do negócio nº 700", "a matrícula do cód nº 2045", "a matrícula do outro negócio"];
+  it.each(OUTRO_NEGOCIO.flatMap((t) => [[t, false], [t, true]] as const))("'%s' (outro negócio) nunca envia o arquivo do listado (depois de um envio: %s)", async (t, aposEnvio) => {
+    const turno = await abrirLista();
+    if (aposEnvio) { enviar(); await turno("o parecer"); }
+    const antes = enviosAoCM().length;
+    enviar();
+    await turno(t);
+    expect(enviosAoCM()).toHaveLength(antes);
+  });
+
+  it.each(["a matrícula do 21000", "a matrícula do 21.000", "a matrícula 555", "a matrícula de 2024"])("'%s' (código do próprio negócio ou número do arquivo) envia", async (t) => {
+    const turno = await abrirLista();
+    enviar();
+    await turno(t);
+    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-mat" }]);
+  });
+
+  it.each(["a matrícula e o parecer estão certos, obrigado", "a matrícula é do cliente", "a matrícula é do Bruno", "já recebi a matrícula", "obrigado pelo parecer", "parecer ok, obrigado", "obrigado pelo parecer e pela matrícula", "a matricula e o parecer ja estao certos"])(
+    "depois de um envio, o comentário '%s' não reabre a lista nem envia",
+    async (t) => {
+      const turno = await abrirLista();
+      enviar();
+      await turno("o parecer");
+      enviar();
+      const r = await turno(t);
+      expect(enviosAoCM()).toHaveLength(1);
+      expect(r.reply).not.toMatch(/um arquivo por vez/i);
+      expect(r.envioEmAberto).toBeNull();
+    }
+  );
+
+  it.each(["agora a matrícula", "agora me passa a matrícula 555 por favor", "Matricula 555.pdf"])("depois de um envio, '%s' envia a próxima", async (t) => {
+    const turno = await abrirLista();
+    enviar();
+    await turno("o parecer");
+    enviar();
+    await turno(t);
+    expect(enviosAoCM().map((a) => (a as { documento_id: string }).documento_id)).toEqual(["att-par", "att-mat"]);
+  });
+
+  it("depois de um envio, estreitar ('a certidão') não perde o resto da lista", async () => {
+    escopo.mockImplementation((async (p: { verb: string }) =>
+      p.verb === "document.list"
+        ? { items: [doc("att-cnd", "CND Federal Bruno.pdf", "certidao"), doc("att-cndt", "CND Estadual Bruno.pdf", "certidao"), doc("att-par", "Parecer Juridico - Bruno.docx.pdf", null), doc("att-mat", "Matricula 555.pdf", "matricula")], truncated: false }
+        : { items: [{ ...JSON.parse(VETOR_DOCUMENT_SEND_USER).items[0], tipo: "anexo", nome: "Arquivo.pdf", versao: null }], truncated: false }) as never);
+    const turno = await abrirLista();
+    enviar();
+    await turno("o parecer");
+    const r = await turno("a certidão");
+    expect(r.reply).toMatch(/Mais de um arquivo/);
+    expect(r.reply).not.toMatch(/Matricula/);
+    enviar();
+    await turno("e a matrícula?");
+    expect(enviosAoCM().map((a) => (a as { documento_id: string }).documento_id)).toEqual(["att-par", "att-mat"]);
+  });
+});

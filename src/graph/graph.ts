@@ -25,7 +25,7 @@ import { iniciarDesempenho, pedidoDeEscritaDeDesempenho, textoDesempenhoNaoLiber
 import { buscarDesempenho } from "./desempenho";
 import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
 import { codigoDeNegocioNoTexto, codigoDoNegocioDaAtividade, comecaPeloItemDaLista, indicioDeEtapa, itensComOCodigo, negocioDoMapaParaOPedido, pedeDocumentoDoNegocio, pedeSoABuscaDoNegocio } from "./negocio-do-turno";
-import { escolhaDoNegocioDaPergunta, pedeSoOContrato, respostaAoEnvioEmAberto, type NegociosDaPergunta } from "./ancora-do-envio";
+import { citaNumeroForaDaLista, escolhaDoNegocioDaPergunta, pedeSoOContrato, respostaAoEnvioEmAberto, soEscolheOProximo, type NegociosDaPergunta } from "./ancora-do-envio";
 import { ENVIO_FALHOU, linhasDeOpcoes, reservaSemTextoDoModelo, respostaDoEnvioDoTurno } from "./resposta-do-envio";
 
 /** A oferta de envio de um turno (ver `MaxState.envioOfertado`). */
@@ -44,6 +44,10 @@ export interface EnvioEmAberto {
   refs: string[];
   falhas: number;
   criadoEm: number;
+  /** A pergunta foi "um por vez, qual primeiro?": depois de cada envio a lista segue aberta para o próximo. */
+  porVez?: true;
+  /** Já saiu um arquivo desta lista: só uma escolha clara a continua; qualquer outra fala é assunto novo. */
+  aposEnvio?: true;
 }
 import { lerBusca } from "./busca";
 import { iniciarContinuidade, pedeContinuidade } from "./continuidade";
@@ -1854,7 +1858,7 @@ async function retrieve(state: MaxStateType): Promise<MaxUpdate> {
 function ofertaDoPedidoDeDocumento(state: MaxStateType, texto: string): string[] | null {
   if (
     state.toolRounds !== 0 || state.toolResults.length > 0 || state.reply || state.halt ||
-    state.fluxo || state.pendingAction || state.queryOptions || state.envioEmAberto || state.negociosDaPergunta ||
+    state.fluxo || state.pendingAction || state.queryOptions || (state.envioEmAberto && !state.envioEmAberto.aposEnvio) || state.negociosDaPergunta ||
     state.politicaIndisponivel || state.identity.kind !== "user" ||
     !state.policy.includes("document.send") || !state.policy.includes("deal.list") ||
     !featureEnabled("queries", state.identity.orgId) ||
@@ -2183,7 +2187,8 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
     ? /contrat/i.test(ultimaConsulta) ? "contrato" : "imóvel" : "";
   // A resposta à pergunta "qual arquivo?" ("o relatório") não tem verbo de envio: com a pergunta em aberto e a
   // resposta apontando UM arquivo listado, o envio volta a ser oferecido (fix round 2). A âncora decide pelo texto.
-  const respostaDoEnvio = state.toolRounds === 0 && envioAberto?.resposta === "enviar" ? "manda o documento" : "";
+  const respostaDoEnvio = state.toolRounds === 0 && envioAberto?.resposta === "enviar" ? "manda o documento"
+    : envioAberto?.resposta === "fora" && envioAberto.pedeAPasta ? "manda as certidões" : "";
   // "Si" depois de uma oferta de envio (ou de "quer o PDF…?") continua o envio: sem verbo nem substantivo, só o turno
   // anterior diz isso. Só com a capability, a identidade e a feature (a oferta ainda passa pela política).
   const envioNoPrompt =
@@ -2923,12 +2928,16 @@ function negociosDaPerguntaDaVolta(trilha: readonly ToolLogEntry[], resultados: 
 function envioEmAbertoDaVolta(state: MaxStateType, trilha: readonly ToolLogEntry[], resultados: readonly ResultadoDeTool[]): EnvioEmAberto | null | undefined {
   const envios = trilha.filter((t) => t.name === "enviar_documento");
   if (envios.length === 0) return undefined;
-  if (envios.some((t) => t.outcome === "ok")) return null;
+  if (envios.some((t) => t.outcome === "ok")) {
+    const aberto = state.envioEmAberto;
+    return aberto?.porVez && aberto.refs.length > 1 ? { ...aberto, falhas: 0, criadoEm: Date.now(), aposEnvio: true } : null;
+  }
   const perguntas = resultados.filter((r) => r.motivo === "documento_pergunta");
   if (perguntas.length === 0) return undefined;
   if (perguntas.some((r) => r.pergunta === "qual_negocio")) return null;
   const refs = [...new Set(perguntas.flatMap((r) => (r.documentos ?? []).map((d) => d.ref)).filter((ref) => ref !== ""))];
-  return { refs, falhas: state.envioEmAberto ? state.envioEmAberto.falhas + 1 : 0, criadoEm: Date.now() };
+  return { refs, falhas: state.envioEmAberto ? state.envioEmAberto.falhas + 1 : 0, criadoEm: Date.now(),
+    ...(perguntas.some((r) => r.pergunta === "um_por_vez") ? { porVez: true as const } : {}) };
 }
 
 /**
@@ -2941,15 +2950,29 @@ function envioEmAbertoDaVolta(state: MaxStateType, trilha: readonly ToolLogEntry
 function respostaAoEnvioAberto(
   state: MaxStateType,
   text: string
-): { resposta: "enviar" | "fora" } | { resposta: "perguntar"; reply: string; proximo: EnvioEmAberto | null } | null {
+): { resposta: "enviar" } | { resposta: "fora"; pedeAPasta?: true } | { resposta: "perguntar"; reply: string; proximo: EnvioEmAberto | null } | null {
   const aberto = state.envioEmAberto;
   if (!aberto) return null;
   const agora = Date.now();
   const todos = arquivosEnviaveis(state.referencias, agora);
   const listados = aberto.refs.length > 0 ? todos.filter((a) => aberto.refs.includes(a.ref)) : todos;
   if (agora - aberto.criadoEm > REFERENCIA_TTL_MS || listados.length === 0 || !state.policy.includes("document.send")) return { resposta: "fora" };
+  if (citaNumeroForaDaLista(text, listados)) return { resposta: "fora" };
   const r = respostaAoEnvioEmAberto(text, listados, rotulosDeNegocio(state.referencias));
-  if (r.acao !== "perguntar") return { resposta: r.acao };
+  // Depois de um envio, só a escolha do próximo continua a lista ("todos" e "PDF" também); o resto é assunto novo.
+  const naoEscolhe = r.acao === "perguntar" && !r.umPorVez && !r.soFormato && r.candidatos.length === listados.length;
+  if (aberto.aposEnvio && !(r.acao === "fora" && r.pedeAPasta) && (naoEscolhe || !soEscolheOProximo(text, listados))) return { resposta: "fora" };
+  if (r.acao === "fora") return { resposta: "fora", ...(r.pedeAPasta ? { pedeAPasta: true as const } : {}) };
+  if (r.acao === "enviar") return { resposta: "enviar" };
+  // "Todos" e "PDF" não são nome errado: a lista segue aberta e a falha não conta.
+  if (r.umPorVez || r.soFormato) {
+    const temCertidao = r.candidatos.some((a) => a.categoria === "certidao" || /certid|\bcnd/i.test(a.nome));
+    const cabeca = r.umPorVez ? "Envio um arquivo por vez. Qual você quer primeiro? Depois é só pedir o próximo." : "Qual destes arquivos você quer?";
+    const pasta = temCertidao ? '\nSe quiser a pasta de certidões em ZIP, responda "todas as certidões".' : "";
+    return { resposta: "perguntar", reply: `${cabeca}\n${linhasDeOpcoes(r.candidatos)}${pasta}`,
+      proximo: { refs: r.candidatos.map((a) => a.ref), falhas: aberto.falhas, criadoEm: agora,
+        ...(r.umPorVez || aberto.porVez ? { porVez: true as const } : {}), ...(aberto.aposEnvio ? { aposEnvio: true as const } : {}) } };
+  }
   const falhas = aberto.falhas + 1;
   if (falhas >= 2) {
     return { resposta: "perguntar", proximo: null,
@@ -2961,7 +2984,9 @@ function respostaAoEnvioAberto(
     ? "Mais de um arquivo combina com isso. Qual destes você quer?"
     : "Não encontrei esse arquivo entre os que posso enviar. Qual destes você quer?";
   return { resposta: "perguntar", reply: `${cabeca}\n${linhas}`,
-    proximo: { refs: r.candidatos.map((a) => a.ref), falhas, criadoEm: agora } };
+    // No "um por vez" a lista inteira segue valendo: "a certidão" estreita só a pergunta, e "e a matrícula?" ainda envia.
+    proximo: { refs: aberto.porVez ? aberto.refs : r.candidatos.map((a) => a.ref), falhas, criadoEm: agora,
+      ...(aberto.porVez ? { porVez: true as const } : {}), ...(aberto.aposEnvio ? { aposEnvio: true as const } : {}) } };
 }
 
 /**
