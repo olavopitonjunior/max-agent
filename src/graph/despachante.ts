@@ -28,7 +28,7 @@ import {
   type PendingAction,
 } from "./tools";
 import { ITENS_POR_LISTA, REFERENCIA_TTL_MS, resolverReferencia, numerarLista, acrescentarReferencias, documentosEnviaveis, resolverDocumento, arquivosEnviaveis, rotulosDeNegocio, negociosDoMapa, type MapaDeReferencias } from "./referencias";
-import { decidirEnvio, decidirRespostaAoEnvio, negocioNomeadoNoTexto, negociosNomeadosNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
+import { decidirEnvio, decidirRespostaAoEnvio, negocioDoPedido, negocioNomeadoNoTexto, negociosNomeadosNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
 import type { StageClarification } from "./query-options";
 import { projetarParaOModelo } from "./preferencias";
 import { projetarNotificacao } from "./notificacao-projecao";
@@ -271,7 +271,8 @@ export async function despacharLeituras(params: {
     const todos = arquivosEnviaveis(referencias, agora);
     const pedidos = new Set(params.arquivosDoPedido ?? []);
     const listados = todos.filter((a) => pedidos.has(a.ref));
-    return listados.length > 0 ? listados : todos;
+    // Respondendo à lista, só vale o que ela mostrou: se o mapa mudou nesta volta, nada de cair nos arquivos de outro negócio.
+    return pedidos.size > 0 ? listados : todos;
   };
   /**
    * O negócio que a PESSOA cita pelo nome vence o `numero` do modelo (fix round 2: "manda o contrato do Bruno" com
@@ -530,9 +531,12 @@ export async function despacharLeituras(params: {
         : decisaoDoTexto;
       const pergunta = decisao?.acao === "perguntar" ? decisao : perguntaDaVolta?.acao === "perguntar" ? perguntaDaVolta : null;
       if (tipoPedido && pergunta) {
+        // Pedido novo que cita UM negócio: a pergunta só mostra arquivos dele ("o laudo do Bruno" não lista os da Paula).
+        const doPedido = respondendo || pergunta.pergunta === "qual_negocio" ? null : negocioDoPedido(params.texto ?? "", negociosDoMapa(referencias, agora), params.negocioEscolhido ?? null);
+        const candidatos = doPedido?.tipo === "um" ? pergunta.candidatos.filter((c) => c.pai === doPedido.id) : pergunta.candidatos;
         resultados.push({
           tool: chamada.name, items: null, truncated: false, motivo: "documento_pergunta", pergunta: pergunta.pergunta,
-          documentos: pergunta.candidatos.map(({ nome, ref, negocio, n }) => ({ nome, ref, negocio, ...(n === undefined ? {} : { n }) })),
+          documentos: candidatos.map(({ nome, ref, negocio, n }) => ({ nome, ref, negocio, ...(n === undefined ? {} : { n }) })),
           ...(pergunta.pergunta === "qual_negocio"
             ? { candidatosDeNegocio: pergunta.candidatos.flatMap((c) => (c.n === undefined ? [] : [{ n: c.n, id: c.pai }])) }
             : {}),
@@ -565,7 +569,7 @@ export async function despacharLeituras(params: {
       } else if (tipoPedido === "anexo") {
         // O texto apontou UM arquivo: é ele que sai, qualquer que seja o código do modelo. Sem arquivo no mapa
         // (`sem_lista`), o código do modelo segue pelo caminho de antes (e não resolve: precisa listar).
-        const refDoEnvio = decisao?.acao === "enviar" ? decisao.ref : args.documento_ref;
+        const refDoEnvio = decisao?.acao === "enviar" ? decisao.ref : respondendo ? null : args.documento_ref;
         if (decisao?.acao === "enviar" && decisao.corrigiuOModelo) {
           console.warn("[despachante] enviar_documento ancora_corrigiu_codigo", JSON.stringify({ tipo: "anexo" }));
         }

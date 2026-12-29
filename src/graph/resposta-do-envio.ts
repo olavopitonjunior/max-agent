@@ -91,23 +91,33 @@ export const LINHAS_DA_PERGUNTA = 8;
  * `[envio: arq-…]` é só do prompt, e a escolha casa com os arquivos guardados (`envioEmAberto.refs`), não com o texto.
  */
 export function linhasDeOpcoes(opcoes: readonly Opcao[]): string {
-  const grupos = new Map<string, { nome: string; negocio: string; n: number }>();
+  const { todas, mostradas: grupos } = agruparOpcoes(opcoes);
+  const mostradas = grupos.map((g) => {
+    const contagem = g.itens.length > 1 ? ` (${g.itens.length} arquivos com esse nome)` : "";
+    return `- ${g.nome}${contagem}${g.negocio ? ` (negócio: ${g.negocio})` : ""}`;
+  });
+  const restantes = todas.slice(LINHAS_DA_PERGUNTA).reduce((s, g) => s + g.itens.length, 0);
+  if (restantes > 0) mostradas.push(`- e mais ${restantes} ${restantes === 1 ? "arquivo" : "arquivos"}`);
+  return mostradas.join("\n");
+}
+
+/** As opções que a pessoa LEU com nome (as escondidas em "e mais N arquivos" não contam). */
+export function opcoesMostradas<T extends Opcao>(opcoes: readonly T[]): T[] {
+  return agruparOpcoes(opcoes).mostradas.flatMap((g) => g.itens);
+}
+
+function agruparOpcoes<T extends Opcao>(opcoes: readonly T[]) {
+  const grupos = new Map<string, { nome: string; negocio: string; itens: T[] }>();
   for (const d of opcoes) {
     const nome = d.nome.replace(/\s+/g, " ").trim().slice(0, 80);
     const negocio = (d.negocio ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
     const chave = JSON.stringify([nome.toLowerCase(), negocio.toLowerCase()]);
     const g = grupos.get(chave);
-    if (g) g.n += 1;
-    else grupos.set(chave, { nome, negocio, n: 1 });
+    if (g) g.itens.push(d);
+    else grupos.set(chave, { nome, negocio, itens: [d] });
   }
   const todas = [...grupos.values()];
-  const mostradas = todas.slice(0, LINHAS_DA_PERGUNTA).map((g) => {
-    const contagem = g.n > 1 ? ` (${g.n} arquivos com esse nome)` : "";
-    return `- ${g.nome}${contagem}${g.negocio ? ` (negócio: ${g.negocio})` : ""}`;
-  });
-  const restantes = todas.slice(LINHAS_DA_PERGUNTA).reduce((s, g) => s + g.n, 0);
-  if (restantes > 0) mostradas.push(`- e mais ${restantes} ${restantes === 1 ? "arquivo" : "arquivos"}`);
-  return mostradas.join("\n");
+  return { todas, mostradas: todas.slice(0, LINHAS_DA_PERGUNTA) };
 }
 
 /**
@@ -247,4 +257,18 @@ export function afirmaEnvio(texto: string): boolean {
 export function reservaSemTextoDoModelo(resultados: readonly ResultadoDoTurno[], textoDoModelo: string): string | null {
   if (!resultados.some((x) => x.tool === "enviar_documento" && x.naoOferecida === true)) return null;
   return !textoDoModelo.trim() || afirmaEnvio(textoDoModelo) ? ENVIO_NAO_FEITO : null;
+}
+
+/** Vale também quando um arquivo saiu num turno anterior: fala só desta mensagem. */
+export const NENHUM_ARQUIVO_SAIU = "Nenhum arquivo saiu nesta mensagem. Se quiser um, me diga o nome dele.";
+/** Só a primeira pessoa afirmando: "foi enviado para assinatura", "ainda não enviei", "já enviei ontem" e "mandei a lista" ficam. */
+const EU_ENVIEI = /(?<!\b(?:nao|nunca|ja|nem) (?:te |lhe |o |a |os |as )?)\b(?:enviei|mandei|anexei|encaminhei)\b(?!(?: \S+){0,2} (?:lista|listagem|resumo|opcoes))(?![^.!?]*\b(?:ontem|antes|acima|anterior)\b)/;
+
+/**
+ * O envio foi oferecido no turno, o modelo NÃO chamou a tool e mesmo assim escreveu "enviei" (produção, 29/12/2026):
+ * nada saiu, então o texto dele não pode sair. `null`: o texto do modelo fica.
+ */
+export function reservaDoEnvioNaoChamado(p: { ofertado: boolean; trilha: readonly { name: string }[]; textoDoModelo: string }): string | null {
+  if (!p.ofertado || p.trilha.some((t) => t.name === "enviar_documento")) return null;
+  return EU_ENVIEI.test(semAcento(p.textoDoModelo)) ? NENHUM_ARQUIVO_SAIU : null;
 }

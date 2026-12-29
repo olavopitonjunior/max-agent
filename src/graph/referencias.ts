@@ -1,4 +1,4 @@
-import { randomInt } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { TipoDeReferencia } from "./tools";
 import type { ArquivoEnviavel } from "./ancora-do-envio";
 
@@ -146,10 +146,15 @@ export function numerarLista(params: {
 export const REF_DE_DOCUMENTO = /^arq-[a-hjkmnp-z]{4}$/;
 const LETRAS_DA_REF = "abcdefghjkmnpqrstuvwxyz";
 
-function novaRef(usadas: ReadonlySet<string>): string {
-  for (;;) {
+/**
+ * O código sai do negócio dono + id do arquivo: remontar o mapa (outra lista de negócios na mesma volta) devolve o MESMO
+ * código ao mesmo arquivo, e a pergunta em aberto continua apontando só o que ela mostrou. Colisão: tenta o seguinte.
+ */
+function novaRef(pai: string, id: string, usadas: ReadonlySet<string>): string {
+  for (let tentativa = 0; ; tentativa++) {
+    const h = createHash("sha256").update(JSON.stringify([pai, id, tentativa])).digest();
     let r = "arq-";
-    for (let i = 0; i < 4; i++) r += LETRAS_DA_REF[randomInt(LETRAS_DA_REF.length)];
+    for (let i = 0; i < 4; i++) r += LETRAS_DA_REF[h.readUInt32BE(i * 4) % LETRAS_DA_REF.length];
     if (!usadas.has(r)) return r;
   }
 }
@@ -188,7 +193,7 @@ export function acrescentarReferencias(params: {
       refs.set(it.id, existente.ref);
       continue;
     }
-    const ref = novaRef(usadas);
+    const ref = novaRef(params.pai, it.id, usadas);
     usadas.add(ref);
     refs.set(it.id, ref);
     const categoria = typeof it.categoria === "string" && it.categoria.trim() ? it.categoria.trim().slice(0, 40) : null;
