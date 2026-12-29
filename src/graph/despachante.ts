@@ -28,7 +28,7 @@ import {
   type PendingAction,
 } from "./tools";
 import { ITENS_POR_LISTA, REFERENCIA_TTL_MS, resolverReferencia, numerarLista, acrescentarReferencias, documentosEnviaveis, resolverDocumento, arquivosEnviaveis, rotulosDeNegocio, negociosDoMapa, type MapaDeReferencias } from "./referencias";
-import { decidirEnvio, decidirRespostaAoEnvio, negocioNomeadoNoTexto, negociosNomeadosNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
+import { decidirEnvio, decidirRespostaAoEnvio, negocioDoPedido, negocioNomeadoNoTexto, negociosNomeadosNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
 import type { StageClarification } from "./query-options";
 import { projetarParaOModelo } from "./preferencias";
 import { projetarNotificacao } from "./notificacao-projecao";
@@ -531,9 +531,12 @@ export async function despacharLeituras(params: {
         : decisaoDoTexto;
       const pergunta = decisao?.acao === "perguntar" ? decisao : perguntaDaVolta?.acao === "perguntar" ? perguntaDaVolta : null;
       if (tipoPedido && pergunta) {
+        // Pedido novo que cita UM negócio: a pergunta só mostra arquivos dele ("o laudo do Bruno" não lista os da Paula).
+        const doPedido = respondendo || pergunta.pergunta === "qual_negocio" ? null : negocioDoPedido(params.texto ?? "", negociosDoMapa(referencias, agora), params.negocioEscolhido ?? null);
+        const candidatos = doPedido?.tipo === "um" ? pergunta.candidatos.filter((c) => c.pai === doPedido.id) : pergunta.candidatos;
         resultados.push({
           tool: chamada.name, items: null, truncated: false, motivo: "documento_pergunta", pergunta: pergunta.pergunta,
-          documentos: pergunta.candidatos.map(({ nome, ref, negocio, n }) => ({ nome, ref, negocio, ...(n === undefined ? {} : { n }) })),
+          documentos: candidatos.map(({ nome, ref, negocio, n }) => ({ nome, ref, negocio, ...(n === undefined ? {} : { n }) })),
           ...(pergunta.pergunta === "qual_negocio"
             ? { candidatosDeNegocio: pergunta.candidatos.flatMap((c) => (c.n === undefined ? [] : [{ n: c.n, id: c.pai }])) }
             : {}),
