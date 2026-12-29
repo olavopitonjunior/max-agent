@@ -215,7 +215,10 @@ describe("fluxo de NEGÓCIO", () => {
       valores: {}, atualizadoEm: agora,
     };
     const p = await F.conduzirFluxo(f, ctx("industrial"), d);
-    expect(p.liberar).toBe(true);
+    // Repete a pergunta com as opções, em vez de soltar a conversa (prod 29/12/2026).
+    expect(p.evento).toBe("negocio_repergunta");
+    expect(p.reply).toContain("Finalidade (residencial, comercial)");
+    expect(p.fluxo).toMatchObject({ valores: {} });
   });
 
   it("gerente obrigatório sem padrão: diz o caminho, não inventa gerente", async () => {
