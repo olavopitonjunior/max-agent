@@ -25,8 +25,8 @@ import { iniciarDesempenho, pedidoDeEscritaDeDesempenho, textoDesempenhoNaoLiber
 import { buscarDesempenho } from "./desempenho";
 import { resolverReferencia, arquivosEnviaveis, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
 import { codigoDeNegocioNoTexto, codigoDoNegocioDaAtividade, comecaPeloItemDaLista, indicioDeEtapa, itensComOCodigo, negocioDoMapaParaOPedido, pedeDocumentoDoNegocio, pedeSoABuscaDoNegocio } from "./negocio-do-turno";
-import { citaNumeroForaDaLista, escolhaDoNegocioDaPergunta, pedeSoOContrato, respostaAoEnvioEmAberto, soEscolheOProximo, type NegociosDaPergunta } from "./ancora-do-envio";
-import { ENVIO_FALHOU, linhasDeOpcoes, reservaSemTextoDoModelo, respostaDoEnvioDoTurno } from "./resposta-do-envio";
+import { citaNumeroForaDaLista, escolheSemDuvida, escolhaDoNegocioDaPergunta, pedeSoOContrato, respostaAoEnvioEmAberto, soEscolheOProximo, type NegociosDaPergunta } from "./ancora-do-envio";
+import { ENVIO_FALHOU, linhasDeOpcoes, reservaDoEnvioNaoChamado, reservaSemTextoDoModelo, respostaDoEnvioDoTurno } from "./resposta-do-envio";
 
 /** A oferta de envio de um turno (ver `MaxState.envioOfertado`). */
 export interface EnvioOfertado {
@@ -2719,9 +2719,17 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
    * ferramenta é preâmbulo ("deixa eu ver..."), não resposta, e mandá-lo para
    * o `compose` faria a pessoa receber duas mensagens por turn.
    */
-  const deLeitura = result.toolCalls.filter(
+  let deLeitura = result.toolCalls.filter(
     (c) => buscarNoRegistro(c.name)?.tipo === "leitura"
   );
+  // A pessoa só escolheu um arquivo da lista e o modelo não chamou o envio (produção, 29/12/2026: escreveu "Enviei" e
+  // nada saiu). O motor faz a chamada; o despachante tira o arquivo do TEXTO da pessoa e aplica todas as travas de sempre.
+  if (envioAberto?.resposta === "enviar" && envioAberto.soAEscolha && oferecidas.includes("enviar_documento") &&
+      !deLeitura.some((c) => c.name === "enviar_documento")) {
+    console.warn(`[answer] envio escolhido e não chamado pelo modelo em ${state.identity.orgId}: o motor chamou`);
+    // SÓ o envio: uma busca de negócios na mesma volta trocaria o mapa, e "a matrícula" acharia a de outro negócio.
+    deLeitura = [{ name: "enviar_documento", args: { tipo: "anexo" } }];
+  }
   if (deLeitura.length > 0) {
     return {
       ...daOferta,
@@ -2881,7 +2889,7 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     referencias = corrected.referencias;
   }
 
-  const envioEmAberto = envioEmAbertoDaVolta(state, trilha, resultados);
+  const envioEmAberto = envioEmAbertoDaVolta(state, trilha, resultados, referencias);
   const negociosDaPergunta = negociosDaPerguntaDaVolta(trilha, resultados, textoDoEnvio);
   // O mapa com o foco só substitui a última lista da pessoa se o turno USOU a referência sintética. O despachante
   // devolve o mesmo objeto quando não mexeu no mapa; nesse caso o foco só conta se o modelo apontou o número dele.
@@ -2925,7 +2933,7 @@ function negociosDaPerguntaDaVolta(trilha: readonly ToolLogEntry[], resultados: 
  * da âncora abre (ou reabre, contando a falha seguida) com os códigos que ela listou; pergunta de QUAL NEGÓCIO não abre
  * (a resposta não é um arquivo). `undefined`: esta volta não mexe nela.
  */
-function envioEmAbertoDaVolta(state: MaxStateType, trilha: readonly ToolLogEntry[], resultados: readonly ResultadoDeTool[]): EnvioEmAberto | null | undefined {
+function envioEmAbertoDaVolta(state: MaxStateType, trilha: readonly ToolLogEntry[], resultados: readonly ResultadoDeTool[], mapa: MaxStateType["referencias"]): EnvioEmAberto | null | undefined {
   const envios = trilha.filter((t) => t.name === "enviar_documento");
   if (envios.length === 0) return undefined;
   if (envios.some((t) => t.outcome === "ok")) {
@@ -2935,14 +2943,20 @@ function envioEmAbertoDaVolta(state: MaxStateType, trilha: readonly ToolLogEntry
   const perguntas = resultados.filter((r) => r.motivo === "documento_pergunta");
   if (perguntas.length === 0) return undefined;
   if (perguntas.some((r) => r.pergunta === "qual_negocio")) return null;
-  const refs = [...new Set(perguntas.flatMap((r) => (r.documentos ?? []).map((d) => d.ref)).filter((ref) => ref !== ""))];
+  const daPergunta = [...new Set(perguntas.flatMap((r) => (r.documentos ?? []).map((d) => d.ref)).filter((ref) => ref !== ""))];
+  // Pergunta que não citou arquivos ("Qual deles você quer?"): se já havia uma lista, segue valendo a que a pessoa viu;
+  // senão, os arquivos do mapa DESTE momento. Nunca lista vazia: ela valeria para qualquer mapa futuro, de outro negócio.
+  if (daPergunta.length === 0 && state.envioEmAberto?.refs.length) return { ...state.envioEmAberto, falhas: state.envioEmAberto.falhas + 1, criadoEm: Date.now() };
+  const refs = daPergunta.length > 0 ? daPergunta : arquivosEnviaveis(mapa, Date.now()).map((a) => a.ref);
+  if (refs.length === 0) return null;
   return { refs, falhas: state.envioEmAberto ? state.envioEmAberto.falhas + 1 : 0, criadoEm: Date.now(),
     ...(perguntas.some((r) => r.pergunta === "um_por_vez") ? { porVez: true as const } : {}) };
 }
 
 /**
  * Responde à pergunta de envio em aberto, no começo do turno (volta 0). `null`: não há pergunta vigente.
- *  - `enviar`: a resposta aponta UM arquivo listado; o turno segue e o envio é oferecido.
+ *  - `enviar`: a resposta aponta UM arquivo listado; o turno segue e o envio é oferecido. `soAEscolha`: a mensagem é SÓ
+ *    a escolha ("agora a matrícula"), então o envio acontece mesmo se o modelo não chamar a tool.
  *  - `fora`: pedido novo ou outro assunto; a pergunta cai e o turno segue normal.
  *  - `perguntar`: o motor pergunta de novo, sem modelo, com a lista estreitada; na 2ª falha seguida, para e pede o
  *    nome exato (nunca laço).
@@ -2950,12 +2964,12 @@ function envioEmAbertoDaVolta(state: MaxStateType, trilha: readonly ToolLogEntry
 function respostaAoEnvioAberto(
   state: MaxStateType,
   text: string
-): { resposta: "enviar" } | { resposta: "fora"; pedeAPasta?: true } | { resposta: "perguntar"; reply: string; proximo: EnvioEmAberto | null } | null {
+): { resposta: "enviar"; soAEscolha: boolean } | { resposta: "fora"; pedeAPasta?: true } | { resposta: "perguntar"; reply: string; proximo: EnvioEmAberto | null } | null {
   const aberto = state.envioEmAberto;
   if (!aberto) return null;
   const agora = Date.now();
   const todos = arquivosEnviaveis(state.referencias, agora);
-  const listados = aberto.refs.length > 0 ? todos.filter((a) => aberto.refs.includes(a.ref)) : todos;
+  const listados = todos.filter((a) => aberto.refs.includes(a.ref));
   if (agora - aberto.criadoEm > REFERENCIA_TTL_MS || listados.length === 0 || !state.policy.includes("document.send")) return { resposta: "fora" };
   if (citaNumeroForaDaLista(text, listados)) return { resposta: "fora" };
   const r = respostaAoEnvioEmAberto(text, listados, rotulosDeNegocio(state.referencias));
@@ -2963,7 +2977,7 @@ function respostaAoEnvioAberto(
   const naoEscolhe = r.acao === "perguntar" && !r.umPorVez && !r.soFormato && r.candidatos.length === listados.length;
   if (aberto.aposEnvio && !(r.acao === "fora" && r.pedeAPasta) && (naoEscolhe || !soEscolheOProximo(text, listados))) return { resposta: "fora" };
   if (r.acao === "fora") return { resposta: "fora", ...(r.pedeAPasta ? { pedeAPasta: true as const } : {}) };
-  if (r.acao === "enviar") return { resposta: "enviar" };
+  if (r.acao === "enviar") return { resposta: "enviar", soAEscolha: state.inbound.kind !== "document" && !state.inbound.mediaUrl && escolheSemDuvida(text, listados) };
   // "Todos" e "PDF" não são nome errado: a lista segue aberta e a falha não conta.
   if (r.umPorVez || r.soFormato) {
     const temCertidao = r.candidatos.some((a) => a.categoria === "certidao" || /certid|\bcnd/i.test(a.nome));
@@ -3084,7 +3098,8 @@ async function compose(state: MaxStateType): Promise<MaxUpdate> {
   const doServidor = respostaDoEnvioDoTurno({
     resultados: state.toolResults ?? [],
     trilha: state.toolLog ?? [],
-  }) ?? reservaSemTextoDoModelo(state.toolResults ?? [], limitado.texto);
+  }) ?? reservaSemTextoDoModelo(state.toolResults ?? [], limitado.texto)
+    ?? reservaDoEnvioNaoChamado({ ofertado: state.envioOfertado !== null, trilha: state.toolLog ?? [], textoDoModelo: limitado.texto });
   const turnoDeEnvio = doServidor !== null || state.textosDeEnvio.length > 0;
   if (turnoDeEnvio && trava.texto.trim()) {
     console.warn(`[compose] texto do modelo descartado em turno de envio de documento em ${state.identity.orgId}`);
