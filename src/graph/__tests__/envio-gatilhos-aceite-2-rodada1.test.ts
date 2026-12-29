@@ -303,7 +303,7 @@ describe("I3 no grafo — a resposta numerada resolve contra os candidatos mostr
     expect(enviosAoCM()[0][0]).toMatchObject({ args: { negocio_id: "negocio-id-2", tipo: "certidoes_zip" } });
   });
 
-  it("'o negócio 2' sem pergunta pendente NÃO escolhe nada: vale o negócio do modelo, não o texto", async () => {
+  it("'o negócio 2' sem pergunta pendente e o modelo aponta o 1: nada sai (nem um, nem outro)", async () => {
     politica(...COM_ENVIO);
     servidor([], (t) => itemDeEnvio(t, "Contrato.pdf"));
     modeloChama({ name: "enviar_documento", args: { numero: 1, tipo: "contrato" } });
@@ -311,9 +311,8 @@ describe("I3 no grafo — a resposta numerada resolve contra os candidatos mostr
     await turno(buildGraph().compile({ checkpointer: new MemorySaver() }), "me manda o contrato do negócio 2", "i3d", {
       referencias: referenciasCom(["Carlos Souza", "Bruno Alves"]),
     });
-    // Sem pergunta pendente o número escrito pela pessoa não troca o negócio do modelo (a lista pode ter sido remontada).
-    expect(enviosAoCM()).toHaveLength(1);
-    expect(enviosAoCM()[0][0]).toMatchObject({ args: { negocio_id: "negocio-id-1", tipo: "contrato" } });
+    // O número da pessoa não troca o negócio do modelo, mas também não deixa sair o de outro: a lista que ela leu ainda vale.
+    expect(enviosAoCM()).toEqual([]);
   });
 
   it("'2' sem pergunta pendente: nada sai", async () => {
