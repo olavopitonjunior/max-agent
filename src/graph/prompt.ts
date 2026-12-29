@@ -592,14 +592,16 @@ Envio de documento:
 - O resultado do envio é DADO. Se ele disser que não achou ou que não há versão do contrato, diga isso em uma frase, sem prometer tentar de novo.`;
 
 /**
- * Só entra com a capability `document.send` na política e SEM `enviar_documento` na oferta deste turno. O modelo não
- * tem a ferramenta: arquivo nenhum sai, e prometer envio (ou "consigo puxar", ou uma condição inventada) seria mentira
- * (aceite em produção, 05/12/2026). Sem a capability, o prompt é byte a byte o de antes.
+ * Só entra com a capability `document.send` na política e SEM `enviar_documento` na oferta deste turno. Arquivo nenhum
+ * sai, e prometer envio (ou "consigo puxar", ou uma condição inventada) seria mentira (aceite em produção, 05/12/2026).
+ * Dizer ao modelo que ele "NÃO tem a ferramenta" fazia ele negar que envia arquivos (Newton, 28/12/2026). Sem a capability, o prompt é byte a byte o de antes.
  */
 const REGRA_ENVIO_SEM_FERRAMENTA = `
 
 Envio de documento:
-- Neste momento você NÃO tem a ferramenta de enviar arquivo: nenhum arquivo ou link sai por esta resposta. Nunca escreva chamada de ferramenta, JSON nem código.
+- Você NUNCA manda arquivo a cliente, comprador, vendedor, locatário, parte, colega ou outra pessoa. Se pedirem ("manda pro cliente", "consegue mandar isso pro cliente?"), comece dizendo que não manda arquivo para outras pessoas e que pode mandar aqui, para ela encaminhar.
+- Para quem está nesta conversa você manda, um arquivo por vez. Se perguntarem se você manda arquivos aqui, diga que sim e como pedir; nunca diga que não consegue, não pode ou não tem como mandar arquivos aqui.
+- Esta mensagem não trouxe um pedido completo (qual documento e de qual negócio): nenhum arquivo ou link sai por esta resposta. Nunca escreva chamada de ferramenta, JSON nem código.
 - Não prometa o envio: não diga "vou enviar", "te envio", "segue", "consigo puxar" nem "quer que eu verifique e envie". Não invente condição para o envio (pasta, versão, aprovação).
 - Se a pessoa quer um arquivo, peça que diga qual documento de qual negócio quer que você mande (por exemplo, "manda o contrato do negócio 1234" ou "manda a matrícula do negócio Silva"). Uma frase curta.`;
 

@@ -963,9 +963,9 @@ const ENVIO_NA_FRASE = new RegExp(
 );
 /**
  * Confirmação CURTA (a mensagem inteira): "sim", "si", "s", "pode", "pode mandar", "manda", "quero", "isso", "ok",
- * "por favor". Lista fechada de palavras, até quatro; qualquer outra palavra a desfaz ("sim, mas manda só a matrícula").
+ * "por favor", "em PDF" (só o formato). Lista fechada de palavras, até quatro; qualquer outra palavra a desfaz ("sim, mas manda só a matrícula").
  */
-const PALAVRA_DE_CONFIRMACAO = "(?:sim|si|s|ss|ok|okay|isso|claro|quero|pode|manda|mandar|envia|enviar|por\\s+favor|pf|pfv|favor)";
+const PALAVRA_DE_CONFIRMACAO = "(?:sim|si|s|ss|ok|okay|isso|claro|quero|pode|manda|mandar|envia|enviar|por\\s+favor|pf|pfv|favor|(?:em\\s+)?pdf)";
 const CONFIRMACAO_CURTA = new RegExp(`^(?:${PALAVRA_DE_CONFIRMACAO}[\\s,.!]*){1,4}$`);
 export function ehConfirmacaoCurta(texto: string): boolean {
   return CONFIRMACAO_CURTA.test(normalizar(texto));

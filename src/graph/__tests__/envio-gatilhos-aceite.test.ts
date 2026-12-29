@@ -243,7 +243,7 @@ describe("R3 — prompt do envio", () => {
   it("capability sem a tool no turno: a regra de não prometer entra, e a regra de usar a tool NÃO", () => {
     const p = buildSystemPrompt({ ...sem, envioSemFerramenta: true } as never);
     expect(p).toMatch(/Envio de documento:/);
-    expect(p).toMatch(/NÃO tem a ferramenta de enviar arquivo/);
+    expect(p).toMatch(/nenhum arquivo ou link sai por esta resposta/);
     expect(p).toMatch(/Não prometa o envio/);
     expect(p).toMatch(/qual documento de qual negócio/);
     expect(p).not.toMatch(/use enviar_documento/);
@@ -252,7 +252,7 @@ describe("R3 — prompt do envio", () => {
   it("com a tool na oferta: o bloco de sempre, sem o texto novo", () => {
     const p = buildSystemPrompt({ ...sem, envioDeDocumento: true, envioSemFerramenta: true } as never);
     expect(p).toMatch(/use enviar_documento/);
-    expect(p).not.toMatch(/NÃO tem a ferramenta de enviar arquivo/);
+    expect(p).not.toMatch(/nenhum arquivo ou link sai por esta resposta/);
   });
 });
 
@@ -335,7 +335,7 @@ describe("R4 — no grafo", () => {
     await turno(app, "Si", "t5");
     expect(nomesDaChamada(0)).not.toContain("enviar_documento");
     const system = llm.mock.calls[0][0].system as string;
-    expect(system).toMatch(/NÃO tem a ferramenta de enviar arquivo/);
+    expect(system).toMatch(/nenhum arquivo ou link sai por esta resposta/);
     expect(system).not.toMatch(/use enviar_documento/);
   });
 

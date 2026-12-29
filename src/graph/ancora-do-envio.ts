@@ -26,7 +26,7 @@ import type { TipoDeEnvio } from "./documentos";
  * Nomes de arquivo da pasta do negócio que a pessoa pede pelo nome ("manda a matrícula", "o RG", "o contrato social").
  * UMA lista para os dois prefiltros (`listar_documentos` e `enviar_documento`, em `tools.ts`) e para esta âncora.
  */
-export const NOMES_DE_ANEXO = "matr[ií]cula|\\brg\\b|\\bcnh\\b|escritura|comprovante|\\biptu\\b|laudo|procura[cç][aã]o|contrato social|habite";
+export const NOMES_DE_ANEXO = "matr[ií]cula|\\brg\\b|\\bcnh\\b|escritura|comprovante|\\biptu\\b|laudo|procura[cç][aã]o|contrato social|habite|\\bos?\\s+parecer(?:es)?\\b|\\bparecer(?:es)?\\s+jur[ií]dico";
 
 /** Um anexo que o mapa vigente sabe enviar. `ref` é o código `arq-xxxx`; `pai`, o id do negócio dono (nunca vai ao prompt). */
 export interface ArquivoEnviavel {
@@ -234,7 +234,7 @@ const TUDO = /\b(?:tudo|todos|todas)\b/;
 /** Os nomes de anexo (`NOMES_DE_ANEXO`) como substantivos distintos, sobre o texto normalizado. */
 const SUBSTANTIVOS_DE_ANEXO: readonly RegExp[] = [
   /\bmatriculas?\b/, /\brg\b/, /\bcnh\b/, /\bescrituras?\b/, /\bcomprovantes?\b/, /\biptu\b/, /\blaudos?\b/,
-  /\bprocuracao\b|\bprocuracoes\b/, /\bcontratos? socia/, /\bhabite\b/,
+  /\bprocuracao\b|\bprocuracoes\b/, /\bcontratos? socia/, /\bhabite\b/, /\bparecer(?:es)? juridicos?\b|\bos? parecer(?:es)?\b/,
 ];
 
 const CERTIDAO_NO_TEXTO = /\b(?:certidao|certidoes|cnd|cnds|cndt)\b/;
@@ -530,18 +530,73 @@ const VERBO_DE_ENVIO = /\b(?:mand|envi|pass|baix|encaminh|compartilh)\w*/;
 const FALA_DE_DOCUMENTO = /\b(?:documentos?|anexos?|arquivos?|pdf|certid\w*|cnd\w*|relatorios?|contratos?)\b/;
 
 /**
+ * Respostas curtas à lista de arquivos (Newton em produção, 28/12/2026: "Todos" caía como outro assunto, a lista era
+ * descartada e o modelo negava o envio). Só a mensagem INTEIRA vale: "todos os negócios" e "tudo bem?" são outro assunto.
+ */
+const PEDIDO_CURTO = "(?:(?:sim|ok|pode|pode ser|me|quero|queria|mand[ae]r?|envi[ae]r?|baix[ae]r?) )*";
+const CORTESIA = "(?: (?:por favor|pf|pfv|favor))?";
+const PEDE_TODOS = new RegExp(`^${PEDIDO_CURTO}(?:tudo|(?:todos|todas)(?: (?:eles|elas|os (?:arquivos|documentos|anexos)))?|(?:os|as) (?:dois|duas|tres|quatro)(?: (?:arquivos|documentos|anexos))?)(?: ai)?${CORTESIA}$`);
+const PEDE_SO_A_PASTA = new RegExp(`^${PEDIDO_CURTO}(?:todas as certidoes|(?:o )?zip(?: das certidoes)?|a pasta(?: (?:de|das) certidoes)?)${CORTESIA}$`);
+const SO_O_FORMATO = new RegExp(`^${PEDIDO_CURTO}(?:o |em )?pdf${CORTESIA}$`);
+
+/** "21.700" é 21700, no texto da pessoa e nos nomes. */
+const semPontoDeMilhar = (t: string) => t.replace(/(\d)\.(?=\d{3}(?!\d))/g, "$1");
+
+/**
+ * A resposta traz um número que aponta negócio e que nenhum listado tem, no rótulo do negócio nem no nome do arquivo:
+ * "a matrícula do 21700" com a lista do 21000 aberta é de OUTRO negócio. A âncora ignora números; aqui não pode.
+ * "Do outro negócio", sem número, também. Conta o número anunciado ("cód 700", "negócio 2", "do 2045") e o de 4+ dígitos que não é ano ("a matrícula de 2024").
+ */
+export function citaNumeroForaDaLista(texto: string, listados: readonly ArquivoEnviavel[]): boolean {
+  const nomes = listados.map((a) => `${a.negocio} ${a.nome}`);
+  const conhecidos = new Set([...nomes, ...nomes.map(semPontoDeMilhar)].flatMap((t) => t.match(/\d+/g) ?? []));
+  const n = normalizar(semPontoDeMilhar(texto));
+  if (/\boutros? (?:negocios?|codigos?|cod)\b/.test(n)) return true;
+  const anunciados = [...n.matchAll(/\b(?:cod|codigo|negocio|neg|numero)\s+(?:(?:n|no|numero)\s+)?(\d+)/g), ...n.matchAll(/\bdo\s+(\d{3,})/g)].map((m) => m[1]!);
+  const soltos = (n.match(/\d{4,}/g) ?? []).filter((x) => !/^(?:19|20)\d{2}$/.test(x));
+  return [...anunciados, ...soltos].some((x) => !conhecidos.has(x));
+}
+
+/** Palavras de pedido que podem acompanhar o nome do próximo arquivo ("agora a matrícula", "e o RG?"). */
+const DO_PROXIMO_PEDIDO = new Set(
+  ("a o as os e de do da dos das um uma em agora depois entao tambem tbm tb falta faltou outro outra sim pode ser me " +
+    "manda mandar mande envia enviar envie passa passar baixa baixar quero queria preciso so por favor pf pfv favor aqui " +
+    "todos todas tudo eles elas dois duas tres quatro arquivo arquivos documento documentos anexo anexos pdf certidao certidoes cod codigo negocio").split(" ")
+);
+
+/**
+ * Depois de um envio, a lista só continua se a mensagem é SÓ a escolha do próximo: palavras de pedido e palavras dos
+ * arquivos listados. Qualquer outra ("obrigado pela matrícula", "a matrícula é do cliente") é comentário ou assunto novo.
+ * Régua fechada de propósito: na dúvida nada sai, e a pessoa pede de novo com o verbo.
+ */
+export function soEscolheOProximo(texto: string, listados: readonly ArquivoEnviavel[]): boolean {
+  // `normalizar` faz "é" virar "e": "a matrícula é do Bruno" é comentário.
+  if (/(?<!\p{L})é(?!\p{L})/iu.test(texto.normalize("NFC"))) return false;
+  const dosArquivos = new Set(listados.flatMap((a) => normalizar(semPontoDeMilhar(`${a.negocio} ${a.nome} ${a.categoria ?? ""}`)).split(" ")));
+  return normalizar(semPontoDeMilhar(texto)).split(" ").every((w) => DO_PROXIMO_PEDIDO.has(w) || dosArquivos.has(w));
+}
+
+/**
  * A mensagem que responde à pergunta de envio em aberto ("qual arquivo primeiro?", fix round 2), casada com os
  * arquivos que a pergunta LISTOU (nome, categoria e rótulo do negócio), pela mesma régua estrita da âncora.
  *  - `enviar`: aponta UM arquivo listado (ou o contrato): o envio volta a ser oferecido e a âncora manda esse.
  *  - `perguntar`: fala de documento mas não aponta um só; `candidatos` é a lista estreitada (ou a lista inteira).
- *  - `fora`: pedido novo (tem verbo de envio) ou outro assunto: a pergunta em aberto cai.
+ *    `umPorVez`: pediu vários ("todos"); `soFormato`: só disse "PDF". Nenhum dos dois é nome que não casou.
+ *  - `fora`: pedido novo (tem verbo de envio) ou outro assunto: a pergunta em aberto cai. `pedeAPasta`: o pedido novo é
+ *    a pasta de certidões em ZIP ("todas as certidões"), que não está na lista mas pode ser enviada.
  */
 export function respostaAoEnvioEmAberto(
   texto: string | undefined,
   listados: readonly ArquivoEnviavel[],
   rotulosDeNegocio: readonly string[]
-): { acao: "enviar" } | { acao: "perguntar"; candidatos: ArquivoEnviavel[] } | { acao: "fora" } {
+):
+  | { acao: "enviar" }
+  | { acao: "perguntar"; candidatos: ArquivoEnviavel[]; umPorVez?: true; soFormato?: true }
+  | { acao: "fora"; pedeAPasta?: true } {
   const n = normalizar(texto ?? "");
+  if (PEDE_SO_A_PASTA.test(n)) return { acao: "fora", pedeAPasta: true };
+  if (PEDE_TODOS.test(n)) return { acao: "perguntar", candidatos: [...listados], umPorVez: true };
+  if (SO_O_FORMATO.test(n)) return { acao: "perguntar", candidatos: [...listados], soFormato: true };
   if (VERBO_DE_ENVIO.test(n)) return { acao: "fora" };
   const d = decidirEnvio({ texto, tipo: "anexo", refDoModelo: null, arquivos: listados, rotulosDeNegocio, relatorioDaPasta: false });
   // "o contrato" responde à pergunta mas não é um dos listados (fix round 3): pergunta de novo, sem modelo.
@@ -550,7 +605,10 @@ export function respostaAoEnvioEmAberto(
   if (d.acao === "sem_lista") return { acao: "fora" };
   if (d.pergunta === "varios") return { acao: "perguntar", candidatos: d.candidatos };
   const falaDeDocumento = FALA_DE_DOCUMENTO.test(n) || SUBSTANTIVOS_DE_ANEXO.some((r) => r.test(n));
-  return falaDeDocumento ? { acao: "perguntar", candidatos: [...listados] } : { acao: "fora" };
+  if (!falaDeDocumento) return { acao: "fora" };
+  // "a matrícula e o parecer": vários nomeados, não um nome que faltou na lista.
+  const varios = d.pergunta === "um_por_vez" && !NEGACAO.test(n);
+  return { acao: "perguntar", candidatos: [...listados], ...(varios ? { umPorVez: true as const } : {}) };
 }
 
 /** A pasta inteira de certidões pedida por palavra inteira: "o zip", "a pasta", "todas as certidões", "relatório da pasta". */
