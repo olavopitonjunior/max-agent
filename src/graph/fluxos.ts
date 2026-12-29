@@ -2087,9 +2087,15 @@ export function textoDoFormularioAberto(f: Fluxo | null | undefined): string | n
 }
 
 /**
- * "Distrito: BH Centro Sul", uma linha por campo: lido pelo código, sem modelo. Linha com vírgula ou com o rótulo de
- * outro campo dentro ("Código: 1, corretor Ana") não é lida aqui: juntaria tudo num valor só.
+ * "Distrito: BH Centro Sul", uma linha por campo: reserva para quando o modelo não lê nada. Linha com vírgula ou com
+ * o rótulo de outro campo dentro ("Código: 1, corretor Ana") não é lida aqui: juntaria tudo num valor só. "não sei",
+ * "troca para Ana" e pergunta também não são valor.
  */
+const NAO_E_VALOR = /\?\s*$|^(?:nao|sem|depois|ainda|troca|troque|trocar|muda|mude|mudar|altera|altere|alterar|corrige|corrigir|vou|qual)\b/;
+/** O "..." do exemplo copiado sem preencher não é valor, venha do código ou do modelo. */
+const temConteudo = (v: string) => /[\p{L}\p{N}]/u.test(v);
+/** O modelo copia "não sei ainda" para o campo (20 de 20 no teste de 29/12/2026). */
+const NAO_SABE = /^(?:eu )?(?:ainda )?nao (?:sei|lembro)\b/;
 function camposRotulados(texto: string, campos: CampoDoPopup[]): { valores: Record<string, string>; completo: boolean } {
   const valores: Record<string, string> = {};
   const linhas = texto.replace(/\*/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
@@ -2098,7 +2104,7 @@ function camposRotulados(texto: string, campos: CampoDoPopup[]): { valores: Reco
     const corte = linha.indexOf(":");
     const valor = linha.slice(corte + 1).trim();
     const campo = corte > 0 ? campos.find((c) => normalizar(c.rotulo) === normalizar(linha.slice(0, corte))) : undefined;
-    if (!campo || !valor || /[,;:]/.test(valor) || campos.some((c) => normalizar(valor).includes(normalizar(c.rotulo)))) continue;
+    if (!campo || !valor || /[,;:]/.test(valor) || !temConteudo(valor) || NAO_E_VALOR.test(valor) || NAO_E_VALOR.test(normalizar(valor)) || campos.some((c) => normalizar(valor).includes(normalizar(c.rotulo)))) continue;
     valores[campo.chave] = campo.opcoes?.find((o) => normalizar(o) === normalizar(valor)) ?? valor;
     lidas++;
   }
@@ -2193,13 +2199,15 @@ async function conduzirNegocio(f: FluxoNegocio, ctx: ContextoDoTurno, deps: Deps
   // Coleta (ou correção no resumo): o extrator preenche só as chaves do popup.
   const campos = f.campos ?? [];
   const rotulados = camposRotulados(ctx.texto, campos);
-  const doModelo = campos.length && !rotulados.completo ? await deps.extrairCampos(ctx.texto, campos) : {};
-  const extraido = doModelo && { ...doModelo, ...rotulados.valores };
+  const doModelo = campos.length ? await deps.extrairCampos(ctx.texto, campos) : {};
+  // O modelo separa "Código: 21696 Ana Centro"; o código só entra quando ele falha ou não lê nada.
+  const modeloLeu = Object.values(doModelo ?? {}).some((v) => typeof v === "string" && temConteudo(v));
+  const extraido = modeloLeu ? doModelo : doModelo || rotulados.completo ? rotulados.valores : null;
   if (extraido === null) return { reply: TEXTO_SEM_RESPOSTA, fluxo: f, evento: "falha_extracao" };
   const valores = { ...f.valores };
   for (const c of campos) {
     const v = extraido[c.chave];
-    if (typeof v !== "string" || !v.trim()) continue;
+    if (typeof v !== "string" || !temConteudo(v) || NAO_SABE.test(normalizar(v))) continue;
     const limpo = v.replace(/\s+/g, " ").trim().slice(0, 200);
     // Campo de opções só aceita uma das opções — o enum do provedor não é garantia.
     if (c.opcoes?.length && !c.opcoes.includes(limpo)) continue;
