@@ -168,6 +168,9 @@ export const ENVIO_NAO_FEITO = "Não enviei nenhum documento. Se quiser um arqui
 /** O negócio do envio não se resolveu (`referencia_invalida`). */
 export const ENVIO_REFERENCIA_INVALIDA = "Não consegui identificar de qual negócio é o documento. Me diga o nome do cliente do negócio.";
 
+/** O número citado não é o do negócio nem o do arquivo que sairia (`negocio_nao_encontrado`): nada saiu. */
+export const ENVIO_DE_OUTRO_NEGOCIO = "Não enviei nada: o número que você citou não bate com o negócio ou o arquivo que encontrei. Me confirme o código do negócio ou me diga o nome do cliente.";
+
 const RECUSAS_DE_AUTORIZACAO = new Set(["capability_negada", "identidade_nao_le", "identidade_nao_escreve"]);
 
 type ResultadoDoTurno = { tool: string; items: unknown[] | null; truncated?: boolean; motivo?: string; pergunta?: PerguntaDoEnvio; documentos?: readonly Opcao[]; naoOferecida?: true };
@@ -198,7 +201,8 @@ export function respostaDoEnvioDoTurno(p: {
   if (r.items !== null) return "";
   if (r.motivo === "documento_pergunta") return perguntaDoEnvioParaAPessoa(r.pergunta ?? "sem_nome", r.documentos ?? []);
   if (r.motivo === "documento_invalido") return perguntaDoEnvioParaAPessoa("nenhum", r.documentos ?? []);
-  if (r.motivo === "referencia_invalida" || r.motivo === "negocio_nao_encontrado") return ENVIO_REFERENCIA_INVALIDA;
+  if (r.motivo === "negocio_nao_encontrado") return ENVIO_DE_OUTRO_NEGOCIO;
+  if (r.motivo === "referencia_invalida") return ENVIO_REFERENCIA_INVALIDA;
   // O desfecho é o da chamada real: as não oferecidas saem da trilha antes (a última delas não é este resultado).
   const desfecho = [...p.trilha].reverse().find((t) => t.name === "enviar_documento" && t.outcome !== "nao_oferecida")?.outcome;
   if (desfecho === "falha_na_consulta" || desfecho === undefined) return ENVIO_FALHOU;

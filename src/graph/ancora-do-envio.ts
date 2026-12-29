@@ -220,7 +220,7 @@ export function pedeSoOContrato(texto: string | undefined): boolean {
 
 /** "item 2", "negócio 2" escrito pela PESSOA: o número do negócio na lista. "documento número 2" não conta. */
 export function numeroDoNegocioNoTexto(texto: string | undefined): number | null {
-  const m = normalizar(texto ?? "").match(/\b(?:item|negocio)\s+(\d{1,3})\b/);
+  const m = normalizar(semPontoDeMilhar(texto ?? "")).match(/\b(?:item|negocio)\s+(\d{1,3})\b/);
   return m ? Number(m[1]) : null;
 }
 
@@ -552,9 +552,54 @@ export function citaNumeroForaDaLista(texto: string, listados: readonly ArquivoE
   const conhecidos = new Set([...nomes, ...nomes.map(semPontoDeMilhar)].flatMap((t) => t.match(/\d+/g) ?? []));
   const n = normalizar(semPontoDeMilhar(texto));
   if (/\boutros? (?:negocios?|codigos?|cod)\b/.test(n)) return true;
-  const anunciados = [...n.matchAll(/\b(?:cod|codigo|negocio|neg|numero)\s+(?:(?:n|no|numero)\s+)?(\d+)/g), ...n.matchAll(/\bdo\s+(\d{3,})/g)].map((m) => m[1]!);
+  const anunciados = [...n.matchAll(/\b(?:cod|codigo|negocio|neg|numero)\s+(?:(?:n|no|numero)\s+)?(\d+)/g), ...n.matchAll(/\bd[oa]\s+(\d{3,})/g)].map((m) => m[1]!);
   const soltos = (n.match(/\d{4,}/g) ?? []).filter((x) => !/^(?:19|20)\d{2}$/.test(x));
   return [...anunciados, ...soltos].some((x) => !conhecidos.has(x));
+}
+
+const ORDINAIS = ["primeiro", "segundo", "terceiro", "quarto", "quinto"];
+const FIM_DO_PEDIDO = "(?=(?: (?:em|pdf|por|favor|pf|pfv|agora|hoje|obrigad[oa]|ai|pra|para|mim|gente|da|lista|me|mand[ae]r?|envi[ae]r?|o|a|as|os|contrato|certidoes|matricula|documentos?))*$)";
+/**
+ * As formas de dizer o número da LISTA viram "negocio N": "negócio nº 2", "2º negócio", "do segundo negócio", e, só
+ * quando a lista lida tem o N, "número 2", "nº 2", "#2", "cód 2" e "o contrato do 2" no fim da frase. "A matrícula número
+ * 2" é o arquivo quando o 2 está no nome dele. "Arquivo número 3" é posição de
+ * arquivo e valor em dinheiro não é código: os dois saem da conta.
+ */
+function comNumeroDaListaPorExtenso(texto: string, existe: (n: number) => boolean, noNomeDoArquivo: readonly string[]): string {
+  const seExiste = (inteiro: string, n: string) => (existe(Number(n)) ? `negocio ${n}` : inteiro);
+  return normalizar(semPontoDeMilhar(texto.replace(/r\$\s*[\d.,]+/gi, " ").replace(/#\s*(?=\d)/g, " numero ").replace(/\bn(?:\s*[º°]|\.)\s*(?=\d)/gi, " nro ")))
+    .replace(new RegExp(`\\b(?:${ORDINAIS.join("|")})(?:(?= (?:negocio|item)\\b)|${FIM_DO_PEDIDO})`, "g"), (o) => String(ORDINAIS.indexOf(o) + 1))
+    .replace(/\b(\d{1,2})(?: [oa])? (?:negocio|item)\b(?! \d)/g, "negocio $1")
+    .replace(/\b(negocio|item) (?:n|no|nro|numero) (\d{1,3})\b/g, "$1 $2")
+    .replace(/\b(?:arquivo|documento|anexo) (?:(?:n|no|nro|numero) )?\d{1,2}\b/g, " ")
+    .replace(/\b(d[oa] )?(numero|nro|neg|cod|codigo) (\d{1,3})\b/g, (inteiro, de: string | undefined, rotulo: string, x: string) =>
+      // "A matrícula número 2" pode ser o nome do arquivo; "a matrícula DO número 2" é sempre o negócio.
+      !de && /^n/.test(rotulo) && rotulo !== "neg" && noNomeDoArquivo.includes(x) ? " " : seExiste(inteiro, x))
+    .replace(/\b(d[oa]) nro (?=\d)/g, "$1 numero ")
+    .replace(new RegExp(`\\bd[oa] (\\d{1,2})(?: [oa])?${FIM_DO_PEDIDO}`), seExiste)
+    .replace(/ +/g, " ")
+    .trim();
+}
+
+/**
+ * Pedido NOVO que cita um código ou número que NÃO é do negócio nem do arquivo que vai sair ("a matrícula do 21700" com só
+ * o 21000 na conversa). A âncora ignora números; aqui, a última conferência antes do CM, não pode. O número citado tem de
+ * estar no `destino`, e não em qualquer item do mapa. "Negócio 2" vale quando o 2 da lista que a pessoa LEU (`lidos`,
+ * nunca a que o modelo refez neste turno) é o próprio destino, ou quando "item 2" é o próprio arquivo.
+ */
+export function pedidoCitaOutroNegocio(
+  texto: string,
+  destino: { negocioId: string; rotulo: string; arquivo: string; nDoArquivo: number | null },
+  lidos: readonly { id: string; n: number }[]
+): boolean {
+  const alvo: ArquivoEnviavel = { ref: "", nome: destino.arquivo, categoria: null, pai: destino.negocioId, negocio: destino.rotulo };
+  const lido = (n: number) => lidos.find((x) => x.n === n)?.id;
+  const limpo = comNumeroDaListaPorExtenso(texto, (n) => lido(n) !== undefined, numerosDe(destino.arquivo));
+  const n = numeroDoNegocioNoTexto(limpo);
+  if (n === null) return citaNumeroForaDaLista(limpo, [alvo]);
+  const apontado = lido(n);
+  if (apontado !== undefined ? apontado !== destino.negocioId : n !== destino.nDoArquivo && !numerosDe(destino.rotulo).includes(String(n))) return true;
+  return citaNumeroForaDaLista(semNumeroDoNegocio(limpo), [alvo]);
 }
 
 /** Palavras de pedido que podem acompanhar o nome do próximo arquivo ("agora a matrícula", "e o RG?"). */
@@ -617,6 +662,26 @@ export function soEscolheOProximo(texto: string, listados: readonly ArquivoEnvia
   return normalizar(semPontoDeMilhar(texto)).split(" ").every((w) => DO_PROXIMO_PEDIDO.has(w) || dosArquivos.has(w));
 }
 
+/** Documentos que a pessoa pede pelo nome e que não são nome de arquivo comum da pasta. */
+const OUTROS_DOCUMENTOS = new Set(
+  ("antecedentes antecedente criminal criminais certificado certificados declaracao declaracoes imposto renda irpf holerite holerites contracheque " +
+    "extrato extratos balanco alvara convencao condominio ata estatuto recibo recibos averbacao inteiro teor apolice quitacao aditivo distrato " +
+    "passaporte ctps protesto protestos planta memorial descritivo cadastral casamento nascimento obito residencia").split(" ")
+);
+const NOMEIA_OUTRO_DOCUMENTO = /\b(?:antecedentes?|certificados?|declarac(?:ao|oes)|imposto de renda|irpf|holerites?|contracheques?|extratos?|balanco|alvara|convencao|ata|estatuto|recibos?|averbacao|inteiro teor|apolice|quitacao|aditivo|distrato|passaporte|ctps|protestos?|planta|memorial)\b/;
+/**
+ * A mensagem é SÓ o nome de um documento que a lista não tem ("antecedentes criminais", "e o imposto de renda?"): responde
+ * à lista, não é assunto novo. Régua fechada: uma palavra de fora ("como tiro", "do Carlos") e vale a regra de sempre.
+ */
+export function soNomeiaOutroDocumento(texto: string, listados: readonly ArquivoEnviavel[]): boolean {
+  const n = normalizar(texto);
+  // "falta a quitação" comenta; "quero um aditivo" pede para FAZER o documento.
+  if (/\b(?:falt\w+|uma?)\b/.test(n)) return false;
+  if (!NOMEIA_OUTRO_DOCUMENTO.test(n) || COMENTA_OU_ENTREGA.test(n)) return false;
+  const resto = n.split(" ").filter((w) => !OUTROS_DOCUMENTOS.has(w)).join(" ");
+  return resto === "" || soEscolheOProximo(resto, listados);
+}
+
 /** "a matricula e do Bruno" (é sem acento), "aqui a matrícula", "a matrícula em anexo": quem fala está comentando ou entregando. */
 const COMENTA_OU_ENTREGA = /\be (?:do|da|de|dos|das)\b|\b(?:aqui|em|anexos?)\b/;
 /** "a outra matrícula": pede um arquivo que não é o que casou (com uma só na lista, reenviaria a mesma). */
@@ -643,6 +708,7 @@ export function escolheSemDuvida(texto: string, listados: readonly ArquivoEnviav
  *  - `enviar`: aponta UM arquivo listado (ou o contrato): o envio volta a ser oferecido e a âncora manda esse.
  *  - `perguntar`: fala de documento mas não aponta um só; `candidatos` é a lista estreitada (ou a lista inteira).
  *    `umPorVez`: pediu vários ("todos"); `soFormato`: só disse "PDF". Nenhum dos dois é nome que não casou.
+ *    `foraDaLista`: só nomeou um documento que a lista não tem ("antecedentes criminais").
  *  - `fora`: pedido novo (tem verbo de envio) ou outro assunto: a pergunta em aberto cai. `pedeAPasta`: o pedido novo é
  *    a pasta de certidões em ZIP ("todas as certidões"), que não está na lista mas pode ser enviada.
  */
@@ -652,7 +718,7 @@ export function respostaAoEnvioEmAberto(
   rotulosDeNegocio: readonly string[]
 ):
   | { acao: "enviar" }
-  | { acao: "perguntar"; candidatos: ArquivoEnviavel[]; umPorVez?: true; soFormato?: true }
+  | { acao: "perguntar"; candidatos: ArquivoEnviavel[]; umPorVez?: true; soFormato?: true; foraDaLista?: true }
   | { acao: "fora"; pedeAPasta?: true } {
   const n = normalizar(texto ?? "");
   if (PEDE_SO_A_PASTA.test(n)) return { acao: "fora", pedeAPasta: true };
@@ -672,6 +738,7 @@ export function respostaAoEnvioEmAberto(
   if (d.acao === "sem_lista") return { acao: "fora" };
   if (d.pergunta === "varios") return { acao: "perguntar", candidatos: d.candidatos };
   const falaDeDocumento = FALA_DE_DOCUMENTO.test(n) || SUBSTANTIVOS_DE_ANEXO.some((r) => r.test(n));
+  if (d.pergunta === "nenhum" && soNomeiaOutroDocumento(texto ?? "", listados)) return { acao: "perguntar", candidatos: [...listados], foraDaLista: true };
   if (!falaDeDocumento) return { acao: "fora" };
   // "a matrícula e o parecer": vários nomeados, não um nome que faltou na lista.
   const varios = d.pergunta === "um_por_vez" && !NEGACAO.test(n);

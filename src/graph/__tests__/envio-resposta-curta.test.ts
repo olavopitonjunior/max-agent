@@ -17,7 +17,7 @@ vi.mock("@/lib/cm", async (orig) => ({
 vi.mock("@/lib/scope", async (orig) => ({ ...(await orig<typeof import("@/lib/scope")>()), consultarEscopo: vi.fn() }));
 vi.mock("@/lib/llm", () => ({ complete: vi.fn(), DEFAULT_MODEL: "openai/gpt-5.4-nano" }));
 
-const { pedidoTemPalavraDesconhecida, escolheSemDuvida, respostaAoEnvioEmAberto } = await import("../ancora-do-envio");
+const { pedidoCitaOutroNegocio, pedidoTemPalavraDesconhecida, escolheSemDuvida, respostaAoEnvioEmAberto } = await import("../ancora-do-envio");
 const { ehConfirmacaoCurta, continuaOEnvio, ferramentasDoTurno } = await import("../tools");
 const { buildSystemPrompt } = await import("../prompt");
 const { linhasDeOpcoes, opcoesMostradas, reservaDoEnvioNaoChamado } = await import("../resposta-do-envio");
@@ -451,6 +451,100 @@ describe("no grafo: a conversa de 28/12", () => {
     dizer("Enviei.");
     await turno("a matrícula");
     expect(enviosAoCM()).toEqual([]);
+  });
+
+  /** Conversa só com o negócio do Bruno (21000) e a matrícula dele no mapa. */
+  async function pedidoComOBruno(pedido: string, tipo: string) {
+    const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+    chamar("enviar_documento", { numero: 1, tipo, ...(tipo === "anexo" ? { documento_ref: "arq-aaaa" } : {}) });
+    dizer("Enviei ✅");
+    return app.invoke(
+      { ...RESET_DO_TURN, identity, inbound: { fromPhone: "+5511999990000", text: pedido, messageId: `m_${++n}`, orgId: "org1", receivedAt: new Date().toISOString() },
+        referencias: { criadoEm: Date.now(), turno: "m0", itens: [DOIS[0], { n: 2, tipo: "documento", id: "att-mat", rotulo: "Matricula 555.pdf", ref: "arq-aaaa", pai: "negocio-id-1", categoria: "matricula" }] } } as never,
+      { configurable: { thread_id: "t" } }
+    );
+  }
+  it.each([
+    ["me manda a matrícula do 21900", "anexo"], ["me manda a matrícula do negócio 21.900", "anexo"], ["me manda a matrícula do cód 21900", "anexo"],
+    ["me manda a matrícula do outro negócio", "anexo"], ["me manda a matrícula do negócio 7", "anexo"],
+    ["me manda o contrato do 21900", "contrato"], ["me manda o contrato do negócio 21900", "contrato"], ["me manda o contrato do item 7", "contrato"],
+    ["me manda as certidões do 21900", "certidoes_zip"], ["me manda o contrato do Carlos", "contrato"], ["me manda o contrato do carlos lima em pdf", "contrato"],
+    ["me manda o contrato do Bruno Lima", "contrato"],
+  ])("'%s' (%s): o negócio não foi achado, nada do Bruno sai e a resposta não diz que enviou", async (pedido, tipo) => {
+    const r = await pedidoComOBruno(pedido, tipo);
+    expect(enviosAoCM()).toEqual([]);
+    expect(r.reply).toBeTruthy();
+    expect(r.reply).not.toMatch(/Enviei/);
+  });
+  it.each([
+    ["me manda a matrícula", "anexo"], ["me manda a matrícula do 21000", "anexo"], ["me manda a matrícula do negócio 21.000", "anexo"], ["me manda o contrato do negócio 21.000", "contrato"], ["me manda a matrícula 555", "anexo"], ["me manda a matrícula do negócio 1", "anexo"],
+    ["me manda o contrato do Bruno", "contrato"], ["me manda o contrato do negócio 1", "contrato"],
+    ["me manda o contrato de 2024", "contrato"], ["me manda as certidões do 21000", "certidoes_zip"], ["me manda o contrato", "contrato"],
+  ])("'%s' (%s): é o do Bruno, continua saindo", async (pedido, tipo) => {
+    await pedidoComOBruno(pedido, tipo);
+    expect(enviosAoCM()).toHaveLength(1);
+  });
+
+  it("lista refeita neste turno: o 'negócio 2' é o da lista que a pessoa leu, nunca o da nova", () => {
+    const paula = { negocioId: "p", rotulo: "Cód 21700 - Paula Teste", arquivo: "Matricula 555.pdf", nDoArquivo: 3 };
+    const lidos = [{ id: "b", n: 1 }, { id: "p", n: 2 }];
+    const cita = (t: string) => pedidoCitaOutroNegocio(t, paula, lidos);
+    for (const t of ["o contrato do negócio 2", "o contrato do 2", "o contrato do segundo negócio", "a matrícula do negócio 21.700", "a matrícula, item 3", "arquivo número 3, a matrícula", "o contrato do negócio nº 2", "o contrato do negócio número 2", "o contrato número 2", "o contrato #2", "o contrato nº 2", "o contrato do cód 2", "a matrícula nº 555", "a matrícula nº 555 do negócio 2", "a matrícula número 555", "o contrato do 2º negócio", "o contrato do 2 por favor", "o contrato de R$ 450.000", "o contrato #21700"]) expect([t, cita(t)]).toEqual([t, false]);
+    for (const t of ["o contrato do negócio 1", "o contrato do 1", "o contrato do primeiro negócio", "o contrato do 1º negócio", "o contrato do 1 por favor", "o contrato do 1 em pdf", "o contrato do 1º", "o contrato do primeiro", "o contrato do negócio nº 1", "o contrato número 1", "o contrato #1", "o contrato nº 1", "o contrato do nº 1", "o contrato do n. 1", "o contrato do neg 1", "o contrato do 1 aí", "o contrato do 1 pra mim", "do 1, me manda o contrato", "o contrato do 21900", "a matrícula da 700", "a matrícula #700", "o contrato do negócio 21.900"]) expect([t, cita(t)]).toEqual([t, true]);
+  });
+  it("número no rótulo do outro negócio não o torna o 'negócio 2'", () => {
+    const destino = { negocioId: "b", rotulo: "Bruno apto 2", arquivo: "", nDoArquivo: null };
+    expect(pedidoCitaOutroNegocio("o contrato do negócio 2", destino, [{ id: "b", n: 1 }, { id: "p", n: 2 }])).toBe(true);
+    const matricula2 = { ...destino, arquivo: "Matricula 2.pdf", nDoArquivo: 3 };
+    for (const [t, outro] of [["a matrícula número 2 do negócio 1", false], ["a matrícula #2", false], ["a matrícula do 2", true], ["a matrícula do nº 2", true], ["a matrícula do número 2", true], ["a matrícula do #2", true], ["a matrícula do n. 2", true], ["a matrícula do cód 2", true], ["a matrícula do neg 2", true], ["do 2 me manda a matrícula", true], ["a matrícula do nº 700", true], ["a matrícula nº 2", false], ["a matrícula do negócio 2", true]] as const) {
+      expect([t, pedidoCitaOutroNegocio(t, matricula2, [{ id: "b", n: 1 }, { id: "p", n: 2 }])]).toEqual([t, outro]);
+    }
+    expect(pedidoCitaOutroNegocio("a certidão do 2º ofício", destino, [{ id: "b", n: 1 }, { id: "p", n: 2 }])).toBe(false);
+  });
+  it.each(["contrato", "certidoes_zip"])("o modelo refaz a lista no mesmo turno e aponta o outro negócio (%s): nada sai", async (tipo) => {
+    const app = buildGraph().compile({ checkpointer: new MemorySaver() });
+    const base = escopo.getMockImplementation()!;
+    escopo.mockImplementation((async (p: { verb: string }) => (p.verb === "deal.list" ? { items: DOIS.map((d) => ({ id: d.id, titulo: d.rotulo })), truncated: false } : base(p as never))) as never);
+    chamar("listar_negocios", {});
+    chamar("enviar_documento", { numero: 1, tipo });
+    dizer("Enviei ✅");
+    const r = await app.invoke(
+      { ...RESET_DO_TURN, identity, inbound: { fromPhone: "+5511999990000", text: `me manda ${tipo === "contrato" ? "o contrato" : "as certidões"} do negócio 2`, messageId: `m_${++n}`, orgId: "org1", receivedAt: new Date().toISOString() },
+        referencias: { criadoEm: Date.now(), turno: "m0", itens: DOIS } } as never, { configurable: { thread_id: "t" } });
+    expect(enviosAoCM()).toEqual([]);
+    expect(r.reply).not.toMatch(/Enviei/);
+  });
+
+  it.each([false, true])("lista aberta (depois de um envio: %s): 'antecedentes criminais' pergunta de novo e a escolha seguinte envia", async (aposEnvio) => {
+    const turno = await abrirLista();
+    const envia = async (t: string) => { llm.mockReset(); dizer("Enviei ✅"); await turno(t); };
+    if (aposEnvio) await envia("o parecer jurídico");
+    llm.mockReset();
+    for (const t of ["antecedentes criminais", "e o imposto de renda?"]) {
+      const r = await turno(t);
+      expect(r.reply).toMatch(/Não encontrei/);
+      expect(r.reply).toMatch(/Matricula 555/);
+    }
+    expect(llm).not.toHaveBeenCalled();
+    await envia("a matrícula");
+    expect(enviosAoCM().map((a) => (a as { documento_id: string }).documento_id)).toEqual([...(aposEnvio ? ["att-par"] : []), "att-mat"]);
+  });
+  it("documento que está na conversa, só não na lista aberta: segue para o modelo, sem dizer que não encontrou", async () => {
+    const doc = (k: number, id: string, rotulo: string, ref: string) => ({ n: k, tipo: "documento", id, rotulo, ref, pai: "negocio-id-1" });
+    dizer("Certo.");
+    const r = await buildGraph().compile({ checkpointer: new MemorySaver() }).invoke(
+      { ...RESET_DO_TURN, identity, inbound: { fromPhone: "+5511999990000", text: "o recibo", messageId: `m_${++n}`, orgId: "org1", receivedAt: new Date().toISOString() },
+        referencias: { criadoEm: Date.now(), turno: "m0", itens: [DOIS[0], doc(2, "a", "Matricula 555.pdf", "arq-aaaa"), doc(3, "b", "Matricula 556.pdf", "arq-bbbb"), doc(4, "c", "Recibo sinal.pdf", "arq-cccc")] },
+        envioEmAberto: { refs: ["arq-aaaa", "arq-bbbb"], vistos: ["arq-aaaa", "arq-bbbb"], falhas: 0, criadoEm: Date.now() } } as never, { configurable: { thread_id: "t" } });
+    expect(r.reply).not.toMatch(/Não encontrei/);
+    expect(llm).toHaveBeenCalled();
+  });
+  it("documento de fora da lista que é entregue, comentado ou perguntado não prende a conversa", async () => {
+    for (const t of ["aqui os antecedentes criminais", "falta a quitação", "quero um aditivo", "CPF do Bruno", "o cliente já declarou o imposto de renda", "como tiro os antecedentes criminais?", "antecedentes criminais do Carlos"]) {
+      const turno = await abrirLista();
+      dizer("Certo.");
+      expect((await turno(t)).envioEmAberto ?? null).toBeNull();
+    }
   });
 
   /** Pedido que o motor responde com pergunta sem citar arquivo nenhum. */
