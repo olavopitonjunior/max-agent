@@ -28,7 +28,7 @@ import {
   type PendingAction,
 } from "./tools";
 import { ITENS_POR_LISTA, REFERENCIA_TTL_MS, resolverReferencia, numerarLista, acrescentarReferencias, documentosEnviaveis, resolverDocumento, arquivosEnviaveis, rotulosDeNegocio, negociosDoMapa, type MapaDeReferencias } from "./referencias";
-import { decidirEnvio, decidirRespostaAoEnvio, negocioDoPedido, negocioNomeadoNoTexto, negociosNomeadosNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
+import { decidirEnvio, decidirRespostaAoEnvio, negocioDoPedido, pedidoCitaOutroNegocio, negocioNomeadoNoTexto, negociosNomeadosNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
 import type { StageClarification } from "./query-options";
 import { projetarParaOModelo } from "./preferencias";
 import { projetarNotificacao } from "./notificacao-projecao";
@@ -609,6 +609,18 @@ export async function despacharLeituras(params: {
         if (escolhido !== doModelo) avisarTroca(doModelo, escolhido);
         tipoDeEnvio = tipoPedido;
         args = { negocio_id: escolhido, tipo: tipoPedido };
+      }
+      // Última conferência do pedido novo: o código que a pessoa citou é o do negócio que vai sair? (A resposta a uma
+      // lista e a escolha numerada do negócio já foram conferidas contra o que a pergunta mostrou.)
+      const arquivoDoEnvio = referencias?.itens.find((i) => i.tipo === "documento" && i.id === args.documento_id && i.pai === args.negocio_id);
+      const doMapa = negociosDoMapa(referencias, agora);
+      const destino = { negocioId: String(args.negocio_id), rotulo: doMapa.find((x) => x.id === args.negocio_id)?.rotulo ?? "", arquivo: arquivoDoEnvio?.rotulo ?? "", nDoArquivo: arquivoDoEnvio?.n ?? null };
+      const lidos = referencias?.turno === params.turno ? referencias.lidos ?? [] : doMapa;
+      if (!respondendo && !params.negocioEscolhido && pedidoCitaOutroNegocio(params.texto ?? "", destino, lidos)) {
+        console.warn(`[despachante] enviar_documento codigo_de_outro_negocio na org ${params.identity.orgId} (nada enviado)`);
+        resultados.push({ tool: chamada.name, items: null, truncated: false, motivo: "negocio_nao_encontrado" });
+        trilha.push({ name: chamada.name, args: chamada.args, outcome: "negocio_nao_encontrado" });
+        continue;
       }
     }
     if (entrada.verb === "activity.get") {
