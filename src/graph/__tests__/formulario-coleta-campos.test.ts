@@ -108,10 +108,9 @@ describe("resposta não entendida", () => {
     expect(p.reply).not.toMatch(/proposta|Corretor|Código/);
   });
 
-  it("o formato pedido é lido pelo código, sem depender do modelo", async () => {
+  it("o formato pedido é lido mesmo com o modelo fora do ar", async () => {
     const d = deps(null);
     const p = await F.conduzirFluxo(aberto(), ctx("distrito: BH Centro Sul"), d);
-    expect(d.extrairCampos).not.toHaveBeenCalled();
     expect(p.reply).toContain("Distrito: BH Centro Sul");
   });
 
@@ -189,5 +188,34 @@ describe("trava de criação falsa com o formulário aberto", () => {
   it("sem formulário aberto, segue o texto de sempre", () => {
     expect(F.textoDoFormularioAberto(null)).toBeNull();
     expect(travarCriacaoFalsa(FALSA, { houveLeitura: false, podeCriar: true, formularioAberto: null }).texto).toBe(TEXTO_NADA_CRIADO);
+  });
+});
+
+describe("código e modelo na mesma resposta", () => {
+  const passo = async (texto: string, extraido: Record<string, unknown> | null, valores: Record<string, string> = {}) =>
+    (await F.conduzirFluxo(aberto(valores), ctx(texto), deps(extraido))) as { fluxo: F.Fluxo; evento: string };
+  const lidos = (p: { fluxo: F.Fluxo }) => (p.fluxo as { valores: Record<string, string> }).valores;
+
+  it.each(["Distrito: ...", "Distrito: não sei ainda", "Distrito: qual eu coloco?", "Distrito: troca para Centro"])(
+    "%s não vira valor", async (texto) => {
+      expect(lidos(await passo(texto, {}, FALTA_DISTRITO))).toEqual(FALTA_DISTRITO);
+    });
+
+  it.each(["...", "não sei ainda", "Ainda não sei"])('"%s" também não vale quando vem do modelo', async (v) => {
+    expect(lidos(await passo(`Distrito: ${v}`, { campo_bairro: v }, FALTA_DISTRITO))).toEqual(FALTA_DISTRITO);
+  });
+
+  it("exemplo preenchido só em parte grava só o que foi preenchido", async () => {
+    expect(lidos(await passo("Corretor: ...\nDistrito: Centro", {}))).toEqual({ "titleParts.bairro": "Centro" });
+  });
+
+  it("vários dados numa linha: vale a separação do modelo", async () => {
+    const p = await passo("Código: 21696 Marcos Prado Centro",
+      { campo_codigo_do_imovel: "21696", campo_corretor: "Marcos Prado", campo_bairro: "Centro" });
+    expect(lidos(p)).toEqual({ ...FALTA_DISTRITO, "titleParts.bairro": "Centro" });
+  });
+
+  it("modelo fora do ar: o formato pedido ainda é lido", async () => {
+    expect((await passo("Distrito: Centro", null, FALTA_DISTRITO)).evento).toBe("negocio_revisao");
   });
 });
