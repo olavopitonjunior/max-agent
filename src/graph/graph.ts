@@ -194,6 +194,8 @@ import {
   SYSTEM_DA_EXTRACAO,
   TOOL_EXTRAIR_PROPOSTA,
   toolExtrairCampos,
+  lerCamposExtraidos,
+  textoDoFormularioAberto,
   type DepsDoFluxo,
   type Fluxo,
 } from "./fluxos";
@@ -1320,8 +1322,10 @@ export function depsDoFluxo(state: MaxStateType, usage: LlmUsage[]): DepsDoFluxo
         idempotencyKey,
       }),
     extrairProposta: async (texto) => extrair(texto, TOOL_EXTRAIR_PROPOSTA as never),
-    extrairCampos: async (texto, campos) =>
-      (await extrair(texto, toolExtrairCampos(campos))) as Record<string, string> | null,
+    extrairCampos: async (texto, campos) => {
+      const args = await extrair(texto, toolExtrairCampos(campos));
+      return args && lerCamposExtraidos(args, campos);
+    },
     extrairCredito: async (texto, campo) => extrair(texto, toolExtrairCredito(campo)),
     // Captação (P9): passa pelo MESMO `extrair`, que tokeniza o texto, destokeniza a saída e reporta o custo (AIUsage).
     extrairCaptacao: async (texto, secao) => extrair(texto, toolExtrairCaptacao(secao)),
@@ -3271,6 +3275,7 @@ async function compose(state: MaxStateType): Promise<MaxUpdate> {
   const trava = travarCriacaoFalsa(comLista ? corrigirContagemMostrada(textoWhats) : textoWhats, {
     houveLeitura: state.toolResults.some((r) => r.items !== null),
     podeCriar: modoDeCriacao(state.identity, state.policy) === "disponivel",
+    formularioAberto: textoDoFormularioAberto(state.fluxo),
     podeEnviar: podeEscrever(state.identity) && state.policy.includes("proposal.send"),
     // W46: "ajusto o complemento" sem tool de escrita no turno é promessa vazia.
     // Só conta a escrita que não falhou (recusada, descartada, "falhou"): ver `escrita-do-turno`.

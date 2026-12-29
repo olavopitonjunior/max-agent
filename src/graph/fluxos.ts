@@ -182,6 +182,8 @@ export type Fluxo =
       titulo?: string;
       /** O servidor avisou de duplicado recente e a pessoa vai confirmar. */
       forcar?: boolean;
+      /** A última resposta não foi lida e a pergunta já se repetiu: a próxima sem dado libera a conversa. */
+      reperguntou?: boolean;
       chave?: Chave;
       atualizadoEm: number;
     }
@@ -2042,11 +2044,77 @@ async function carregarCamposDoNegocio(
   return {
     reply:
       `Para criar o formulário de ${tipo === "locacao" ? "locação" : "venda"}, me diga:\n` +
-      campos.map((c) => `• ${c.rotulo}${c.opcoes?.length ? ` (${c.opcoes.join(", ")})` : ""}`).join("\n") +
+      campos.map(itemDoCampo).join("\n") +
       "\nPara desistir, diga CANCELAR.",
     fluxo: f,
     evento: "negocio_campos",
   };
+}
+
+/**
+ * Peças do título cujo rótulo é da imobiliária e pode não se explicar sozinho (a peça `bairro` da Newcore se chama
+ * "Distrito"). Pela chave, que é da plataforma, e não pelo rótulo.
+ */
+const AJUDA_DA_PECA: Record<string, { dica: string; exemplo: string }> = {
+  bairro: { dica: "bairro, região ou cidade do imóvel", exemplo: "Centro" },
+};
+const ajudaDoCampo = (c: CampoDoPopup) => AJUDA_DA_PECA[c.chave.split(".").pop()!];
+
+/** O campo na lista do que falta: "• Distrito (bairro, região ou cidade do imóvel)". */
+function itemDoCampo(c: CampoDoPopup): string {
+  const ajuda = ajudaDoCampo(c);
+  const extra = c.opcoes?.length ? c.opcoes.join(", ") : ajuda && !normalizar(c.rotulo).includes("bairro") ? ajuda.dica : "";
+  return `• ${c.rotulo}${extra ? ` (${extra})` : ""}`;
+}
+
+/** O que falta no formulário e o jeito de responder que o código lê sozinho (`camposRotulados`). */
+function pedidoDoQueFalta(f: FluxoNegocio): string {
+  const faltam = (f.campos ?? []).filter((c) => !f.valores[c.chave]);
+  const exemplo = (c: CampoDoPopup) => c.opcoes?.[0] ?? ajudaDoCampo(c)?.exemplo ?? "...";
+  return (
+    `Para o formulário de ${f.tipo === "locacao" ? "locação" : "venda"} ainda falta:\n` +
+    faltam.map(itemDoCampo).join("\n") +
+    `\nMe mande assim${faltam.length > 1 ? ", um por linha" : ""}:\n` +
+    faltam.map((c) => `*${c.rotulo}: ${exemplo(c)}*`).join("\n") +
+    "\nPara desistir, diga CANCELAR."
+  );
+}
+
+/** Formulário no meio da coleta: o texto honesto quando o modelo afirma ter criado algo (`travarCriacaoFalsa`). */
+export function textoDoFormularioAberto(f: Fluxo | null | undefined): string | null {
+  if (f?.kind !== "negocio" || f.etapa !== "campos" || !(f.campos ?? []).some((c) => !f.valores[c.chave])) return null;
+  return `Ainda não criei nada. ${pedidoDoQueFalta(f)}`;
+}
+
+/**
+ * "Distrito: BH Centro Sul", uma linha por campo: lido pelo código, sem modelo. Linha com vírgula ou com o rótulo de
+ * outro campo dentro ("Código: 1, corretor Ana") não é lida aqui: juntaria tudo num valor só.
+ */
+function camposRotulados(texto: string, campos: CampoDoPopup[]): { valores: Record<string, string>; completo: boolean } {
+  const valores: Record<string, string> = {};
+  const linhas = texto.replace(/\*/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
+  let lidas = 0;
+  for (const linha of linhas) {
+    const corte = linha.indexOf(":");
+    const valor = linha.slice(corte + 1).trim();
+    const campo = corte > 0 ? campos.find((c) => normalizar(c.rotulo) === normalizar(linha.slice(0, corte))) : undefined;
+    if (!campo || !valor || /[,;:]/.test(valor) || campos.some((c) => normalizar(valor).includes(normalizar(c.rotulo)))) continue;
+    valores[campo.chave] = campo.opcoes?.find((o) => normalizar(o) === normalizar(valor)) ?? valor;
+    lidas++;
+  }
+  return { valores, completo: linhas.length > 0 && lidas === linhas.length };
+}
+
+/** Sem dado para o formulário: é pergunta ou outro pedido (o atendimento responde), e não uma resposta mal lida? */
+const PERGUNTA_OU_PEDIDO =
+  /\?\s*$|^(?:(?:por favor|pode|poderia|consegue|agora|antes|newton|max)[\s,]+)*(?:como|quando|onde|por ?que|o que|qual|quais|quanto|quem|tem como|(?:me )?(?:manda|mande|envia|envie|mostra|mostre|lista|liste|fala|diz|explica|cria|crie|gera|gere|baixa|baixe|abre|abra|abrir|agenda|agendar|marca|marcar|ver|veja|verifica)|quero|queria|preciso|gostaria)\b/;
+/** Cumprimento, agradecimento ou "depois eu mando": também não é resposta ao formulário. */
+const CONVERSA_OU_ADIAMENTO =
+  /^(?:oi|ola|bom dia|boa tarde|boa noite|obrigad[oa]|valeu|depois|daqui a pouco|ja (?:te )?(?:mando|falo|volto)|vou (?:ver|verificar|conferir|confirmar|perguntar))\b|\b(?:propostas?|leads?|visitas?)\b|^\[/;
+function ehOutroAssunto(texto: string): boolean {
+  const t = normalizar(texto);
+  return PERGUNTA_OU_PEDIDO.test(texto.trim()) || PERGUNTA_OU_PEDIDO.test(t) || CONVERSA_OU_ADIAMENTO.test(t) ||
+    TEMA_FORA_DA_PROPOSTA.test(semCodigoNemDestinatario(texto));
 }
 
 const TEXTO_NOME_DO_NEGOCIO = "Que nome dou a esse negócio?";
@@ -2124,7 +2192,9 @@ async function conduzirNegocio(f: FluxoNegocio, ctx: ContextoDoTurno, deps: Deps
 
   // Coleta (ou correção no resumo): o extrator preenche só as chaves do popup.
   const campos = f.campos ?? [];
-  const extraido = campos.length ? await deps.extrairCampos(ctx.texto, campos) : {};
+  const rotulados = camposRotulados(ctx.texto, campos);
+  const doModelo = campos.length && !rotulados.completo ? await deps.extrairCampos(ctx.texto, campos) : {};
+  const extraido = doModelo && { ...doModelo, ...rotulados.valores };
   if (extraido === null) return { reply: TEXTO_SEM_RESPOSTA, fluxo: f, evento: "falha_extracao" };
   const valores = { ...f.valores };
   for (const c of campos) {
@@ -2137,9 +2207,19 @@ async function conduzirNegocio(f: FluxoNegocio, ctx: ContextoDoTurno, deps: Deps
   }
   const mudou = !igual(valores, f.valores);
   const faltam = campos.filter((c) => !valores[c.chave]);
-  if (!mudou && faltam.length > 0) return { liberar: true, fluxo: f, evento: "negocio_liberado" };
+  if (!mudou && faltam.length > 0) {
+    if (f.reperguntou || ehOutroAssunto(ctx.texto)) return { liberar: true, fluxo: f, evento: "negocio_liberado" };
+    // Resposta que não deu para ler: repete a pergunta. Solta no modelo livre, ela virava "criei" falso e a
+    // sugestão de criar uma PROPOSTA, com o formulário ainda aberto (prod 29/12/2026). Uma vez só e sem renovar o
+    // prazo: quem mudou de assunto não pode ficar preso aqui.
+    return {
+      reply: `Não consegui ler essa resposta. ${pedidoDoQueFalta(f)}`,
+      fluxo: { ...f, etapa: "campos", reperguntou: true },
+      evento: "negocio_repergunta",
+    };
+  }
   // Valor mudou: o "sim" anterior (e a chave dele) não vale para o resumo novo.
-  const g: FluxoNegocio = { ...f, valores, forcar: mudou ? undefined : f.forcar, chave: mudou ? undefined : f.chave, atualizadoEm: agora };
+  const g: FluxoNegocio = { ...f, valores, reperguntou: undefined, forcar: mudou ? undefined : f.forcar, chave: mudou ? undefined : f.chave, atualizadoEm: agora };
   if (faltam.length > 0) {
     return { reply: `Anotado. Ainda falta: ${faltam.map((c) => c.rotulo).join("; ")}.`, fluxo: { ...g, etapa: "campos" }, evento: "negocio_campos" };
   }
@@ -3125,6 +3205,37 @@ export const TOOL_EXTRAIR_PROPOSTA = {
   },
 } as const;
 
+/**
+ * O nome de cada campo no schema do extrator. Chave com ponto ("titleParts.bairro") nunca vai ao modelo: ele a abria
+ * em `{titleParts:{bairro}}` na maioria das vezes, e o valor se perdia (prod 29/12/2026).
+ */
+function nomesNoSchema(campos: CampoDoPopup[]): Map<string, CampoDoPopup> {
+  const nomes = new Map<string, CampoDoPopup>();
+  for (const c of campos) {
+    const base = c.chave.includes(".") ? `campo_${c.chave.split(".").slice(1).join("_")}` : c.chave;
+    let nome = base;
+    for (let n = 2; nomes.has(nome); n++) nome = `${base}_${n}`;
+    nomes.set(nome, c);
+  }
+  return nomes;
+}
+
+/** O que o extrator devolveu → { chave do popup: valor }. Aceita também a chave com ponto e a forma aninhada. */
+export function lerCamposExtraidos(args: Record<string, unknown>, campos: CampoDoPopup[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [nome, c] of nomesNoSchema(campos)) {
+    const aninhado = c.chave.split(".").reduce<unknown>(
+      (alvo, parte) => (alvo && typeof alvo === "object" ? (alvo as Record<string, unknown>)[parte] : undefined), args);
+    const valor = [args[nome], args[c.chave], aninhado].find((v) => typeof v === "string" && v.trim());
+    if (typeof valor === "string") out[c.chave] = valor;
+  }
+  // Só os NOMES: o valor é o que a pessoa ditou.
+  if (Object.keys(args).length > 0 && Object.keys(out).length === 0) {
+    console.warn(`[fluxo] extração sem campo reconhecido: ${Object.keys(args).join(", ").slice(0, 200)}`);
+  }
+  return out;
+}
+
 export function toolExtrairCampos(campos: CampoDoPopup[]) {
   return {
     name: "preencher_campos",
@@ -3134,11 +3245,13 @@ export function toolExtrairCampos(campos: CampoDoPopup[]) {
     parameters: {
       type: "object",
       properties: Object.fromEntries(
-        campos.map((c) => [
-          c.chave,
+        [...nomesNoSchema(campos)].map(([nome, c]) => [
+          nome,
           {
             type: "string",
-            description: c.rotulo + (c.opcoes?.length ? ` (uma de: ${c.opcoes.join(", ")})` : ""),
+            description: c.rotulo + (c.opcoes?.length
+              ? ` (uma de: ${c.opcoes.join(", ")})`
+              : ajudaDoCampo(c) ? ` (${ajudaDoCampo(c)!.dica}, como a pessoa escreveu)` : ""),
             ...(c.opcoes?.length ? { enum: c.opcoes } : {}),
           },
         ])
