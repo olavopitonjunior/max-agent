@@ -419,7 +419,8 @@ describe("Fix round 2 — IMPORTANT 1: a resposta casa com os NOMES dos arquivos
     const r2 = await proximo(resposta, r1);
     expect(nomesDasTools(antes)).toContain("enviar_documento");
     expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: id }]);
-    expect(r2.envioEmAberto).toBeNull();
+    // A pergunta era "um por vez": a lista segue aberta para o próximo arquivo.
+    expect(r2.envioEmAberto).toMatchObject({ falhas: 0, aposEnvio: true });
   });
 
   it("resposta ambígua ('a cndt') -> pergunta de novo SÓ com os dois cndt, sem chamar modelo nem CM", async () => {
@@ -586,7 +587,8 @@ describe("Fix round 3 — a resposta à pergunta em aberto só envia um dos arqu
       .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
     const r2 = await proximo("a certidão do Marcos", r1);
     expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-1", tipo: "anexo", documento_id: "att-marcos" }]);
-    expect(r2.envioEmAberto).toBeNull();
+    // A pergunta era "um por vez": a lista segue aberta para o próximo arquivo.
+    expect(r2.envioEmAberto).toMatchObject({ falhas: 0, aposEnvio: true });
     expect(warn.mock.calls.map((c) => c.join(" ")).join("\n")).toMatch(/ancora_corrigiu_tipo.*certidoes_zip.*anexo/);
     warn.mockRestore();
   });
