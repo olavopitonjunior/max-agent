@@ -3004,7 +3004,13 @@ function respostaAoEnvioAberto(
   const r = respostaAoEnvioEmAberto(text, listados, rotulosDeNegocio(state.referencias));
   // Depois de um envio, só a escolha do próximo continua a lista ("todos" e "PDF" também); o resto é assunto novo.
   const naoEscolhe = r.acao === "perguntar" && !r.umPorVez && !r.soFormato && r.candidatos.length === listados.length;
-  if (aberto.aposEnvio && !(r.acao === "fora" && r.pedeAPasta) && (naoEscolhe || !soEscolheOProximo(text, listados))) return { resposta: "fora" };
+  const foraDaLista = r.acao === "perguntar" && r.foraDaLista === true;
+  // Legenda de um arquivo recebido ("antecedentes criminais"): a pessoa está entregando, não pedindo. E o que está na
+  // conversa, só não nesta lista ("o recibo"), segue para o modelo: dizer "não encontrei" seria falso.
+  const noMapa = foraDaLista ? respostaAoEnvioEmAberto(text, todos, rotulosDeNegocio(state.referencias)) : null;
+  const naConversa = noMapa !== null && !(noMapa.acao === "perguntar" && noMapa.foraDaLista);
+  if (foraDaLista && (state.inbound.kind === "document" || state.inbound.mediaUrl || naConversa)) return { resposta: "fora" };
+  if (aberto.aposEnvio && !foraDaLista && !(r.acao === "fora" && r.pedeAPasta) && (naoEscolhe || !soEscolheOProximo(text, listados))) return { resposta: "fora" };
   if (r.acao === "fora") return { resposta: "fora", ...(r.pedeAPasta ? { pedeAPasta: true as const } : {}) };
   if (r.acao === "enviar") return { resposta: "enviar", soAEscolha: state.inbound.kind !== "document" && !state.inbound.mediaUrl && escolheSemDuvida(text, listados, rotulosDeNegocio(state.referencias), aberto.vistos ?? []) };
   // "Todos" e "PDF" não são nome errado: a lista segue aberta e a falha não conta.
@@ -3016,8 +3022,9 @@ function respostaAoEnvioAberto(
       proximo: { refs: r.candidatos.map((a) => a.ref), vistos: aberto.vistos ?? [], falhas: aberto.falhas, criadoEm: agora,
         ...(r.umPorVez || aberto.porVez ? { porVez: true as const } : {}), ...(aberto.aposEnvio ? { aposEnvio: true as const } : {}) } };
   }
-  const falhas = aberto.falhas + 1;
-  if (falhas >= 2) {
+  // O documento foi bem dito, só não está na lista: não conta como resposta que não se entendeu.
+  const falhas = foraDaLista ? aberto.falhas : aberto.falhas + 1;
+  if (!foraDaLista && falhas >= 2) {
     return { resposta: "perguntar", proximo: null,
       reply: "Não consegui identificar o arquivo. Me mande o nome exato do arquivo, como aparece na lista, que eu envio." };
   }
