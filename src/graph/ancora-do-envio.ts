@@ -441,6 +441,10 @@ const ROTULO_GENERICO = new Set([
   "venda", "vendas", "locacao", "aluguel", "contrato", "proposta", "negocio", "cliente", "comprador", "vendedor",
   "locatario", "locador", "financiamento", "administracao",
   "rua", "avenida", "alameda", "travessa", "centro", "bairro", "jardim", "vila", "casa", "apartamento", "apto",
+  // Documento e o estado dele, não nome de gente: "o contrato assinado" casava o negócio "Carla - assinado".
+  "contratos", "certidao", "certidoes", "relatorio", "documento", "documentos", "arquivo", "arquivos", "anexo", "anexos", "link", "zip", "pdf", "pasta",
+  "pendente", "pendentes",
+  "assinado", "assinada", "assinados", "assinadas", "novo", "nova", "atualizado", "atualizada", "completo", "completa", "final", "original", "urgente",
   "imovel", "terreno", "sala", "loja", "comercial", "residencial", "condominio", "edificio",
 ]);
 
@@ -460,7 +464,7 @@ export function negociosNomeadosNoTexto<T extends { id: string; rotulo: string }
   texto: string | undefined,
   negocios: readonly T[]
 ): T[] {
-  const doTexto = new Set(normalizar(texto ?? "").split(" "));
+  const doTexto = new Set(normalizar(semPontoDeMilhar(texto ?? "")).split(" "));
   const casados = negocios
     .map((n) => ({
       n,
@@ -500,28 +504,76 @@ export function negocioNomeadoNoTexto(
  * lista que o modelo remontou neste turno (`numerarLista` recomeça do 1 a cada turno). Fix round 1 do fix 2, I3.
  */
 export interface NegociosDaPergunta {
-  itens: { n: number; id: string }[];
+  itens: { n: number; id: string; rotulo?: string }[];
   /** O pedido de arquivo que abriu a pergunta: é ele que ancora o tipo do envio quando a resposta chega. */
   pedido: string;
   criadoEm: number;
 }
 
+/** Palavras que cercam a resposta à pergunta "de qual negócio" sem dizer qual: "o do Bruno", "me manda o 2, por favor". */
+const EM_VOLTA_DA_ESCOLHA = new Set(
+  ("o a e do da de dos das pelo pela no na negocio cliente cod codigo item opcao numero nro por favor pf pfv porfavor porfa isso esse sim " +
+    "quero queria entao me manda mande mandar envia envie enviar pode ser mesmo so em pdf").split(" ")
+);
+const AGRADECE = new Set(["obrigado", "obrigada", "valeu", "obg"]);
+
+/** A pessoa escreveu o termo que a busca do modelo usou? "Contrato" e afins não contam: não dizem de quem é. */
+export function textoTrazABusca(texto: string | undefined, busca: string | undefined): boolean {
+  const palavras = (t: string) => normalizar(semPontoDeMilhar(t)).split(" ").filter(Boolean);
+  const doTexto = new Set(palavras(texto ?? ""));
+  return palavras(busca ?? "").some((w) => w.length >= 3 && doTexto.has(w) && !ROTULO_GENERICO.has(w) && !VAZIAS.has(w) && !DO_PEDIDO.has(w));
+}
+
 /**
- * A mensagem é SÓ a escolha de um dos candidatos que a pergunta mostrou ("2", "o negócio 2", "item 2", "o 2")? Devolve o
- * id dele. Qualquer outra coisa (número que a pergunta não mostrou, pedido novo, pergunta vencida) devolve `null`:
- * a pergunta cai e nenhum número escrito pela pessoa troca o negócio do envio.
+ * A mensagem é SÓ a escolha de um dos candidatos que a pergunta mostrou? Tirando as palavras que não escolhem nada e as do
+ * próprio pedido que abriu a pergunta ("me manda o contrato do 2"), tem de sobrar um número da pergunta, ou só o nome ou o
+ * código de um deles. Devolve o id dele. Qualquer outra coisa (outro documento, negação, dois números, número que a
+ * pergunta não mostrou, pergunta vencida) devolve `null`: a pergunta cai e nada que a pessoa escreveu troca o negócio.
+ * `repeteOPedido`: a resposta já diz o documento ("o contrato da Paula"); é ela, e não o pedido antigo, que ancora o tipo.
+ * Se ela só abrevia ("o relatório do 2", para "o relatório de certidões"), vale o pedido antigo.
  */
 export function escolhaDoNegocioDaPergunta(
   texto: string | undefined,
   pergunta: NegociosDaPergunta | null | undefined,
   agora: number,
   ttlMs: number
-): { id: string } | null {
+): { id: string; repeteOPedido: boolean } | null {
   if (!pergunta || pergunta.criadoEm > agora || agora - pergunta.criadoEm > ttlMs) return null;
-  const m = normalizar(texto ?? "").match(/^(?:(?:o|a|pelo|pela|do|da)\s+)?(?:(?:negocio|item|numero)\s+)?(\d{1,3})$/);
-  if (!m) return null;
-  const item = pergunta.itens.find((i) => i.n === Number(m[1]));
-  return item ? { id: item.id } : null;
+  // "Não é o 2" e "os 2" não escolhem um.
+  if (/\b(?:nao|nem|menos|exceto|os \d|as \d)/.test(normalizar(texto ?? ""))) return null;
+  const documentos = (t: string) => new Set((normalizar(t).match(/\b(?:certid|cnd|relatorio|contrato|documento|arquivo|anexo|zip|link)/g) ?? []));
+  const daResposta = documentos(texto ?? "");
+  const doOriginal = documentos(pergunta.pedido);
+  const abrevia = daResposta.size < doOriginal.size && [...daResposta].every((d) => doOriginal.has(d));
+  // "O contrato do 2" depois de "o contrato social" perdeu o que dizia QUAL contrato: vale o pedido antigo.
+  const qualifica = (t: string) => {
+    const n = normalizar(t);
+    return OUTRO_ARQUIVO_DO_CONTRATO.test(n) || /\bcontratos? de [a-z]/.test(n) || SUBSTANTIVOS_DE_ANEXO.some((r) => r.test(n));
+  };
+  const perdeuQual = qualifica(pergunta.pedido) && !qualifica(texto ?? "");
+  // Pediu dois documentos de uma vez: a resposta que nomeia um deles já é a escolha.
+  const repeteOPedido = daResposta.size > 0 && (pedeVariosOuExclui(pergunta.pedido) || !(abrevia || perdeuQual));
+  const palavras = (t: string) => normalizar(semPontoDeMilhar(t)).split(" ").filter(Boolean);
+  const doPedido = new Set(palavras(pergunta.pedido).filter((w) => !/\d/.test(w) && !ORDINAIS.includes(w)));
+  // "2, obrigado" agradece a escolha; "obrigado, Lima" encerra a conversa.
+  const naoEscolhe = (w: string, k: number) => EM_VOLTA_DA_ESCOLHA.has(w) || (k > 0 && AGRADECE.has(w));
+  const escritas = palavras(texto ?? "").filter((w, k) => !naoEscolhe(w, k));
+  const resto = escritas.filter((w) => !doPedido.has(w));
+  if (resto.length === 1) {
+    const ordinal = numeradaDesdeOUm(pergunta.itens) ? ORDINAIS.indexOf(resto[0]!) + 1 : 0;
+    const n = ordinal || (/^\d{1,3}$/.test(resto[0]!) ? Number(resto[0]) : null);
+    if (n !== null && n !== 0) {
+      const item = pergunta.itens.find((i) => i.n === n);
+      return item ? { id: item.id, repeteOPedido } : null;
+    }
+  }
+  const comRotulo = pergunta.itens.map((i) => ({ id: i.id, rotulo: i.rotulo ?? "" }));
+  const nomeado = negocioNomeadoNoTexto(escritas.join(" "), comRotulo);
+  if (nomeado.tipo !== "um") return null;
+  const item = pergunta.itens.find((i) => i.id === nomeado.id)!;
+  // O número do próprio item cabe: é a linha da pergunta copiada ("2. Cód 21000 - Bruno").
+  const doItem = new Set([...normalizar(item.rotulo ?? "").split(" "), String(item.n)]);
+  return resto.every((w) => doItem.has(w)) ? { id: item.id, repeteOPedido } : null;
 }
 
 /** Verbo de envio no texto: é pedido NOVO, não resposta à pergunta em aberto. */
@@ -558,15 +610,17 @@ export function citaNumeroForaDaLista(texto: string, listados: readonly ArquivoE
 }
 
 const ORDINAIS = ["primeiro", "segundo", "terceiro", "quarto", "quinto"];
-const FIM_DO_PEDIDO = "(?=(?: (?:em|pdf|por|favor|pf|pfv|agora|hoje|obrigad[oa]|ai|pra|para|mim|gente|da|lista|me|mand[ae]r?|envi[ae]r?|o|a|as|os|contrato|certidoes|matricula|documentos?))*$)";
+/** "O segundo" é a posição, e só é também o número 2 quando a lista mostrada vai de 1 a N. */
+const numeradaDesdeOUm = (itens: readonly { n: number }[]): boolean => itens.every((x) => x.n >= 1 && x.n <= itens.length);
+const FIM_DO_PEDIDO = "(?=(?: (?:em|pdf|zip|por|favor|pf|pfv|agora|hoje|obrigad[oa]|ai|pra|para|mim|gente|da|lista|me|mand[ae]r?|envi[ae]r?|o|a|as|os|contrato|certidoes|matricula|documentos?))*$)";
 /**
  * As formas de dizer o número da LISTA viram "negocio N": "negócio nº 2", "2º negócio", "do segundo negócio", e, só
  * quando a lista lida tem o N, "número 2", "nº 2", "#2", "cód 2" e "o contrato do 2" no fim da frase. "A matrícula número
  * 2" é o arquivo quando o 2 está no nome dele. "Arquivo número 3" é posição de
  * arquivo e valor em dinheiro não é código: os dois saem da conta.
  */
-function comNumeroDaListaPorExtenso(texto: string, existe: (n: number) => boolean, noNomeDoArquivo: readonly string[]): string {
-  const seExiste = (inteiro: string, n: string) => (existe(Number(n)) ? `negocio ${n}` : inteiro);
+function comNumeroDaListaPorExtenso(texto: string, lidos: readonly { n: number }[], noNomeDoArquivo: readonly string[]): string {
+  const seExiste = (inteiro: string, n: string) => (lidos.some((x) => x.n === Number(n)) ? `negocio ${n}` : inteiro);
   return normalizar(semPontoDeMilhar(texto.replace(/r\$\s*[\d.,]+/gi, " ").replace(/#\s*(?=\d)/g, " numero ").replace(/\bn(?:\s*[º°]|\.)\s*(?=\d)/gi, " nro ")))
     .replace(new RegExp(`\\b(?:${ORDINAIS.join("|")})(?:(?= (?:negocio|item)\\b)|${FIM_DO_PEDIDO})`, "g"), (o) => String(ORDINAIS.indexOf(o) + 1))
     .replace(/\b(\d{1,2})(?: [oa])? (?:negocio|item)\b(?! \d)/g, "negocio $1")
@@ -579,6 +633,15 @@ function comNumeroDaListaPorExtenso(texto: string, existe: (n: number) => boolea
     .replace(new RegExp(`\\bd[oa] (\\d{1,2})(?: [oa])?${FIM_DO_PEDIDO}`), seExiste)
     .replace(/ +/g, " ")
     .trim();
+}
+
+/**
+ * O número da lista que a pessoa LEU, em qualquer das formas de dizer: "negócio 2", "do 2", "nº 2". "Do segundo" não basta
+ * para enviar: depois de uma pergunta que mostrou só o 2 e o 3, o segundo é o 3. Aí quem chama pergunta.
+ */
+export function numeroDaListaNoTexto(texto: string | undefined, lidos: readonly { n: number }[]): number | null {
+  const semOrdinal = (texto ?? "").replace(new RegExp(`\\b(?:${ORDINAIS.join("|")})\\b`, "gi"), " ");
+  return numeroDoNegocioNoTexto(comNumeroDaListaPorExtenso(semOrdinal, lidos, []));
 }
 
 /**
@@ -595,7 +658,7 @@ export function pedidoCitaOutroNegocio(
 ): boolean {
   const alvo: ArquivoEnviavel = { ref: "", nome: destino.arquivo, categoria: null, pai: destino.negocioId, negocio: destino.rotulo };
   const lido = (n: number) => lidos.find((x) => x.n === n)?.id;
-  const limpo = comNumeroDaListaPorExtenso(texto, (n) => lido(n) !== undefined, numerosDe(destino.arquivo));
+  const limpo = comNumeroDaListaPorExtenso(texto, lidos, numerosDe(destino.arquivo));
   const n = numeroDoNegocioNoTexto(limpo);
   if (n === null) return citaNumeroForaDaLista(limpo, [alvo]);
   const apontado = lido(n);

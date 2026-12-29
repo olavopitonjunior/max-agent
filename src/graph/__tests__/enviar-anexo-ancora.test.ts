@@ -494,10 +494,11 @@ describe("Fix round 2 — IMPORTANT 2: o negócio citado pelo nome vence o numer
     expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-2", tipo: "certidoes_zip" }]);
   });
 
-  it("COMPORTAMENTO MANTIDO: 'manda o contrato' sem nome de negócio, 3 negócios, numero 2 -> vale o numero do modelo", async () => {
+  it("'manda o contrato' sem nome de negócio, 3 negócios, numero 2 -> pergunta de qual negócio, nada sai", async () => {
     umaChamada({ numero: 2, tipo: "contrato" });
-    await run("manda o contrato");
-    expect(enviosAoCM()).toEqual([{ negocio_id: "negocio-id-2", tipo: "contrato" }]);
+    const r = await run("manda o contrato");
+    expect(enviosAoCM()).toEqual([]);
+    expect(r.reply).toMatch(/De qual negócio é o documento\?/);
   });
 
   it("dois negócios citados ('da Paula e do Bruno') -> pergunta qual negócio, nada sai", async () => {
@@ -629,12 +630,11 @@ const pasta5 = () => ({
   truncated: false,
 });
 const NOMES5: Record<string, string> = { ...NOMES, "att-marcos-v2": "teste-cndt-marcos-v2.pdf", "att-rel1": "Relatorio_certidoes_cmwnvs.pdf" };
-/** O rótulo real: "Marcos" é palavra do negócio. */
+/** O rótulo real: "Marcos" é palavra do negócio. Um negócio só: com vários e nenhum citado, contrato e certidões perguntam. */
 const negocios5 = () => ({
   ...tresNegocios(),
   itens: [
     { n: 1, tipo: "negocio" as const, id: "negocio-id-1", rotulo: "Paula Reis / Marcos Lima" },
-    { n: 2, tipo: "negocio" as const, id: "negocio-id-2", rotulo: "TESTE r8 Bruno Alves / Carla Dias" },
   ],
 });
 function comPasta5() {
@@ -648,9 +648,9 @@ function comPasta5() {
     return { items: [], truncated: false };
   }) as never);
 }
-const run5 = (text: string) => buildGraph().compile().invoke({
+const run5 = (text: string, referencias: unknown = negocios5()) => buildGraph().compile().invoke({
   inbound: inbound(text), identity: gerente, reply: null, halt: null, draft: null, bloqueios: [], policy: [],
-  referencias: negocios5(),
+  referencias,
 } as never);
 /** Volta 0 lista a pasta do negócio 1; volta 1 chama `enviar_documento` com `args(i)`. */
 async function pedido5(text: string, args: (i: number) => Record<string, unknown>) {
@@ -903,7 +903,8 @@ describe("Fix round 1 (grafo) — corpo enviado ao CM para cada frase da review"
         toolCalls: [{ name: "enviar_documento", args: { numero: 1, tipo: "anexo", documento_ref: codigoDaLinha(1, id === "att-mat" ? "matricula-11111.pdf" : "matricula-98765-teste.pdf") } }],
       })) as never)
       .mockResolvedValue({ text: "Pronto.", toolCalls: [], usage: uso } as never);
-    await run5(texto);
+    const { itens } = negocios5();
+    await run5(texto, { ...negocios5(), itens: [...itens, { n: 2, tipo: "negocio", id: "negocio-id-2", rotulo: "TESTE r8 Bruno Alves / Carla Dias" }] });
     expect(enviosAoCM()).toEqual([{ negocio_id: negocio, tipo: "anexo", documento_id: id }]);
   });
 });
