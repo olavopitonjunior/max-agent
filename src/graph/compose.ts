@@ -487,7 +487,7 @@ export function encenaExclusao(texto: string): boolean {
  */
 export function travarCriacaoFalsa(
   texto: string,
-  ctx: { houveLeitura: boolean; podeCriar: boolean; podeEnviar?: boolean; houveEscrita?: boolean }
+  ctx: { houveLeitura: boolean; podeCriar: boolean; podeEnviar?: boolean; houveEscrita?: boolean; formularioAberto?: string | null }
 ): { texto: string; travou: boolean } {
   // Exclusão: antes de tudo e mesmo com leitura (ver `TEXTO_NADA_EXCLUIDO`).
   if (!ctx.houveEscrita && (encenaExclusao(texto) || afirmaExclusao(texto))) {
@@ -500,7 +500,8 @@ export function travarCriacaoFalsa(
   }
   if (!afirmaCriacao(texto)) return { texto, travou: false };
   return {
-    texto: ctx.podeCriar ? TEXTO_NADA_CRIADO : TEXTO_NADA_CRIADO_SEM_CRIACAO,
+    // Formulário no meio da coleta: diz o que falta nele. Mandar "criar proposta" era outra coisa (prod 29/12/2026).
+    texto: ctx.podeCriar ? ctx.formularioAberto ?? TEXTO_NADA_CRIADO : TEXTO_NADA_CRIADO_SEM_CRIACAO,
     travou: true,
   };
 }
