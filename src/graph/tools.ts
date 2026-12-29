@@ -892,7 +892,7 @@ const CERTIDOES_DESCRICAO =
  * 04/12/2026).
  */
 /** Prefiltro de `listar_documentos`: generoso (documento, anexo, arquivo, pasta e os nomes de anexo). */
-const DOCUMENTO_NA_FRASE = new RegExp(`documento|anexo|arquivo|pasta|${NOMES_DE_ANEXO}`, "i");
+const DOCUMENTO_NA_FRASE = new RegExp(`documento|anexo|arquivo|pasta|(?<![\\w-])cndt?s?(?![\\w-])|${NOMES_DE_ANEXO}`, "i");
 const DOCUMENTOS_DESCRICAO =
   "Lista os documentos de UM negócio (ou de uma proposta) que já apareceu numa lista, escolhido pelo número " +
   "(o \"n\" da lista anterior): nome, de onde vem (anexo, contrato aprovado ou contrato assinado), categoria, data e onde abrir na tela. " +
