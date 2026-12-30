@@ -280,7 +280,9 @@ export function numeroDoNegocioNoTexto(texto: string | undefined): number | null
 export const PEDE_CERTIDOES = /\b(?:certidao|certidoes|cnd|cnds|zip|pasta|downloads?)\b/;
 
 /** Negação ou exclusão: "manda tudo menos o laudo" nunca vira um envio. */
-const NEGACAO = /\b(?:menos|exceto|sem|nao|tirando|fora)\b/;
+/** "N quero", "ñ manda" (o "ñ" chega como "n"): só colado a um verbo, senão "matrícula n 123", "s/n" e "n do contrato" virariam negação. */
+const NEGACAO =
+  /\b(?:menos|exceto|sem|nao|naum|nunca|tirando|fora)\b|(?<!\bs )\bn (?:(?:me|te|se|o|a|os|as|vou|vai|estou|to|precisa|pode) )*(?:quer(?:o|ia|emos)?|precis(?:o|a|ava|amos)|mand(?:a|e|ar|em)|envi(?:a|e|ar|em)|pass(?:a|e|ar)|encaminh(?:a|e|ar)|compartilh(?:a|e|ar)|baix(?:a|e|ar)|ped(?:i|iu|imos)|era|eh|e)\b/;
 const TUDO = /\b(?:tudo|todos|todas)\b/;
 
 /** Os nomes de anexo (`NOMES_DE_ANEXO`) como substantivos distintos, sobre o texto normalizado. */
