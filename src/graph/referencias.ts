@@ -47,6 +47,8 @@ export interface ItemReferenciado {
   pai?: string;
   /** Só no `documento`, quando o CM a manda: a categoria da pasta ("rg", "matricula"). A âncora do envio a lê. */
   categoria?: string;
+  /** Só no `documento`: quando entrou na pasta (ISO). Distingue as cópias de mesmo nome. */
+  criadoEm?: string;
 }
 
 export interface MapaDeReferencias {
@@ -181,7 +183,7 @@ export const DOCUMENTOS_COM_CODIGO = 30;
  */
 export function acrescentarReferencias(params: {
   anterior: MapaDeReferencias | null;
-  itens: readonly { id: unknown; rotulo: string; categoria?: string | null }[];
+  itens: readonly { id: unknown; rotulo: string; categoria?: string | null; criadoEm?: string | null }[];
   /** O id do negócio dono dos arquivos. */
   pai: string;
   turno: string;
@@ -193,21 +195,25 @@ export function acrescentarReferencias(params: {
   const usadas = new Set(base.itens.map((i) => i.ref).filter((r): r is string => !!r));
   const refs = new Map<string, string>();
   const novos: ItemReferenciado[] = [];
+  const datas = new Map<string, string>();
   for (const it of params.itens) {
     if (typeof it.id !== "string" || !it.id || refs.has(it.id)) continue;
     if (refs.size >= (params.limite ?? DOCUMENTOS_COM_CODIGO)) break;
     const existente = base.itens.find((i) => i.tipo === "documento" && i.id === it.id && i.pai === params.pai && i.ref);
     if (existente?.ref) {
       refs.set(it.id, existente.ref);
+      if (it.criadoEm && !existente.criadoEm) datas.set(existente.ref, it.criadoEm);
       continue;
     }
     const ref = novaRef(params.pai, it.id, usadas);
     usadas.add(ref);
     refs.set(it.id, ref);
     const categoria = typeof it.categoria === "string" && it.categoria.trim() ? it.categoria.trim().slice(0, 40) : null;
-    novos.push({ n: proximo++, tipo: "documento", id: it.id, rotulo: it.rotulo.trim().slice(0, 80) || "Documento", ref, pai: params.pai, ...(categoria ? { categoria } : {}) });
+    novos.push({ n: proximo++, tipo: "documento", id: it.id, rotulo: it.rotulo.trim().slice(0, 80) || "Documento", ref, pai: params.pai, ...(categoria ? { categoria } : {}), ...(it.criadoEm ? { criadoEm: it.criadoEm } : {}) });
   }
-  return { mapa: { ...base, itens: [...base.itens, ...novos] }, refs };
+  // Mapa gravado antes de a data existir: a nova leitura da pasta a completa.
+  const antigos = datas.size === 0 ? base.itens : base.itens.map((i) => (i.ref && datas.has(i.ref) ? { ...i, criadoEm: datas.get(i.ref)! } : i));
+  return { mapa: { ...base, itens: [...antigos, ...novos] }, refs };
 }
 
 /** Os anexos que o mapa vigente sabe enviar, como o modelo os lê (nome + código). Mapa vencido ou sem lista: nenhum. */
@@ -236,7 +242,7 @@ export function arquivosEnviaveis(mapa: MapaDeReferencias | null | undefined, ag
   const rotuloDoNegocio = new Map(mapa.itens.filter((i) => i.tipo === "negocio").map((i) => [i.id, i.rotulo]));
   return mapa.itens
     .filter((i) => i.tipo === "documento" && i.ref && i.pai)
-    .map((i) => ({ ref: i.ref!, nome: i.rotulo, categoria: i.categoria ?? null, pai: i.pai!, negocio: rotuloDoNegocio.get(i.pai!) ?? "" }));
+    .map((i) => ({ ref: i.ref!, nome: i.rotulo, categoria: i.categoria ?? null, pai: i.pai!, negocio: rotuloDoNegocio.get(i.pai!) ?? "", ...(i.criadoEm ? { criadoEm: i.criadoEm } : {}) }));
 }
 
 /** Os negócios do mapa vigente (id e rótulo), para achar o negócio que a pessoa cita pelo nome. Vencido: nenhum. */
