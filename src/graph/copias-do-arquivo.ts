@@ -13,28 +13,37 @@ const FUSO = "America/Sao_Paulo";
 
 const partesDaData = (iso: string) => {
   const p = Object.fromEntries(
-    new Intl.DateTimeFormat("en-GB", { timeZone: FUSO, day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    new Intl.DateTimeFormat("en-GB", { timeZone: FUSO, day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
       .formatToParts(new Date(iso))
       .map((x) => [x.type, x.value])
   );
-  return { dia: Number(p.day), mes: Number(p.month), ano: Number(p.year), hora: Number(p.hour), minuto: Number(p.minute), data: `${p.day}/${p.month}/${p.year}`, hm: `${p.hour}:${p.minute}` };
+  return { dia: Number(p.day), mes: Number(p.month), ano: Number(p.year), hora: Number(p.hour), minuto: Number(p.minute), segundo: Number(p.second), data: `${p.day}/${p.month}/${p.year}`, hm: `${p.hour}:${p.minute}`, hms: `${p.hour}:${p.minute}:${p.second}` };
 };
-export const quandoDaCopia = (iso: string): string => {
+const ateOMinuto = (iso: string): string => {
   const p = partesDaData(iso);
   return `${p.data} às ${p.hm}`;
 };
+/** Data da cópia como a pessoa lê. Os segundos só aparecem quando outra cópia é do mesmo minuto. */
+export const quandoDaCopia = (iso: string, todas: readonly Copia[] = []): string => {
+  const doMinuto = todas.filter((c) => c.criadoEm && ateOMinuto(c.criadoEm) === ateOMinuto(iso)).length;
+  const p = partesDaData(iso);
+  return doMinuto > 1 ? `${p.data} às ${p.hms}` : ateOMinuto(iso);
+};
+/** "O mais recente" só decide quando há UMA cópia mais nova. */
+export const temAMaisRecente = (copias: readonly Copia[]): boolean => quandoDaCopia(copias[0]?.criadoEm ?? "", copias) !== quandoDaCopia(copias[1]?.criadoEm ?? "", copias);
 
 const limpo = (t: string | undefined) => (t ?? "").replace(/\s+/g, " ").trim().toLowerCase();
 
 /**
- * As cópias, da mais nova à mais antiga, se TODOS os itens são cópias do mesmo arquivo e as datas os distinguem.
- * `null`: lista mista, negócios diferentes, item sem data ou todas do mesmo minuto (segue a linha única de sempre).
+ * As cópias, da mais nova à mais antiga, se TODOS os itens são cópias do mesmo arquivo. No mesmo
+ * minuto, a linha mostra os segundos. `null`: lista mista, negócios diferentes, item sem data ou todas do mesmo segundo.
  */
 export function copiasEmOrdem<T extends Copia>(itens: readonly T[]): T[] | null {
   if (itens.length < 2) return null;
   const chave = (i: T) => JSON.stringify([limpo(i.nome), limpo(i.negocio), i.pai ?? ""]);
   if (itens.some((i) => chave(i) !== chave(itens[0]!) || !i.ref || !i.criadoEm || Number.isNaN(Date.parse(i.criadoEm)))) return null;
-  if (new Set(itens.map((i) => quandoDaCopia(i.criadoEm!))).size < 2) return null;
+  // Com o horário idêntico ao segundo, linhas numeradas iguais não ajudam a escolher.
+  if (new Set(itens.map((i) => Math.floor(Date.parse(i.criadoEm!) / 1000))).size < 2) return null;
   return [...itens].sort((a, b) => Date.parse(b.criadoEm!) - Date.parse(a.criadoEm!) || a.ref.localeCompare(b.ref));
 }
 
@@ -55,6 +64,8 @@ export function escolhaDaCopia(texto: string, copias: readonly Copia[]): { ref: 
   // "ñ quero a 2" e "n quero a 2" são "não quero": o "n" só vale colado ao número ("nº 2").
   if (/(?<!\p{L})[éñ](?!\p{L})/iu.test(texto.normalize("NFC"))) return null;
   let t = ` ${texto.normalize("NFD").replace(/\p{M}+/gu, "").toLowerCase().replace(/(\d)\s*[ºª°]/g, "$1 ").replace(/\b(\d)[oa]\b/g, "$1 ").replace(/\bn(?:[º°.]|\s)*(?=\d)/g, " ")} `;
+  // A data copiada da lista ("12/12/2026 às 12:30"): o "às" aqui não é hora de compromisso.
+  t = t.replace(/(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)\s+as\s+(?=\d{1,2}\s*(?::|h))/g, "$1 ");
   // "A do 2", "a do negócio 2": pode ser o negócio 2, não a cópia 2.
   if (/\bd[oa]\s+(?:(?:negocio|item|cod|codigo)\s+)?\d{1,3}\b(?!\s*[/:h]|\s+de\s+[a-z])/.test(t)) return null;
   // "Pode ser na segunda" é o dia da semana; "às 14h30" sozinho é hora de compromisso ("a das 14:30" é a cópia).
@@ -81,8 +92,9 @@ export function escolhaDaCopia(texto: string, copias: readonly Copia[]): { ref: 
   tirar(new RegExp(`\\b(\\d{1,2}) de (${MESES.join("|")})(?: de (\\d{4}))?\\b`, "g"), (m) =>
     criterios.push((i) => datas[i]?.dia === Number(m[1]) && datas[i]?.mes === MESES.indexOf(m[2]!) + 1 && (!m[3] || datas[i]?.ano === Number(m[3]))));
   tirar(/\bdia (\d{1,2})\b/g, (m) => criterios.push((i) => datas[i]?.dia === Number(m[1])));
-  tirar(/\b(\d{1,2})(?::|h)(\d{2})\b/g, (m) => criterios.push((i) => datas[i]?.hora === Number(m[1]) && datas[i]?.minuto === Number(m[2])));
-  tirar(/\bmais (?:recente|nov[oa]|atual|atualizad[oa])\b|\brecente\b/g, () => criterios.push((i) => i === 0 && copias[1]?.criadoEm !== copias[0]?.criadoEm));
+  tirar(/\b(\d{1,2})(?::|h)(\d{2})(?::(\d{2}))?\b/g, (m) =>
+    criterios.push((i) => datas[i]?.hora === Number(m[1]) && datas[i]?.minuto === Number(m[2]) && (!m[3] || datas[i]?.segundo === Number(m[3]))));
+  tirar(/\bmais (?:recente|nov[oa]|atual|atualizad[oa])\b|\brecente\b/g, () => criterios.push((i) => i === 0 && temAMaisRecente(copias)));
   tirar(/\bmais (?:antig[oa]|velh[oa])\b/g, () => criterios.push((i) => i === copias.length - 1 && copias[i - 1]?.criadoEm !== copias[i]?.criadoEm));
   // "A última" pode ser a mais nova ou a do fim da lista.
   tirar(/\bultim[oa]\b/g, () => (ambigua = true));
