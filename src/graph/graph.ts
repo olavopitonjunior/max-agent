@@ -3189,7 +3189,7 @@ async function compose(state: MaxStateType): Promise<MaxUpdate> {
     resultados: state.toolResults ?? [],
     trilha: state.toolLog ?? [],
   }) ?? reservaSemTextoDoModelo(state.toolResults ?? [], limitado.texto)
-    ?? reservaDoEnvioNaoChamado({ ofertado: state.envioOfertado !== null, trilha: state.toolLog ?? [], textoDoModelo: limitado.texto });
+    ?? reservaDoEnvioNaoChamado({ ofertado: state.envioOfertado !== null, pedido: Boolean(state.envioOfertado?.pedido), trilha: state.toolLog ?? [], textoDoModelo: limitado.texto });
   const turnoDeEnvio = doServidor !== null || state.textosDeEnvio.length > 0;
   if (turnoDeEnvio && trava.texto.trim()) {
     console.warn(`[compose] texto do modelo descartado em turno de envio de documento em ${state.identity.orgId}`);
