@@ -25,7 +25,8 @@ import { iniciarDesempenho, pedidoDeEscritaDeDesempenho, textoDesempenhoNaoLiber
 import { buscarDesempenho } from "./desempenho";
 import { resolverReferencia, arquivosEnviaveis, negociosDoMapa, rotulosDeNegocio, REFERENCIA_TTL_MS } from "./referencias";
 import { codigoDeNegocioNoTexto, indicioDeEtapa, negocioDoMapaParaOPedido, pedeDocumentoDoNegocio } from "./negocio-do-turno";
-import { citaNumeroForaDaLista, escolheSemDuvida, escolhaDoNegocioDaPergunta, negocioDoPedido, numeroDoNegocioNoTexto, pedeSoOContrato, pedidoTemPalavraDesconhecida, respostaAoEnvioEmAberto, semNumeroDoNegocio, soEscolheOProximo, type NegociosDaPergunta } from "./ancora-do-envio";
+import { type ArquivoEnviavel, citaNumeroForaDaLista, escolheSemDuvida, escolhaDoNegocioDaPergunta, negocioDoPedido, numeroDoNegocioNoTexto, pedeSoOContrato, pedidoTemPalavraDesconhecida, respostaAoEnvioEmAberto, semNumeroDoNegocio, soEscolheOProximo, type NegociosDaPergunta } from "./ancora-do-envio";
+import { copiasEmOrdem, escolhaDaCopia } from "./copias-do-arquivo";
 import { ENVIO_FALHOU, linhasDeOpcoes, opcoesMostradas, reservaDoEnvioNaoChamado, reservaSemTextoDoModelo, respostaDoEnvioDoTurno } from "./resposta-do-envio";
 
 /** A oferta de envio de um turno (ver `MaxState.envioOfertado`). */
@@ -50,6 +51,10 @@ export interface EnvioEmAberto {
   aposEnvio?: true;
   /** Os `refs` que o motor pode enviar sozinho (ver `arquivosDoPedidoNovo`). Ausente ou vazio: o envio é só oferecido ao modelo. */
   vistos?: string[];
+  /** A última pergunta foi entre cópias do mesmo arquivo, numeradas: os códigos na ordem mostrada. */
+  copias?: string[];
+  /** A cópia que a mensagem DESTE turno escolheu. */
+  escolhido?: string;
 }
 import { lerBusca } from "./busca";
 import { iniciarContinuidade, pedeContinuidade } from "./continuidade";
@@ -2571,6 +2576,8 @@ async function answerInterno(state: MaxStateType): Promise<MaxUpdate> {
   // O pedido que abriu o envio: o desta mensagem, se ela pede o arquivo; na confirmação ("Si"), o que o turno anterior guardou.
   const pedidoDoEnvio = continuaEnvio !== "" ? pedidoAnterior : pedidoQueAbreOEnvio(userText) ? userText : null;
   const daOferta = state.toolRounds === 0 ? { toolsOferecidas: oferecidas, queryOptions: null, focoDoAviso: foco, envioOfertado: oferecidas.includes("enviar_documento") ? { em: Date.now(), pedido: pedidoDoEnvio } : null, ...(envioAberto?.resposta === "fora" ? { envioEmAberto: null, negocioDaPasta: envioAberto.pedeAPasta ? donoDaLista(state) : null } : {}),
+      // A cópia escolhida vale para ESTE turno; sem escolha, a de um envio que falhou antes não pode voltar.
+      ...(envioAberto?.resposta === "enviar" && state.envioEmAberto ? { envioEmAberto: { ...state.envioEmAberto, escolhido: envioAberto.copia } } : {}),
       // Nunca lista vazia (o reducer a lê como reset): só entra quando há o que gravar.
       ...(reuso ? { toolResults: [reuso.resultado], toolLog: [reuso.trilha] } : {}) }
     : clarification?.options.length ? { queryOptions: { subjectKey: stageSubject, createdAt: Date.now(),
@@ -3072,6 +3079,7 @@ async function tools(state: MaxStateType): Promise<Partial<MaxStateType>> {
     texto: chamadas.some((c) => c.name === "enviar_documento") ? textoDoEnvio : textoDoTurno(state),
     inboundEmMs: state.inbound.timestampMs,
     arquivosDoPedido: state.envioEmAberto?.refs ?? null,
+    arquivoEscolhido: state.envioEmAberto?.escolhido ?? null,
     negocioEscolhido: escolhaDoNegocio?.id ?? null,
     negocioDoContexto: state.negocioDaPasta ?? state.focoDoAviso?.negocioId ?? null,
   });
@@ -3215,7 +3223,7 @@ function envioEmAbertoDaVolta(state: MaxStateType, trilha: readonly ToolLogEntry
   if (envios.length === 0) return undefined;
   if (envios.some((t) => t.outcome === "ok")) {
     const aberto = state.envioEmAberto;
-    return aberto?.porVez && aberto.refs.length > 1 ? { ...aberto, falhas: 0, criadoEm: Date.now(), aposEnvio: true } : null;
+    return aberto?.porVez && aberto.refs.length > 1 ? { ...aberto, copias: undefined, escolhido: undefined, falhas: 0, criadoEm: Date.now(), aposEnvio: true } : null;
   }
   const perguntas = resultados.filter((r) => r.motivo === "documento_pergunta");
   if (perguntas.length === 0) return undefined;
@@ -3227,7 +3235,9 @@ function envioEmAbertoDaVolta(state: MaxStateType, trilha: readonly ToolLogEntry
     ? { refs: daPergunta.length > 0 ? daPergunta : aberto.refs, vistos: aberto.vistos ?? [] }
     : arquivosDoPedidoNovo(mapa, daPergunta, pedido, negocioEscolhido);
   if (refs.length === 0) return null;
-  return { refs, vistos, falhas: aberto ? aberto.falhas + 1 : 0, criadoEm: Date.now(),
+  // A pessoa lê a pergunta do ÚLTIMO envio da volta (`respostaDoEnvioDoTurno`): é a numeração dela que vale.
+  const copias = copiasEmOrdem((perguntas.at(-1)?.documentos ?? []).filter((d) => refs.includes(d.ref)));
+  return { refs, vistos, falhas: aberto ? aberto.falhas + 1 : 0, criadoEm: Date.now(), ...(copias ? { copias: copias.map((c) => c.ref) } : {}),
     ...(perguntas.some((r) => r.pergunta === "um_por_vez") ? { porVez: true as const } : {}) };
 }
 
@@ -3249,13 +3259,29 @@ function donoDaLista(state: MaxStateType): string | null {
 function respostaAoEnvioAberto(
   state: MaxStateType,
   text: string
-): { resposta: "enviar"; soAEscolha: boolean } | { resposta: "fora"; pedeAPasta?: true } | { resposta: "perguntar"; reply: string; proximo: EnvioEmAberto | null } | null {
+): { resposta: "enviar"; soAEscolha: boolean; copia?: string } | { resposta: "fora"; pedeAPasta?: true } | { resposta: "perguntar"; reply: string; proximo: EnvioEmAberto | null } | null {
   const aberto = state.envioEmAberto;
   if (!aberto) return null;
   const agora = Date.now();
   const todos = arquivosEnviaveis(state.referencias, agora);
   const listados = todos.filter((a) => aberto.refs.includes(a.ref));
   if (agora - aberto.criadoEm > REFERENCIA_TTL_MS || listados.length === 0 || !state.policy.includes("document.send")) return { resposta: "fora" };
+  // Cópias numeradas: "2", "o mais recente", "o de 12/12". Antes de tudo, porque o número é da LISTA, não de negócio.
+  const copias = (aberto.copias ?? []).flatMap((ref) => todos.filter((a) => a.ref === ref));
+  const comCopias = (cs: readonly ArquivoEnviavel[]) => {
+    const ordem = copiasEmOrdem(cs);
+    return ordem ? { copias: ordem.map((c) => c.ref) } : {};
+  };
+  const recebeuArquivo = state.inbound.kind === "document" || !!state.inbound.mediaUrl;
+  const copia = copias.length > 1 && copias.length === aberto.copias?.length && !recebeuArquivo ? escolhaDaCopia(text, copias) : null;
+  if (copia === "em_duvida") {
+    const falhas = aberto.falhas + 1;
+    return falhas >= 3
+      ? { resposta: "perguntar", proximo: null, reply: "Não consegui identificar o arquivo. Se ainda precisar, me peça o documento de novo." }
+      : { resposta: "perguntar", reply: `Não entendi qual deles você quer.\n${linhasDeOpcoes(copias)}`, proximo: { ...aberto, escolhido: undefined, falhas, criadoEm: agora } };
+  }
+  // A linha numerada diz o nome, a data e o negócio: escolhida, o motor envia mesmo se o modelo não chamar.
+  if (copia) return { resposta: "enviar", soAEscolha: true, copia: copia.ref };
   if (citaNumeroForaDaLista(text, listados)) return { resposta: "fora" };
   const r = respostaAoEnvioEmAberto(text, listados, rotulosDeNegocio(state.referencias));
   // Depois de um envio, só a escolha do próximo continua a lista ("todos" e "PDF" também); o resto é assunto novo.
@@ -3275,7 +3301,7 @@ function respostaAoEnvioAberto(
     const cabeca = r.umPorVez ? "Envio um arquivo por vez. Qual você quer primeiro? Depois é só pedir o próximo." : "Qual destes arquivos você quer?";
     const pasta = temCertidao ? '\nSe quiser a pasta de certidões em ZIP, responda "todas as certidões".' : "";
     return { resposta: "perguntar", reply: `${cabeca}\n${linhasDeOpcoes(r.candidatos)}${pasta}`,
-      proximo: { refs: r.candidatos.map((a) => a.ref), vistos: aberto.vistos ?? [], falhas: aberto.falhas, criadoEm: agora,
+      proximo: { refs: r.candidatos.map((a) => a.ref), vistos: aberto.vistos ?? [], falhas: aberto.falhas, criadoEm: agora, ...comCopias(r.candidatos),
         ...(r.umPorVez || aberto.porVez ? { porVez: true as const } : {}), ...(aberto.aposEnvio ? { aposEnvio: true as const } : {}) } };
   }
   // O documento foi bem dito, só não está na lista: não conta como resposta que não se entendeu.
@@ -3286,12 +3312,12 @@ function respostaAoEnvioAberto(
   }
   // Round 7 fix: a mesma lista juntada da pergunta (iguais viram uma linha com a contagem; sem código).
   const linhas = linhasDeOpcoes(r.candidatos);
-  const cabeca = r.candidatos.length < listados.length
+  const cabeca = r.candidatos.length < listados.length || (copiasEmOrdem(r.candidatos) && !foraDaLista && !pedidoTemPalavraDesconhecida(text, listados))
     ? "Mais de um arquivo combina com isso. Qual destes você quer?"
     : "Não encontrei esse arquivo entre os que posso enviar. Qual destes você quer?";
   return { resposta: "perguntar", reply: `${cabeca}\n${linhas}`,
     // No "um por vez" a lista inteira segue valendo: "a certidão" estreita só a pergunta, e "e a matrícula?" ainda envia.
-    proximo: { refs: aberto.porVez ? aberto.refs : r.candidatos.map((a) => a.ref), vistos: aberto.vistos ?? [], falhas, criadoEm: agora,
+    proximo: { refs: aberto.porVez ? aberto.refs : r.candidatos.map((a) => a.ref), vistos: aberto.vistos ?? [], falhas, criadoEm: agora, ...comCopias(r.candidatos),
       ...(aberto.porVez ? { porVez: true as const } : {}), ...(aberto.aposEnvio ? { aposEnvio: true as const } : {}) } };
 }
 
