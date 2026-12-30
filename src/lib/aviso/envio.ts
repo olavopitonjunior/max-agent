@@ -155,7 +155,7 @@ async function listarPasta(p: Parameters<typeof executarEnvioDoAviso>[0]): Promi
   }).mapa;
   const { mapa, refs } = acrescentarReferencias({
     anterior: base,
-    itens: anexos.map((d) => ({ id: d.id, rotulo: d.nome, categoria: d.categoria })),
+    itens: anexos.map((d) => ({ id: d.id, rotulo: d.nome, categoria: d.categoria, criadoEm: d.criadoEm })),
     pai: p.negocioId,
     turno: p.turno,
     agora: p.agora,
