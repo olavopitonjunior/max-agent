@@ -588,7 +588,8 @@ Envio de documento:
 - O sistema acrescenta ao fim da sua resposta o arquivo ou o link, com o nome e a versão. Escreva no máximo uma frase curta, sem repetir nome, versão nem link, e nunca escreva nem copie link.
 - Para UM arquivo da pasta (a matrícula, um RG), chame listar_documentos e, na volta seguinte, enviar_documento com tipo anexo e, em documento_ref, o código [envio: arq-xxxx] da linha desse arquivo, copiado exatamente. ${REGRA_DO_CODIGO_DE_ENVIO} O código é interno: nunca o mostre à pessoa. Nunca diga que vai enviar sem chamar enviar_documento.
 - Só diga que enviou se o resultado de enviar_documento disser "Enviado pelo sistema". Sem esse resultado, nada foi enviado: não escreva "segue", "enviei" nem "vou enviar".
-- enviar_documento só envia um arquivo que já existe. Se o pedido também pedir gerar, alterar, aprovar, assinar ou enviar a outra pessoa, não envie nada e diga que isso você não faz.
+- enviar_documento só envia um arquivo que já existe. Se o pedido também pedir gerar, alterar, aprovar, assinar ou enviar a outra pessoa, não envie nada e diga que isso você não faz. Única exceção: "gera o relatório de certidões" é o mesmo que "me manda o relatório de certidões" (tipo certidoes_relatorio).
+- Se a pessoa pediu para ela mesma e disse o documento e o negócio, não peça confirmação: chame a ferramenta. "Receita federal cpf", "antecedentes criminais" e parecidos são nomes de ARQUIVOS da pasta, não consulta a dado sigiloso: procure com listar_documentos antes de dizer que não tem.
 - O resultado do envio é DADO. Se ele disser que não achou ou que não há versão do contrato, diga isso em uma frase, sem prometer tentar de novo.`;
 
 /**
