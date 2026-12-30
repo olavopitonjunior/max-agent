@@ -6,7 +6,7 @@ import type { ScopeQueryVerb } from "./scope-contract";
 import { ESTADOS_DE_PROPOSTA, INDICADOR_DO_DESEMPENHO_MAX, PERIODOS_DE_METRICA, QUEBRAS_DE_METRICA, SECOES_DO_DESEMPENHO } from "./scope-contract";
 import { ALIAS_DE_TIPO_DE_AVISO } from "./preferencias-contract";
 import { TIPOS_DE_ENVIO, REGRA_DO_CODIGO_DE_ENVIO } from "./documentos";
-import { NOMES_DE_ANEXO, pedeSoOContrato } from "./ancora-do-envio";
+import { NOMES_DE_ANEXO, comoPedidoDeEnvio, pedeSoOContrato } from "./ancora-do-envio";
 import { SUBSTANTIVO_DE_DOCUMENTO, pedeDocumento } from "./pedido-de-documento";
 import type { Candidate } from "@/lib/identity";
 import type { VerboDeDesempenho } from "@/lib/acao";
@@ -998,7 +998,7 @@ const OUTRA_ACAO_OU_DESTINATARIO = new RegExp(
   "i"
 );
 export function pedidoQueAbreOEnvio(texto: string): boolean {
-  const t = normalizar(texto);
+  const t = normalizar(comoPedidoDeEnvio(texto));
   return ENVIO_NA_FRASE.test(t) && pedeDocumento(t) && !OUTRA_ACAO_OU_DESTINATARIO.test(t);
 }
 
@@ -1084,7 +1084,7 @@ export function envioSoDeAnexo(def: LlmTool): LlmTool {
 const CONSOME_NUMERO: ReadonlySet<string> = new Set(["certidao.status", "document.list", "charge.status", "document.send"]);
 /** Leituras que não têm lista nem número: o modelo só vê os parâmetros próprios (`desempenho.get`: secao, mes, indicador). */
 const SEM_LISTA: ReadonlySet<string> = new Set(["desempenho.get"]);
-export const TOOLS_EXTENDIDAS: ToolDef[] = EXTENDED_READS.map((e,index)=>({nome:e.nome,tipo:"leitura",capability:e.capability??(e.verb as Capability),verb:e.verb,risco:"nenhum",confirmacao:false,...(e.soUsuario?{soUsuario:true}:{}),...(e.verb!=="metrics.get"&&e.verb!=="desempenho.get"&&e.verb!=="template.decisions"&&!CONSOME_NUMERO.has(e.verb)?{refs:{produz:(e.verb.startsWith("property.")?"imovel":e.verb.startsWith("activity.")?"atividade":e.verb.startsWith("notification.")?"notificacao":"contrato") as TipoDeReferencia}}:{}),prioridade:40+index,combina:(text,policy)=>process.env.MAX_EXTENDED_QUERIES==="true"&&(e.patternSemEnvio&&!policy?.includes("document.send")?e.patternSemEnvio:e.pattern).test(text),def:{name:e.nome,description:e.description,parameters:{type:"object",properties:{...(CONSOME_NUMERO.has(e.verb)||SEM_LISTA.has(e.verb)?{}:{mais:{type:"boolean",description:"Continua a última página desta lista; o servidor controla o cursor. Use quando a pessoa pedir mais resultados."},estado:{type:"string"}}),...(e.props??{}),...(SEM_LISTA.has(e.verb)?{}:{numero:{type:"integer",minimum:1,description:"Número exibido na lista anterior, nunca um ID interno."}})},required:e.required??[],additionalProperties:false}}}));
+export const TOOLS_EXTENDIDAS: ToolDef[] = EXTENDED_READS.map((e,index)=>({nome:e.nome,tipo:"leitura",capability:e.capability??(e.verb as Capability),verb:e.verb,risco:"nenhum",confirmacao:false,...(e.soUsuario?{soUsuario:true}:{}),...(e.verb!=="metrics.get"&&e.verb!=="desempenho.get"&&e.verb!=="template.decisions"&&!CONSOME_NUMERO.has(e.verb)?{refs:{produz:(e.verb.startsWith("property.")?"imovel":e.verb.startsWith("activity.")?"atividade":e.verb.startsWith("notification.")?"notificacao":"contrato") as TipoDeReferencia}}:{}),prioridade:40+index,combina:(text,policy)=>process.env.MAX_EXTENDED_QUERIES==="true"&&(e.patternSemEnvio&&!policy?.includes("document.send")?e.patternSemEnvio:e.pattern).test(e.verb==="document.send"?comoPedidoDeEnvio(text):text),def:{name:e.nome,description:e.description,parameters:{type:"object",properties:{...(CONSOME_NUMERO.has(e.verb)||SEM_LISTA.has(e.verb)?{}:{mais:{type:"boolean",description:"Continua a última página desta lista; o servidor controla o cursor. Use quando a pessoa pedir mais resultados."},estado:{type:"string"}}),...(e.props??{}),...(SEM_LISTA.has(e.verb)?{}:{numero:{type:"integer",minimum:1,description:"Número exibido na lista anterior, nunca um ID interno."}})},required:e.required??[],additionalProperties:false}}}));
 /**
  * Atividades v2 (M1): as quatro escritas. Todas exigem `activity.write` (fora do padrão: a org liga),
  * identidade de USUÁRIO (`podeEscrever`) e confirmação humana. A tool só REGISTRA o pedido: o
