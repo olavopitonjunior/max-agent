@@ -38,6 +38,8 @@ export interface ArquivoEnviavel {
   negocio: string;
   /** Só na pergunta `qual_negocio`: o número do negócio no mapa vigente (a pessoa responde repetindo o pedido com ele). */
   n?: number;
+  /** Quando o arquivo entrou na pasta (ISO): distingue as cópias de mesmo nome (`copias-do-arquivo.ts`). */
+  criadoEm?: string | null;
 }
 
 export type PerguntaDoEnvio =
@@ -62,7 +64,8 @@ export type PerguntaDoEnvio =
 
 export type DecisaoDeEnvio =
   /** Envia. No anexo, `ref` é o arquivo que o TEXTO apontou; `corrigiuOModelo` diz se o modelo tinha mandado outro. */
-  | { acao: "enviar"; tipo: TipoDeEnvio; ref?: string; corrigiuOModelo: boolean }
+  // `peloTipo`: a pessoa disse "o contrato de locação", nenhum arquivo tem esse nome e vai o contrato do negócio.
+  | { acao: "enviar"; tipo: TipoDeEnvio; ref?: string; corrigiuOModelo: boolean; peloTipo?: true }
   /** Não envia nada neste turno: pergunta. `candidatos` são os arquivos a citar na pergunta (pode ser vazio). */
   | { acao: "perguntar"; pergunta: PerguntaDoEnvio; candidatos: ArquivoEnviavel[] }
   /** Anexo sem nenhum arquivo enviável no mapa: é preciso listar os documentos antes (o caminho `documento_invalido`). */
@@ -216,6 +219,55 @@ export function pedeSoOContrato(texto: string | undefined): boolean {
     !/\b(?:relatorios?|zip|pasta|documentos?|arquivos?|anexos?|downloads?|links?)\b/.test(n) &&
     !qualificaOContratoComoOutroArquivo(texto)
   );
+}
+
+/** O contrato PRINCIPAL dito pelo tipo do negócio. "De financiamento", "de administração" e os outros não entram. */
+const CONTRATO_PELO_TIPO = /\bcontrato de (?:locacao|aluguel|compra e venda|venda e compra|compra|venda)(?: (?:residencial|comercial))?\b/;
+/** O que pode acompanhar "o contrato" sem virar outro documento. */
+const DO_CONTRATO_PRINCIPAL = /\b(?:assinad[oa]|enviado|assinatura|ultimo)\b/g;
+
+/**
+ * "O contrato de locação", "o contrato de compra e venda": o contrato do negócio dito pelo tipo, e nada mais no texto.
+ * Régua fechada: qualquer palavra que sobre ("do Carlos", "aditivo", "modelo de", "outro") devolve `false`.
+ */
+const ENTORNO_DO_CONTRATO_PELO_TIPO = new Set(
+  ("o a os as de do da em no na me pra para mim por favor pf pfv pfvr oi ola bom boa dia tarde noite newton max pode podes poderia consegue conseguiria quero queria " +
+    "preciso precisava gostaria receber ver agora aqui ai so somente apenas tambem e pdf esse este desse deste nesse neste negocio neg cod codigo item numero imovel cliente").split(" ")
+);
+export function pedeOContratoPeloTipo(texto: string | undefined, rotulosDeNegocio: readonly string[] = []): boolean {
+  const n = normalizar(texto ?? "");
+  if (!CONTRATO_PELO_TIPO.test(n) || /\bum contrato\b/.test(n)) return false;
+  const resto = n.replace(CONTRATO_PELO_TIPO, " ").replace(DO_CONTRATO_PRINCIPAL, " ");
+  return (
+    !/\bcontratos?\b/.test(resto) && !OUTRO_ARQUIVO_DO_CONTRATO.test(resto) && !QUALIFICADOR.test(resto) && !NEGACAO.test(resto) &&
+    !CERTIDAO_NO_TEXTO.test(resto) && !/\b(?:relatorios?|zip|pasta|downloads?|links?)\b/.test(resto) &&
+    soPedeOContrato(resto, rotulosDeNegocio)
+  );
+}
+
+/** Lista fechada: "já está assinado?", "obrigado pelo", "de 2024", "os documentos do" não são o pedido do contrato. */
+function soPedeOContrato(resto: string, rotulosDeNegocio: readonly string[]): boolean {
+  const doRotulo = new Set(rotulosDeNegocio.flatMap((r) => normalizar(r).split(" ")));
+  const semCortesia = VERBO_DE_ENVIO.test(resto) ? resto.replace(/\b(?:muito )?obrigad[oa]\s*$/, " ") : resto;
+  return semCortesia
+    .replace(/\b(?:d[oa]|negocio|neg|cod|codigo|item|numero|n) \d{1,3}\b/g, " ")
+    .split(" ")
+    .filter(Boolean)
+    .every((w) => ENTORNO_DO_CONTRATO_PELO_TIPO.has(w) || doRotulo.has(w) || /^(?:mand|envi|pass|baix|encaminh|compartilh)(?:a|e|o|ar|ie|ia|em|am)?r?$/.test(w));
+}
+
+/** "Locacao assinado.pdf" é o contrato; "Proposta de locacao.pdf" não: sem "contrato" no nome, o resto dele é neutro. */
+function soOTipoDoContrato(a: ArquivoEnviavel, nome: string): boolean {
+  if (familiaDoContrato(nome) === null) return false;
+  const doNegocio = new Set(normalizar(a.negocio).split(" "));
+  return nome.replace(/\b(?:locacao|aluguel|compra|venda|de|do|da|e|assinad[oa]|final|residencial|comercial|apto|ap|apartamento|casa|sala|loja|unidade|bloco|v|pdf|docx?|\d+)\b/g, " ")
+    .split(" ").filter(Boolean).every((w) => doNegocio.has(w));
+}
+
+/** De que contrato o nome fala: "locacao", "venda" ou nenhum dos dois. */
+function familiaDoContrato(texto: string): "locacao" | "venda" | null {
+  const n = normalizar(texto);
+  return /\b(?:locacao|aluguel)\b/.test(n) ? "locacao" : /\b(?:compra|venda)\b/.test(n) ? "venda" : null;
 }
 
 /** "item 2", "negócio 2" escrito pela PESSOA: o número do negócio na lista. "documento número 2" não conta. */
@@ -846,7 +898,7 @@ export function decidirRespostaAoEnvio(p: {
   return { acao: "perguntar", pergunta: "nenhum", candidatos: [...p.listados] };
 }
 
-export function decidirEnvio(p: {
+export function decidirEnvio(entrada: {
   texto: string | undefined;
   tipo: TipoDeEnvio;
   /** O `documento_ref` que o modelo mandou. Só serve para saber se o motor o corrigiu (e registrar). */
@@ -860,9 +912,28 @@ export function decidirEnvio(p: {
    * aí só os arquivos daquele negócio concorrem. O `numero` do modelo nunca entra aqui.
    */
   negocioDoTexto?: (n: number) => string | null;
+  /** O negócio que a pessoa citou (nome, código ou número): arquivo de outro negócio só concorre se o NOME dele traz o citado. */
+  negocioCitado?: string | null;
   /** Round 6: `false` impede o tipo anexo de virar o relatório da pasta (turno que responde a uma pergunta). */
   relatorioDaPasta?: boolean;
 }): DecisaoDeEnvio {
+  const texto = entrada.texto ?? "";
+  if (!entrada.negocioCitado) return decidirEntreOsArquivos(entrada);
+  // Citado o negócio, só os arquivos DELE concorrem: "o contrato de locação da Paula" com a pasta do Bruno aberta mandava
+  // o arquivo do Bruno. Só quando a pasta da Paula não tem o pedido vale "CND Paula.pdf", guardada na do Bruno: o NOME do
+  // arquivo tem de trazer o citado.
+  const doCitado = decidirEntreOsArquivos({ ...entrada, arquivos: entrada.arquivos.filter((a) => a.pai === entrada.negocioCitado) });
+  const naoTem = doCitado.acao === "sem_lista" || (doCitado.acao === "perguntar" && doCitado.pergunta === "nenhum");
+  if (!naoTem) return doCitado;
+  const doRotulo = new Set((entrada.rotulosDeNegocio ?? []).flatMap(palavras));
+  const citadas = palavras(texto).filter((w) => doRotulo.has(w));
+  const peloNome = entrada.arquivos.filter((a) => a.pai !== entrada.negocioCitado && citadas.length > 0 && citadas.every((w) => palavrasDoNome(a).has(w)));
+  if (peloNome.length === 0) return doCitado;
+  const deFora = decidirEntreOsArquivos({ ...entrada, arquivos: peloNome });
+  return (deFora.acao === "enviar" && deFora.tipo === "anexo") || (deFora.acao === "perguntar" && deFora.pergunta === "varios") ? deFora : doCitado;
+}
+
+function decidirEntreOsArquivos(p: Parameters<typeof decidirEnvio>[0]): DecisaoDeEnvio {
   const texto = p.texto ?? "";
   const umPorVez = (candidatos: readonly ArquivoEnviavel[]): DecisaoDeEnvio => ({ acao: "perguntar", pergunta: "um_por_vez", candidatos: [...candidatos] });
   const doModelo = typeof p.refDoModelo === "string" ? p.refDoModelo.trim().toLowerCase() : null;
@@ -945,6 +1016,19 @@ export function decidirEnvio(p: {
   if (doArquivo.length === 0 && pedeOContratoDoNegocio(texto) && !OUTRO_ARQUIVO_DO_CONTRATO.test(normalizar(texto))) {
     return { acao: "enviar", tipo: "contrato", corrigiuOModelo: true };
   }
+  // "O contrato de locação": "contrato" não aponta arquivo e "locação" sozinha mandaria o "Laudo de locação". Só concorre
+  // arquivo que é o contrato no NOME ("Contrato de Locação versão final", "Locacao assinado"); sem nenhum, é o do negócio.
+  const peloTipo = pedeOContratoPeloTipo(texto, p.rotulosDeNegocio);
+  const donoCitado = p.negocioCitado ?? paiCitado;
+  const daVez = peloTipo
+    ? (donoCitado ? p.arquivos.filter((a) => a.pai === donoCitado) : concorrentes)
+        .filter((a) => {
+          const nome = normalizar(a.nome).replace(/\bversao\b/g, " ");
+          return (/\bcontrato\b/.test(nome) || soOTipoDoContrato(a, nome)) && !OUTRO_ARQUIVO_DO_CONTRATO.test(nome) && !SUBSTANTIVOS_DE_ANEXO.some((r) => r.test(nome));
+        })
+    : concorrentes;
+  const oContrato: DecisaoDeEnvio = { acao: "enviar", tipo: "contrato", corrigiuOModelo: true, peloTipo: true };
+  if (peloTipo && daVez.length === 0) return oContrato;
   if (p.arquivos.length === 0) return { acao: "sem_lista" };
   // Só o negócio ("o da Paula") ou nada que identifique ("o 2º"): pergunta pelo nome.
   if (doArquivo.length === 0) return { acao: "perguntar", pergunta: "sem_nome", candidatos: [...p.arquivos] };
@@ -954,7 +1038,7 @@ export function decidirEnvio(p: {
   const doNegocioNoTexto = [...new Set(palavras(texto).filter((w) => doNegocio.has(w)))];
   const pedido = [...new Set([...doArquivo, ...doNegocioNoTexto])];
 
-  const cobertura = concorrentes.map((arquivo) => {
+  const cobertura = daVez.map((arquivo) => {
     const tem = palavrasDoArquivo(arquivo);
     return { arquivo, cobre: pedido.filter((w) => tem.has(w)) };
   });
@@ -976,6 +1060,12 @@ export function decidirEnvio(p: {
   // Fix round 1 (I1): com tipo anexo, "o relatório das certidões" NUNCA vira o relatório da pasta aqui (só o tipo
   // certidoes_relatorio escolhido pelo modelo o manda): os homônimos perguntam, como na base.
   if (candidatos.length === 0) {
+    if (peloTipo) {
+      // Pediu o de venda e a pasta só tem o de locação: não se sabe qual é o do negócio, pergunta.
+      const pedida = familiaDoContrato(texto);
+      const deOutroTipo = daVez.filter((a) => { const f = familiaDoContrato(a.nome); return f !== null && f !== pedida; });
+      return deOutroTipo.length > 0 ? { acao: "perguntar", pergunta: "nenhum", candidatos: deOutroTipo } : oContrato;
+    }
     // Cada palavra está em ALGUM arquivo, mas nenhum tem todas: são dois pedidos ("a vistoria e o vendedor").
     const parciais = cobertura.filter((c) => c.cobre.length > 0);
     const cobertas = new Set(parciais.flatMap((c) => c.cobre));

@@ -10,6 +10,7 @@
  * - A pergunta que a pessoa lê sai dos modelos fixos em PT-BR de `perguntaDoEnvioParaAPessoa`.
  */
 import type { PerguntaDoEnvio } from "./ancora-do-envio";
+import { COPIAS_MOSTRADAS, copiasEmOrdem, quandoDaCopia } from "./copias-do-arquivo";
 
 /** O que o modelo lê quando a âncora perguntou: nada saiu, e nada sai neste turno. */
 export const INSTRUCAO_NADA_SAIU =
@@ -80,7 +81,7 @@ export function temInstrucaoInterna(texto: string): boolean {
   return MARCAS_DE_INSTRUCAO_INTERNA.some((m) => n.includes(m));
 }
 
-type Opcao = { nome: string; negocio?: string; n?: number };
+type Opcao = { nome: string; negocio?: string; n?: number; ref?: string; pai?: string; criadoEm?: string | null };
 
 /** Linhas distintas mostradas na pergunta; o resto vira "e mais N arquivos". */
 export const LINHAS_DA_PERGUNTA = 8;
@@ -89,8 +90,19 @@ export const LINHAS_DA_PERGUNTA = 8;
  * Round 7 fix: as opções que a PESSOA lê. Arquivos iguais (mesmo nome e mesmo negócio) viram UMA linha com a contagem
  * (9 linhas idênticas não deixavam escolher nada); no máximo `LINHAS_DA_PERGUNTA` linhas distintas. Nunca código: o
  * `[envio: arq-…]` é só do prompt, e a escolha casa com os arquivos guardados (`envioEmAberto.refs`), não com o texto.
+ * Quando a pergunta é SÓ entre cópias do mesmo arquivo, cada uma é uma linha numerada com a data.
  */
 export function linhasDeOpcoes(opcoes: readonly Opcao[]): string {
+  const copias = copiasEmOrdem(comRef(opcoes));
+  if (copias) {
+    const linhas = copias.slice(0, COPIAS_MOSTRADAS).map((c, i) => {
+      const negocio = c.negocio ? ` (negócio: ${c.negocio.replace(/\s+/g, " ").trim().slice(0, 60)})` : "";
+      return `${i + 1}. ${c.nome.replace(/\s+/g, " ").trim().slice(0, 80)}, de ${quandoDaCopia(c.criadoEm!)}${negocio}`;
+    });
+    const restantes = copias.length - linhas.length;
+    if (restantes > 0) linhas.push(`e mais ${restantes} ${restantes === 1 ? "arquivo mais antigo" : "arquivos mais antigos"}`);
+    return `${linhas.join("\n")}\nResponda com o número ou "o mais recente".`;
+  }
   const { todas, mostradas: grupos } = agruparOpcoes(opcoes);
   const mostradas = grupos.map((g) => {
     const contagem = g.itens.length > 1 ? ` (${g.itens.length} arquivos com esse nome)` : "";
@@ -100,6 +112,8 @@ export function linhasDeOpcoes(opcoes: readonly Opcao[]): string {
   if (restantes > 0) mostradas.push(`- e mais ${restantes} ${restantes === 1 ? "arquivo" : "arquivos"}`);
   return mostradas.join("\n");
 }
+
+const comRef = <T extends Opcao>(opcoes: readonly T[]) => opcoes.map((o) => ({ ...o, ref: o.ref ?? "" }));
 
 /** As opções que a pessoa LEU com nome (as escondidas em "e mais N arquivos" não contam). */
 export function opcoesMostradas<T extends Opcao>(opcoes: readonly T[]): T[] {
@@ -159,6 +173,8 @@ export function perguntaDoEnvioParaAPessoa(pergunta: PerguntaDoEnvio, opcoes: re
   }
 }
 
+/** Acompanha o contrato quando a pessoa pediu "o contrato de locação" e nenhum arquivo tem esse nome. */
+export const CONTRATO_PELO_TIPO_ENVIADO = "Este é o contrato do negócio. Se você queria outro arquivo da pasta, me diga o nome dele.";
 /** O CM não respondeu, ou respondeu fora do contrato (`falha_na_consulta`). */
 export const ENVIO_FALHOU = "Não consegui enviar o documento agora. Tente de novo em alguns minutos.";
 /** Sem `document.send` na política, ou identidade que não recebe documento. */

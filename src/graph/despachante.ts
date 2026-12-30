@@ -28,7 +28,8 @@ import {
   type PendingAction,
 } from "./tools";
 import { ITENS_POR_LISTA, REFERENCIA_TTL_MS, resolverReferencia, numerarLista, acrescentarReferencias, documentosEnviaveis, resolverDocumento, arquivosEnviaveis, rotulosDeNegocio, negociosDoMapa, type MapaDeReferencias } from "./referencias";
-import { decidirEnvio, decidirRespostaAoEnvio, negocioDoPedido, numeroDaListaNoTexto, pedidoCitaOutroNegocio, textoTrazABusca, negocioNomeadoNoTexto, negociosNomeadosNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
+import { normalizar as normalizarTexto, decidirEnvio, decidirRespostaAoEnvio, negocioDoPedido, numeroDaListaNoTexto, pedidoCitaOutroNegocio, textoTrazABusca, negocioNomeadoNoTexto, negociosNomeadosNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
+import { CONTRATO_PELO_TIPO_ENVIADO } from "./resposta-do-envio";
 import type { StageClarification } from "./query-options";
 import { projetarParaOModelo } from "./preferencias";
 import { projetarNotificacao } from "./notificacao-projecao";
@@ -177,7 +178,7 @@ export interface ResultadoDeTool {
    * vigente sabe enviar (nome + código), para o modelo acertar pelo NOME ou perguntar. Nunca id.
    * Em `documento_pergunta`, os arquivos a citar na pergunta (o bloco do prompt mostra só nome e negócio).
    */
-  documentos?: { nome: string; ref: string; negocio: string; n?: number }[];
+  documentos?: { nome: string; ref: string; negocio: string; n?: number; criadoEm?: string }[];
   /**
    * Só na pergunta `qual_negocio`: o número que a pessoa LEU e o id de cada candidato. O grafo os guarda no checkpoint
    * (`negociosDaPergunta`) para a resposta "2" valer contra eles, e nunca vai ao prompt.
@@ -224,6 +225,8 @@ export async function despacharLeituras(params: {
    * entre eles, e só eles concorrem na âncora. Vazio ou ausente: concorrem todos os arquivos do mapa.
    */
   arquivosDoPedido?: readonly string[] | null;
+  /** A cópia que a pessoa escolheu na lista numerada de arquivos de mesmo nome ("2", "o mais recente"): é ela que sai. */
+  arquivoEscolhido?: string | null;
   /**
    * O negócio que a pessoa ESCOLHEU respondendo à pergunta numerada "de qual negócio" (id guardado no checkpoint, já
    * conferido contra os candidatos que a própria pergunta mostrou). Vale mais que o `numero` do modelo e que o nome no
@@ -267,7 +270,9 @@ export async function despacharLeituras(params: {
   // envio com a pasta já no mapa. A âncora do envio (`decidirEnvio`) é calculada uma vez para TODOS os envios da
   // volta, no primeiro deles: se um pergunta, nenhum sai (turno que pergunta não envia).
   const ehEnvio = (c: LlmToolCall) => c.name === "enviar_documento";
-  const chamadas = [...params.chamadas.filter((c) => !ehEnvio(c)), ...params.chamadas.filter(ehEnvio)];
+  // Escolhida uma cópia, sai SÓ ela: o segundo envio que o modelo pedir junto não desfaz a escolha.
+  const enviosPedidos = params.chamadas.filter(ehEnvio);
+  const chamadas = [...params.chamadas.filter((c) => !ehEnvio(c)), ...(params.arquivoEscolhido ? enviosPedidos.slice(0, 1) : enviosPedidos)];
   let perguntaDaVolta: DecisaoDeEnvio | null | undefined;
   // Envio já pedido ao CM nesta volta (mesmos argumentos finais): o repetido não chama o CM de novo, para N chamadas
   // iguais nunca gastarem N do limite de envios/hora. Guarda a posição do primeiro na trilha.
@@ -352,7 +357,8 @@ export async function despacharLeituras(params: {
     if (pasta().length > 0) return null;
     const decisao = decidirDaChamada(envio, agora);
     if (!decisao) return null;
-    if (decisao.acao === "enviar" && !(alvo.citado && decisao.tipo === "anexo")) return null;
+    // "O contrato de locação" pode ser um arquivo da pasta: só depois de aberta se sabe que é o contrato do negócio.
+    if (decisao.acao === "enviar" && !decisao.peloTipo && !(alvo.citado && decisao.tipo === "anexo")) return null;
     if (decisao.acao === "perguntar" && (["um_por_vez", "qual_negocio"].includes(decisao.pergunta) || (!alvo.citado && decisao.candidatos.length > 0))) return null;
     const fechar = (motivo: SemPasta) => (pastasAbertas.set(alvo.id, motivo), motivo);
     if (!alvo.citado && negociosDaDuvida(agora).length > 1) {
@@ -432,14 +438,23 @@ export async function despacharLeituras(params: {
     const tipo = TIPOS_DE_ENVIO.find((t) => t === c.args.tipo);
     if (!tipo) return null;
     if (respondendo) {
+      const escolhido = params.arquivoEscolhido ? arquivosDaAncora(agora).find((a) => a.ref === params.arquivoEscolhido) : undefined;
+      if (escolhido) return { acao: "enviar", tipo: "anexo", ref: escolhido.ref, corrigiuOModelo: c.args.documento_ref !== escolhido.ref };
       return decidirRespostaAoEnvio({
         texto: params.texto, tipoDoModelo: tipo, listados: arquivosDaAncora(agora),
         rotulosDeNegocio: negociosVistos(agora).map((x) => x.rotulo), refDoModelo: c.args.documento_ref,
       });
     }
+    const peloNome = negocioDoTextoPeloNome(agora);
+    // "O RG da Paula do negócio 1": o número da lista que a pessoa leu diz o negócio; "Paula" é do nome do arquivo.
+    // Só com o número dito como negócio: em "a matrícula nº 2 da Paula" o 2 é do arquivo.
+    const dizONegocio = /\b(?:negocio|neg|item)\s+(?:(?:n|no|numero)\s+)?\d|\bd[oa]\s+\d{1,3}\b/.test(normalizarTexto(params.texto ?? ""));
+    const n = dizONegocio ? numeroDaListaNoTexto(params.texto, negociosLidos(agora)) : null;
+    const peloNumero = n === null ? undefined : negociosLidos(agora).find((x) => x.n === n);
     return decidirEnvio({
       texto: params.texto,
       tipo,
+      negocioCitado: peloNumero?.id ?? (peloNome === "varios" ? null : peloNome),
       refDoModelo: c.args.documento_ref,
       arquivos: arquivosDaAncora(agora),
       rotulosDeNegocio: negociosVistos(agora).map((x) => x.rotulo),
@@ -620,6 +635,7 @@ export async function despacharLeituras(params: {
     // contra o texto da pessoa NESTE turno. O arquivo que o texto aponta vence o código do modelo; o que o texto não
     // aponta não sai (vira pergunta, sem chamar o CM: o freio de envios/hora do CM só conta o que chega lá).
     let tipoDeEnvio: TipoDeEnvio | null = null;
+    let contratoPeloTipo = false;
     if (entrada.verb === "document.send") {
       let tipoPedido = TIPOS_DE_ENVIO.find((t) => t === args.tipo) ?? null;
       const semPasta = (await perguntarQualNegocio(agora)) ? "qual_negocio" : await listarAPastaQueFalta(chamada, agora);
@@ -677,6 +693,7 @@ export async function despacharLeituras(params: {
             candidatos: homonimos.map((n) => ({ ref: "", nome: n.rotulo, categoria: null, pai: n.id, negocio: "", n: n.n })),
           }
         : decisaoDoTexto;
+      contratoPeloTipo = decisao?.acao === "enviar" && decisao.peloTipo === true;
       const pergunta = decisao?.acao === "perguntar" && semPasta !== "qual_negocio" ? decisao : perguntaDaVolta?.acao === "perguntar" ? perguntaDaVolta : null;
       if (tipoPedido && pergunta) {
         // Pedido novo que cita UM negócio: a pergunta só mostra arquivos dele ("o laudo do Bruno" não lista os da Paula).
@@ -693,9 +710,11 @@ export async function despacharLeituras(params: {
           continue;
         }
         const candidatos = doPedido?.tipo === "um" ? opcoes.filter((c) => c.pai === doPedido.id) : opcoes;
+        // Dois negócios com o mesmo rótulo não são cópias do mesmo arquivo: sem data, seguem numa linha só.
+        const deUmSo = new Set(candidatos.map((c) => c.pai)).size === 1;
         resultados.push({
           tool: chamada.name, items: null, truncated: false, motivo: "documento_pergunta", pergunta: pergunta.pergunta,
-          documentos: candidatos.map(({ nome, ref, negocio, n }) => ({ nome, ref, negocio, ...(n === undefined ? {} : { n }) })),
+          documentos: candidatos.map(({ nome, ref, negocio, n, criadoEm }) => ({ nome, ref, negocio, ...(n === undefined ? {} : { n }), ...(deUmSo && criadoEm ? { criadoEm } : {}) })),
           ...(pergunta.pergunta === "qual_negocio"
             ? { candidatosDeNegocio: pergunta.candidatos.flatMap((c) => (c.n === undefined ? [] : [{ n: c.n, id: c.pai, rotulo: c.nome }])) }
             : {}),
@@ -727,8 +746,8 @@ export async function despacharLeituras(params: {
         args = { negocio_id: negocioDoContrato, tipo: "contrato" };
       } else if (tipoPedido === "anexo") {
         // O texto apontou UM arquivo: é ele que sai, qualquer que seja o código do modelo. Sem arquivo no mapa
-        // (`sem_lista`), o código do modelo segue pelo caminho de antes (e não resolve: precisa listar).
-        const refDoEnvio = decisao?.acao === "enviar" ? decisao.ref : respondendo ? null : args.documento_ref;
+        // (`sem_lista`) nada sai: o negócio citado não tem arquivo, e o código do modelo só pode ser de OUTRO negócio.
+        const refDoEnvio = decisao?.acao === "enviar" ? decisao.ref : respondendo || decisao?.acao === "sem_lista" ? null : args.documento_ref;
         if (decisao?.acao === "enviar" && decisao.corrigiuOModelo) {
           console.warn("[despachante] enviar_documento ancora_corrigiu_codigo", JSON.stringify({ tipo: "anexo" }));
         }
@@ -917,7 +936,8 @@ export async function despacharLeituras(params: {
         transportePodeAnexar(params.fromPhone, params.inboundEmMs)
       );
       anexos.push(...envio.anexos);
-      textosDeEnvio.push(envio.texto);
+      const peloTipo = tipoDeEnvio === "contrato" && validos.length > 0 && contratoPeloTipo;
+      textosDeEnvio.push(peloTipo ? `${envio.texto}\n${CONTRATO_PELO_TIPO_ENVIADO}` : envio.texto);
       resultados.push({ tool: chamada.name, items: [{ ...resumoDoEnvioParaOModelo({ items: validos }), _untrusted: true }], truncated: false });
       trilha.push({ name: chamada.name, args: chamada.args, outcome: "ok" });
       continue;
@@ -962,7 +982,7 @@ export async function despacharLeituras(params: {
       if (params.policy.includes("document.send") && documentosDe === "negocio" && typeof args.negocio_id === "string") {
         const acrescimo = acrescentarReferencias({
           anterior: referencias,
-          itens: (lidos as DocumentoItem[]).filter((d) => d.origem === "anexo").map((d) => ({ id: d.id, rotulo: d.nome, categoria: d.categoria })),
+          itens: (lidos as DocumentoItem[]).filter((d) => d.origem === "anexo").map((d) => ({ id: d.id, rotulo: d.nome, categoria: d.categoria, criadoEm: d.criadoEm })),
           pai: args.negocio_id,
           turno: params.turno,
           agora,
