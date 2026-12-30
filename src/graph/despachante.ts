@@ -28,7 +28,7 @@ import {
   type PendingAction,
 } from "./tools";
 import { ITENS_POR_LISTA, REFERENCIA_TTL_MS, resolverReferencia, numerarLista, acrescentarReferencias, documentosEnviaveis, resolverDocumento, arquivosEnviaveis, rotulosDeNegocio, negociosDoMapa, type MapaDeReferencias } from "./referencias";
-import { normalizar as normalizarTexto, decidirEnvio, decidirRespostaAoEnvio, negocioDoPedido, numeroDaListaNoTexto, pedidoCitaOutroNegocio, textoTrazABusca, negocioNomeadoNoTexto, negociosNomeadosNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
+import { normalizar as normalizarTexto, pedeOContratoPeloTipo, decidirEnvio, decidirRespostaAoEnvio, negocioDoPedido, numeroDaListaNoTexto, pedidoCitaOutroNegocio, textoTrazABusca, negocioNomeadoNoTexto, negociosNomeadosNoTexto, type DecisaoDeEnvio, type PerguntaDoEnvio } from "./ancora-do-envio";
 import { CONTRATO_PELO_TIPO_ENVIADO } from "./resposta-do-envio";
 import type { StageClarification } from "./query-options";
 import { projetarParaOModelo } from "./preferencias";
@@ -420,8 +420,15 @@ export async function despacharLeituras(params: {
       return negocios.some((x) => !citaOutro(x.id, "", agora));
     }
     if (respondendo) return false;
-    if (decisao?.acao !== "enviar" || decisao.tipo !== "anexo" || decisao.ref === envio.args.documento_ref) return false;
+    if (decisao?.acao !== "enviar" || decisao.tipo !== "anexo") return false;
     const arquivo = resolverDocumento(referencias, decisao.ref, agora);
+    // "O contrato de locação número 2" (ou "n 2"): o 2 tanto é o arquivo de um como o item do outro na lista. Pergunta,
+    // mesmo que o modelo tenha escolhido.
+    if (arquivo.ok && pedeOContratoPeloTipo(params.texto, negociosVistos(agora).map((x) => x.rotulo))) {
+      const numeros = (normalizarTexto(params.texto ?? "").match(/\d+/g) ?? []).map(Number);
+      if (negociosLidos(agora).some((x) => numeros.includes(x.n) && x.id !== arquivo.item.pai)) return true;
+    }
+    if (decisao.ref === envio.args.documento_ref) return false;
     return !alvo?.citado && arquivo.ok && arquivo.item.pai !== alvo?.id;
   };
   /** Decidido uma vez para a volta: se um dos envios não tem dono certo, a volta inteira pergunta de qual negócio é. */
