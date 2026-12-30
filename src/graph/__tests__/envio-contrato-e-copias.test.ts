@@ -250,6 +250,23 @@ describe("no grafo", () => {
     expect(JSON.stringify(envios())).not.toContain("att-dele\"");
     expect(JSON.stringify(envios())).not.toContain("negocio-bruno");
   });
+  it.each([
+    ["Contrato de locacao 2.pdf", "número 2", {}, "1", "att-dela"], ["Locacao apto 2.pdf", "número 2", {}, "2", "negocio-bruno"],
+    ["Contrato de locacao 2.pdf", "número 2", { documento_ref: "arq-dexa" }, "1", "att-dela"], ["Contrato de locacao 2.pdf", "n 2", {}, "2", "negocio-bruno"],
+  ])("'%s' da Paula, o Bruno no item 2 e 'o contrato de locação %s' (modelo: %j) -> pergunta de quem é", async (nome, numero, ref, resposta, esperado) => {
+    const turno = conversa();
+    const refs = { ...REFS, itens: [{ n: 1, tipo: "negocio", id: "negocio-paula", rotulo: "Cód 21700 - Paula Reis" }, { n: 2, tipo: "negocio", id: "negocio-bruno", rotulo: NEGOCIO }, { n: 3, tipo: "documento", id: "att-dela", rotulo: nome, ref: "arq-dexa", pai: "negocio-paula" }, { n: 4, tipo: "documento", id: "att-laudo", rotulo: "Laudo de locacao.pdf", ref: "arq-dexb", pai: "negocio-paula" }] };
+    chamar("enviar_documento", { numero: 2, tipo: "anexo", ...ref });
+    dizer("");
+    const r = await turno(`me manda o contrato de locação ${numero}`, { referencias: refs });
+    expect(envios()).toHaveLength(0);
+    expect(r.reply).toContain("De qual negócio");
+    escopo.mockClear();
+    chamar("enviar_documento", { numero: Number(resposta), tipo: "contrato" });
+    dizer("");
+    await turno(resposta);
+    expect(JSON.stringify(envios())).toContain(esperado);
+  });
   it("cópias do Bruno na pergunta e 'a matrícula da Paula' -> não encontrei, sem enviar", async () => {
     const turno = await perguntar();
     dizer("");
