@@ -26,7 +26,29 @@ import type { TipoDeEnvio } from "./documentos";
  * Nomes de arquivo da pasta do negócio que a pessoa pede pelo nome ("manda a matrícula", "o RG", "o contrato social").
  * UMA lista para os dois prefiltros (`listar_documentos` e `enviar_documento`, em `tools.ts`) e para esta âncora.
  */
-export const NOMES_DE_ANEXO = "matr[ií]cula|\\brg\\b|\\bcnh\\b|escritura|comprovante|\\biptu\\b|laudo|procura[cç][aã]o|contrato social|habite|\\bos?\\s+parecer(?:es)?\\b|\\bparecer(?:es)?\\s+jur[ií]dico";
+export const NOMES_DE_SEMPRE = "matr[ií]cula|\\brg\\b|\\bcnh\\b|escritura|comprovante|\\biptu\\b|laudo|procura[cç][aã]o|contrato social|habite|\\bos?\\s+parecer(?:es)?\\b|\\bparecer(?:es)?\\s+jur[ií]dico";
+/**
+ * Documentos que também aparecem em conversa sobre OUTRO assunto ("envia a da Letícia pra assinatura, a apólice já
+ * saiu"): oferecem a ferramenta, mas só contam como pedido de arquivo quando são o objeto do verbo (`pedeDocumento`).
+ */
+export const NOMES_SO_COMO_OBJETO = "\\bantecedentes\\b|\\breceita federal\\b|\\bimposto de renda\\b|\\birpf\\b|\\bholerites?\\b|\\bcontracheques?\\b|\\balvar[aá]s?(?![a-z])|\\bestatutos?\\b|\\bap[oó]lices?\\b";
+export const NOMES_DE_ANEXO = `${NOMES_DE_SEMPRE}|${NOMES_SO_COMO_OBJETO}`;
+
+/**
+ * "Gera o relatório de certidões (e me manda)": o relatório sai pronto do envio, então vale como "manda o relatório"
+ * (prod 30/12/2026). Lista POSITIVA: só este documento, só no começo da frase (depois de saudação, "pode", "me"...) e
+ * nunca para outra pessoa. "Não gera", "quem pode gerar", "ele gera" e "o que falta para gerar" ficam como estão.
+ */
+const GERA_O_RELATORIO = new RegExp(
+  "(^|[.!?,;:\\n])\\s*(?:(?:oi|ol[aá]|bom|boa|dia|tarde|noite|newton|max|ent[aã]o|agora|ok|sim|e|a[ií]|por|favor|pf|pfv|me|voc[eê]|vc|pode|poderia|consegue|conseguiria|d[aá]\\s+p(?:a?ra)|tem\\s+como|(?:quero|preciso)\\s+que)[\\s,]+)*" +
+    "ger(a|e|ar)\\s+(?:(?:a[ií]|pra|para|mim|me|agora|de|novo|novamente|o|um|outro)\\s+)*relat[oó]rio" +
+    "(?=\\s+(?:(?:de|das?|com|as|todas)\\s+)*(?:certid|cnds?\\b|pasta\\b))" +
+    "(?![^]*(?:\\b(?:pro|pros|pra|para|ao|aos)|(?<![a-zà-ú])às?)\\s+(?!(?:mim|eu|n[oó]s|c[aá]|o\\s+neg[oó]cio|a\\s+gente)(?![a-zà-ú])))",
+  "gi"
+);
+/** O pedido como o envio o lê: "gera (de novo) o relatório de certidões" vira "manda o relatório de certidões". */
+export const comoPedidoDeEnvio = (texto: string): string =>
+  texto.replace(GERA_O_RELATORIO, (_, antes: string, fim: string) => `${antes} mand${fim.toLowerCase()} o relatorio`.trimStart());
 
 /** Um anexo que o mapa vigente sabe enviar. `ref` é o código `arq-xxxx`; `pai`, o id do negócio dono (nunca vai ao prompt). */
 export interface ArquivoEnviavel {
@@ -215,6 +237,7 @@ export function pedeSoOContrato(texto: string | undefined): boolean {
   return (
     pedeOContratoDoNegocio(texto) &&
     !SUBSTANTIVOS_DE_ANEXO.some((r) => r.test(n)) &&
+    !new RegExp(NOMES_SO_COMO_OBJETO).test(n) &&
     !CERTIDAO_NO_TEXTO.test(n) &&
     !/\b(?:relatorios?|zip|pasta|documentos?|arquivos?|anexos?|downloads?|links?)\b/.test(n) &&
     !qualificaOContratoComoOutroArquivo(texto)
@@ -316,6 +339,7 @@ function documentosNomeados(texto: string): number {
   const contrato = pedeOContratoDoNegocio(texto);
   return (
     SUBSTANTIVOS_DE_ANEXO.filter((r) => r.test(n)).length +
+    new Set(n.match(new RegExp(NOMES_SO_COMO_OBJETO, "g")) ?? []).size +
     (contrato ? 1 : 0) +
     (contrato && CERTIDAO_NO_TEXTO.test(n) ? 1 : 0) +
     (pedeOZip(n) ? 1 : 0) +
@@ -838,7 +862,7 @@ export function respostaAoEnvioEmAberto(
   | { acao: "enviar" }
   | { acao: "perguntar"; candidatos: ArquivoEnviavel[]; umPorVez?: true; soFormato?: true; foraDaLista?: true }
   | { acao: "fora"; pedeAPasta?: true } {
-  const n = normalizar(texto ?? "");
+  const n = normalizar(comoPedidoDeEnvio(texto ?? ""));
   if (PEDE_SO_A_PASTA.test(n)) return { acao: "fora", pedeAPasta: true };
   if (PEDE_TODOS.test(n)) return { acao: "perguntar", candidatos: [...listados], umPorVez: true };
   if (SO_O_FORMATO.test(n)) return { acao: "perguntar", candidatos: [...listados], soFormato: true };
@@ -919,7 +943,8 @@ export function decidirEnvio(entrada: {
   /** Round 6: `false` impede o tipo anexo de virar o relatório da pasta (turno que responde a uma pergunta). */
   relatorioDaPasta?: boolean;
 }): DecisaoDeEnvio {
-  const texto = entrada.texto ?? "";
+  const texto = comoPedidoDeEnvio(entrada.texto ?? "");
+  entrada = { ...entrada, texto };
   if (!entrada.negocioCitado) return decidirEntreOsArquivos(entrada);
   // Citado o negócio, só os arquivos DELE concorrem: "o contrato de locação da Paula" com a pasta do Bruno aberta mandava
   // o arquivo do Bruno. Só quando a pasta da Paula não tem o pedido vale "CND Paula.pdf", guardada na do Bruno: o NOME do
