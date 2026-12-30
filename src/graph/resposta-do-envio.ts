@@ -10,7 +10,7 @@
  * - A pergunta que a pessoa lê sai dos modelos fixos em PT-BR de `perguntaDoEnvioParaAPessoa`.
  */
 import type { PerguntaDoEnvio } from "./ancora-do-envio";
-import { COPIAS_MOSTRADAS, copiasEmOrdem, quandoDaCopia } from "./copias-do-arquivo";
+import { COPIAS_MOSTRADAS, copiasEmOrdem, quandoDaCopia, temAMaisRecente } from "./copias-do-arquivo";
 
 /** O que o modelo lê quando a âncora perguntou: nada saiu, e nada sai neste turno. */
 export const INSTRUCAO_NADA_SAIU =
@@ -97,11 +97,11 @@ export function linhasDeOpcoes(opcoes: readonly Opcao[]): string {
   if (copias) {
     const linhas = copias.slice(0, COPIAS_MOSTRADAS).map((c, i) => {
       const negocio = c.negocio ? ` (negócio: ${c.negocio.replace(/\s+/g, " ").trim().slice(0, 60)})` : "";
-      return `${i + 1}. ${c.nome.replace(/\s+/g, " ").trim().slice(0, 80)}, de ${quandoDaCopia(c.criadoEm!)}${negocio}`;
+      return `${i + 1}. ${c.nome.replace(/\s+/g, " ").trim().slice(0, 80)}, de ${quandoDaCopia(c.criadoEm!, copias)}${negocio}`;
     });
     const restantes = copias.length - linhas.length;
     if (restantes > 0) linhas.push(`e mais ${restantes} ${restantes === 1 ? "arquivo mais antigo" : "arquivos mais antigos"}`);
-    return `${linhas.join("\n")}\nResponda com o número ou "o mais recente".`;
+    return `${linhas.join("\n")}\nResponda com o número${temAMaisRecente(copias) ? ' ou "o mais recente"' : ""}.`;
   }
   const { todas, mostradas: grupos } = agruparOpcoes(opcoes);
   const mostradas = grupos.map((g) => {
@@ -285,10 +285,38 @@ export const NENHUM_ARQUIVO_SAIU = "Nenhum arquivo saiu nesta mensagem. Se quise
 const EU_ENVIEI = /(?<!\b(?:nao|nunca|ja|nem) (?:te |lhe |o |a |os |as )?)\b(?:enviei|mandei|anexei|encaminhei)\b(?!(?: \S+){0,2} (?:lista|listagem|resumo|opcoes))(?![^.!?]*\b(?:ontem|antes|acima|anterior)\b)/;
 
 /**
- * O envio foi oferecido no turno, o modelo NÃO chamou a tool e mesmo assim escreveu "enviei" (produção, 29/12/2026):
- * nada saiu, então o texto dele não pode sair. `null`: o texto do modelo fica.
+ * Respondendo a um PEDIDO de arquivo, "Já enviei a matrícula ✅" ou "Matrícula enviada ✅" sem envio. Só vale quando a
+ * resposta INTEIRA é isso, fora cortesia: status, listagem, pergunta ou "não encontrei" no mesmo texto o mantêm. Trocar
+ * uma resposta legítima custa mais que deixar passar uma variação.
  */
-export function reservaDoEnvioNaoChamado(p: { ofertado: boolean; trilha: readonly { name: string }[]; textoDoModelo: string }): string | null {
+const DOCUMENTO_DITO = String.raw`(?:(?:a|o|as|os|seu|sua|seus|suas) )?(?:arquivos?|documentos?|pdf|zip|matriculas?|iptu|contratos?|certid(?:ao|oes)|cnds?|rg|cnh|cpf|escrituras?|laudos?|vistorias?|relatorios?|parecer(?:es)?|comprovantes?|procurac(?:ao|oes)|fichas?|propostas?|aditivos?|distratos?|boletos?|\S+\.(?:pdf|docx?|jpe?g|png|zip))(?: (?!(?:com|sem|nao|nunca|nem|ainda|ja|sera|serao|ser|foi|foram|era|esta|estao|consta|constam|quando|se|apos|depois|que|tem|ha|para|pra|pelo|pela|ao|ontem|hoje|antes|mais|cedo|as|em|no|na|como|pendentes?|nenhuma?|aparecem?|segue|continua|assinad[oa]s?)\b)[^\s,]+){0,6}?`;
+const DESTINO = "(?: (?:aqui|agora|com sucesso|(?:pra|para) (?:voce|vc)))*";
+const AFIRMA_O_ENVIO = new RegExp(`^(?:${DOCUMENTO_DITO} (?:foi |foram )?(?:enviad|mandad|encaminhad)[oa]s?|(?:eu )?ja (?:te |lhe )?(?:enviei|mandei|anexei|encaminhei) ${DOCUMENTO_DITO})${DESTINO}$`);
+/** Contrato e proposta "enviados" também são etapa do negócio. */
+const TAMBEM_E_ETAPA = /^(?:(?:a|o|as|os|seu|sua|seus|suas) )?(?:contrato|proposta|aditivo|distrato)s?\b.*\benviad[oa]s?$/;
+const CORTESIA = /^(?:pronto|prontinho|certo|ok|feito|perfeito|claro|combinado|nao se preocupe|confere ai|confira|da uma olhada|qualquer coisa|e so (?:chamar|falar|avisar|me chamar|me avisar)|estou a disposicao|(?:voce )?(?:precisa|quer) (?:de )?(?:mais )?(?:algum|alguma|algo)(?: (?:coisa|outro|outra|mais|documento|arquivo))*|posso ajudar (?:em|com) (?:mais )?(?:algo|alguma coisa)(?: mais)?)\??$/;
+function soAfirmaOEnvio(t: string): boolean {
+  if (t.length > 300) return false;
+  const frases = t.split(/\n|(?<=[.!?;])(?=[\s*])|,|(?<=[✅👍])/u)
+    // O "?" fica na frase: "Contrato enviado?" não afirma nada.
+    .map((f) => f.replace(/[^\w\s.:/?-]/g, "").replace(/\s+/g, " ").trim().replace(/\.+$/, ""))
+    .filter(Boolean);
+  const afirmacoes = frases.filter((f) => AFIRMA_O_ENVIO.test(f));
+  if (afirmacoes.length !== 1 || !frases.every((f) => f === afirmacoes[0] || CORTESIA.test(f))) return false;
+  const comSinal = /[✅👍]/u.test(t);
+  const etapa = TAMBEM_E_ETAPA.test(afirmacoes[0]!);
+  // "A matrícula foi enviada" pode ser estado do documento: exige o ✅. "Contrato enviado" exige ✅ ou "pronto".
+  if (/\b(?:foi|foram)\b/.test(afirmacoes[0]!)) return comSinal && !etapa;
+  return !etapa || comSinal || frases.length > 1;
+}
+
+/**
+ * O envio foi oferecido no turno, o modelo NÃO chamou a tool e mesmo assim escreveu "enviei" (produção, 29/12/2026):
+ * nada saiu, então o texto dele não pode sair. `null`: o texto do modelo fica. `pedido`: a mensagem da pessoa pedia um
+ * arquivo; só então "já enviei" e "enviada ✅" contam (depois de um "obrigado", falam do envio anterior).
+ */
+export function reservaDoEnvioNaoChamado(p: { ofertado: boolean; pedido?: boolean; trilha: readonly { name: string }[]; textoDoModelo: string }): string | null {
   if (!p.ofertado || p.trilha.some((t) => t.name === "enviar_documento")) return null;
-  return EU_ENVIEI.test(semAcento(p.textoDoModelo)) ? NENHUM_ARQUIVO_SAIU : null;
+  const t = semAcento(p.textoDoModelo);
+  return EU_ENVIEI.test(t) || (p.pedido === true && soAfirmaOEnvio(t)) ? NENHUM_ARQUIVO_SAIU : null;
 }
